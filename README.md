@@ -87,12 +87,14 @@ What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.
 
 Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md).
 
-| | tokens per second |
-|---|---|
-| Reading a prompt of 4,096 tokens | 1,401 |
-| Writing, no draft | 40.0 |
-| Writing, 1 draft | 54.4 |
-| Writing, 2 drafts | 54.2 |
+| Tokens per second | Halo | llama.cpp, the better of Vulkan and ROCm |
+|---|---|---|
+| Reading a prompt of 4,096 tokens | 1,401 | 935 |
+| Writing, no draft | 40.0 | 21.1 |
+| Writing, 1 draft | 54.4 | 27.0 |
+| Writing, 2 drafts | 54.2 | 25.5 |
+
+Same model file, same machine; llama.cpp is the build of 24 December 2026 (b13681). llama.cpp runs hundreds of models, Halo runs one: [how it was measured](docs/RESULTS.md#against-llamacpp).
 
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 

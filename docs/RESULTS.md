@@ -35,6 +35,25 @@ The gain of the drafts depends on the text: the more predictable it is, the more
 
 The head is filtered: a cheap product finds the few rows that can win, and only these are computed exactly. 2.06 ms per token instead of 3.66 ms, same tokens (`halo-mistral head --n 60 --passes 5`).
 
+## Against llama.cpp
+
+`tools/compare_llama.py`, 24 December 2026. Same model file (MXFP4), same machine, nothing else on the GPU. llama.cpp is the official build of that day, b13681, in its two versions: Vulkan and ROCm 10.0. For each line, the figure kept for llama.cpp is its best one, over the two versions and the settings below. Tokens per second.
+
+| Measure | llama.cpp, Vulkan | llama.cpp, ROCm | Halo | Halo against the best |
+|---|---|---|---|---|
+| Reading 512 tokens | 419 | 805 | 1,075 | 1.3× |
+| Reading 4,096 tokens | 597 | 935 | 1,401 | 1.5× |
+| Writing, short prompt, no draft | 21.1 | 19.6 | 40.1 | 1.9× |
+| Writing, short prompt, best number of drafts | 27.0 (1 draft) | 25.5 (2 drafts) | 54.4 (1 draft) | 2.0× |
+| Writing after 4,096 tokens, best number of drafts | 28.9 (2 drafts) | 27.4 (2 drafts) | 62.9 (3 drafts) | 2.2× |
+
+- Reading, and writing with no draft: `llama-bench`, `-ngl 99 -fa on`, mean of 3 passes, batches of 4,096 tokens (and 2,048 for ROCm). Drafts: `llama-server`, `--spec-type draft-mtp`, 1 and 2 drafts, median of 3 passes, 100 tokens.
+- Halo: `halo-mistral parity`, median of 2 passes, 100 tokens, batches of 2,048 tokens.
+- Same prompts for the lines with drafts. For reading, each engine reads its own random tokens. Given exactly the 4,096 tokens that Halo reads, `llama-server` reaches about 520 on Vulkan and 870 on ROCm, less than `llama-bench`: the table keeps the higher figure.
+- With no draft, llama.cpp is measured on 100 tokens that follow nothing, Halo on 100 tokens that follow the short prompt.
+- Three drafts were only tried on an earlier build of llama.cpp (b13465, 18 December, Vulkan): 18.5 on the short prompt, 30.0 after 4,096 tokens. That build was slower: 506 for 4,096 tokens read, 19.0 with no draft. llama.cpp moves fast, and these ratios will age.
+- llama.cpp runs hundreds of models on many machines. Halo runs one model, and was written for this chip.
+
 ## Cost of the probes
 
 2 drafts, 48 tokens, each level in turn with no probe, median of 5 passes (`halo-mistral probes --n 48 --passes 5`). The tokens are the same at every level.
