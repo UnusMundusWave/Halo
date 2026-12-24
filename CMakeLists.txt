@@ -1,0 +1,90 @@
+# Author: UnusMundusWave
+cmake_minimum_required(VERSION 3.31)
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_CXX_SCAN_FOR_MODULES ON)
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded")   # static runtime, as the Rust build: the same mathematical functions
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+project(HaloMistral VERSION 0.1.0 LANGUAGES CXX)
+if(NOT MSVC)
+    message(FATAL_ERROR "halo-mistral is built with MSVC 14.44, on Windows.")
+endif()
+list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
+include(Shaders)
+option(HALO_UI "Build the WebFront interface" ON)
+
+add_library(halo_core STATIC)
+target_sources(halo_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src/core FILES
+    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Engine.cppm
+    src/core/Session.cppm src/core/Reference.cppm src/core/Parity.cppm src/core/Bench.cppm src/core/Host.cppm src/core/Server.cppm src/core/Pca.cppm src/core/Sense.cppm src/core/Galaxy.cppm src/core/Districts.cppm src/core/Study.cppm src/core/Source.cppm src/core/Demo.cppm src/core/Watch.cppm)
+target_include_directories(halo_core PRIVATE src/core "$ENV{VULKAN_SDK}/Include")
+target_compile_options(halo_core PUBLIC /utf-8 /arch:AVX2 /EHsc PRIVATE /W4 /wd4456 /wd4702 /wd4505 /O2)
+target_compile_definitions(halo_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
+halo_add_shaders(halo_core
+    matmul|matmul matmul|expert|-DEXPERT stream|stream gdp_conv|gdp_conv gdp_delta|gdp_delta gdp_out|gdp_out route|route tiles|tiles expert_sum|expert_sum matmul|rows|-DROWS
+    sieve_level|sieve_level sieve_sort|sieve_sort mqa_batch|mqa_batch mqa_part|mqa_part mqa_comb|mqa_comb idx_score|idx_score colmul|colmul gemm|gemm gemm|gemm_low|-DLOW
+    moegemm|moe_up moegemm|moe_down|-DDOWN moetiles|moetiles tohalf|tohalf colmul|expert_col|-DEXPERT kv_write|kv_write layernorm|layernorm idx_topk|idx_topk
+    embed|embed argmax|argmax cat|cat mix|mix copy|copy
+    probe/norm|probe_norm probe/units|probe_units probe/state|probe_state probe/best|probe_best probe/attention|probe_attention steer|steer)
+
+add_executable(halo-mistral src/Main.cpp src/utf8.manifest)
+target_link_libraries(halo-mistral PRIVATE halo_core ws2_32)
+
+if(NOT HALO_UI)
+    target_sources(halo-mistral PRIVATE src/app/Stub.cpp)
+    return()
+endif()
+
+# --- interface -------------------------------------------------------------------------------------------------------------
+# WebFront (https://github.com/ambroise-leclerc/WebFront), header-only: the checkout given by HALO_WEBFRONT_DIR, else a download.
+set(HALO_WEBFRONT_DIR "" CACHE PATH "Path of a WebFront checkout (empty: a download)")
+set(WEBFRONT_EMBED_WEBVIEW2 ON CACHE BOOL "The window is WebView2")
+set(HALO_WEBFRONT_TAG "7b68a126559188e3666d3f7c2207d3d1c3df5f7d" CACHE STRING "Revision of WebFront when it is downloaded")
+if(HALO_WEBFRONT_DIR)
+    file(TO_CMAKE_PATH "${HALO_WEBFRONT_DIR}" HALO_WEBFRONT_DIR)
+    cmake_path(GET HALO_WEBFRONT_DIR PARENT_PATH beside)   # the dependencies of WebFront, when they were already fetched beside it
+    foreach(name stdexec stdnet webview2sdk)
+        string(TOUPPER "${name}" upper)
+        if(EXISTS "${beside}/${name}-src" AND NOT DEFINED FETCHCONTENT_SOURCE_DIR_${upper})
+            set(FETCHCONTENT_SOURCE_DIR_${upper} "${beside}/${name}-src")
+        endif()
+    endforeach()
+    add_subdirectory("${HALO_WEBFRONT_DIR}" "${CMAKE_BINARY_DIR}/_webfront" EXCLUDE_FROM_ALL)
+else()
+    include(FetchContent)
+    FetchContent_Declare(WebFront GIT_REPOSITORY https://github.com/ambroise-leclerc/WebFront.git GIT_TAG ${HALO_WEBFRONT_TAG} EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(WebFront)
+endif()
+
+add_library(halo_feed STATIC)
+target_sources(halo_feed PUBLIC FILE_SET CXX_MODULES BASE_DIRS src/app FILES src/app/Feed.cppm)
+target_include_directories(halo_feed PUBLIC src/app)
+target_link_libraries(halo_feed PUBLIC halo_core)
+
+# The window is compiled for each program: the test build of the page carries the hooks of its test runner.
+function(halo_add_interface target)
+    target_sources(${target} PRIVATE src/app/App.cpp src/app/Window.cpp)
+    target_link_libraries(${target} PRIVATE halo_core halo_feed WebFront::WebFront ws2_32)
+    webfront_use_native_window(${target})
+    webfront_embed_directory(${target} ui CLASS Files NAMESPACE halo_ui EXCLUDE "(^|/)[.]")
+    set_source_files_properties(src/app/Window.cpp PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+endfunction()
+halo_add_interface(halo-mistral)
+
+# --- tests: scenarios without the model, and the page itself on simulated data --------------------------------------------
+option(HALO_TESTS "Build the tests" ON)
+if(HALO_TESTS)
+    enable_testing()
+    add_executable(halo_tests tests/Main.cpp tests/CoreTests.cpp src/utf8.manifest)
+    target_link_libraries(halo_tests PRIVATE halo_core halo_feed WebFront::Bdd ws2_32)
+    set_source_files_properties(tests/Main.cpp PROPERTIES CXX_SCAN_FOR_MODULES OFF)
+    webfront_bdd_discover_tests(halo_tests TEST_PREFIX "Halo." PROPERTIES TIMEOUT 60)
+    add_executable(halo_page tests/ui/Main.cpp src/utf8.manifest)
+    halo_add_interface(halo_page)
+    webfront_add_jasmine_test(NAME HaloPage TARGET halo_page SPECS tests/ui/help.js tests/ui/page.spec.js FRONTEND WebView2 TIMEOUT 120)
+    webfront_add_jasmine_test(NAME HaloViews TARGET halo_page SPECS tests/ui/help.js tests/ui/views.spec.js FRONTEND WebView2 TIMEOUT 120)
+    webfront_add_jasmine_test(NAME HaloLinks TARGET halo_page SPECS tests/ui/help.js tests/ui/links.spec.js FRONTEND WebView2 TIMEOUT 120)
+endif()

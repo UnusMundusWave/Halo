@@ -1,0 +1,13 @@
+#version 460
+// Filter of the head, step 2: keeps the rows whose approximate score plus the possible error reaches the threshold.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 a; V4 e; U l; uint n, pas, cap; } p;
+void main() {
+    const uint t = gl_WorkGroupID.y, o = t * p.pas; const float nx = uintBitsToFloat(p.l.v[o + 4]), level = uintBitsToFloat(p.l.v[o + 5]);
+    [[unroll]] for (uint i = 0; i < 4; i++) {
+        const uint k = (gl_WorkGroupID.x * 4 + i) * 64 + LANE; const vec4 h = p.a.v[t * (p.n / 4) + k] + p.e.v[k] * nx;
+        if (any(greaterThanEqual(h, vec4(level)))) [[unroll]] for (uint c = 0; c < 4; c++) if (h[c] >= level) {
+            const uint j = atomicAdd(p.l.v[o], 1); if (j < p.cap) { p.l.v[o + 8 + j] = k * 4 + c; atomicMax(p.l.v[o + 1], j / 64 + 1); }
+        }
+    }
+}

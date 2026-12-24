@@ -1,0 +1,7 @@
+#version 460
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { U ids; U tab; F y; } p; // table BF16
+void main() {
+    uint t = gl_WorkGroupID.x, r = p.ids.v[t] * 1536;
+    for (uint c = LANE; c < 1536; c += 64) { uint w = p.tab.v[r + c]; p.y.v[t * 3072 + c * 2] = uintBitsToFloat(w << 16); p.y.v[t * 3072 + c * 2 + 1] = uintBitsToFloat(w & 0xFFFF0000u); }
+}

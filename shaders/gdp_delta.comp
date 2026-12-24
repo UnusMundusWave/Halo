@@ -1,0 +1,32 @@
+#version 460
+// Delta rule: S = exp(g) S, then three times S += beta (v - S k) k^T, then the reading S q.
+// Each row (head, v) of S depends on itself only: it stays in registers for the whole batch of tokens.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F x; F db; F a; F dt; F s; F o; uint T, slot, dbs; } p;
+const uint CH = 16896, SL = 24 * 64 * 128;
+void main() {
+    uint h = gl_WorkGroupID.x / 16, v0 = (gl_WorkGroupID.x % 16) * 4, l = LANE;
+    vec4 s0, s1;
+    uint b = p.slot * SL + h * 8192 + l;
+    [[unroll]] for (uint r = 0; r < 4; r++) { uint i = b + (v0 + r) * 128; s0[r] = p.s.v[i]; s1[r] = p.s.v[i + 64]; }
+    float A = p.a.v[h], dt = p.dt.v[h];
+    for (uint t = 0; t < p.T; t++) {
+        uint X = t * CH, D = t * p.dbs;
+        float z = p.db.v[D + h] + dt, g = exp(A * (z > 20 ? z : log(1 + exp(z))));
+        s0 *= g; s1 *= g;
+        [[unroll]] for (uint j = 0; j < 3; j++) {
+            uint kb = X + 3072 + (j * 24 + h) * 128 + l, vb = X + 12288 + (j * 24 + h) * 64 + v0;
+            float k0 = p.x.v[kb], k1 = p.x.v[kb + 64], beta = 1 / (1 + exp(-p.db.v[D + 24 + j * 24 + h]));
+            vec4 v = vec4(p.x.v[vb], p.x.v[vb + 1], p.x.v[vb + 2], p.x.v[vb + 3]);
+            vec4 r = beta * (v - subgroupAdd(s0 * k0 + s1 * k1));
+            s0 += r * k0; s1 += r * k1;
+        }
+        uint qb = X + h * 128 + l;
+        vec4 o = subgroupAdd(s0 * p.x.v[qb] + s1 * p.x.v[qb + 64]) * 0.08838834764831845;
+        if (l < 4) p.o.v[t * 1536 + h * 64 + v0 + l] = o[l];
+        if (p.T <= 4 || t + 1 == p.T) { // one state per token while decoding: a refused speculation goes back for free
+            uint w = ((p.slot + 1 + (p.T <= 4 ? t : 0)) % 5) * SL + h * 8192 + l;
+            [[unroll]] for (uint r = 0; r < 4; r++) { uint i = w + (v0 + r) * 128; p.s.v[i] = s0[r]; p.s.v[i + 64] = s1[r]; }
+        }
+    }
+}

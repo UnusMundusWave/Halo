@@ -1,0 +1,18 @@
+Halo
+Copyright 2026 UnusMundusWave
+
+SPDX-License-Identifier: Apache-2.0 OR CECILL-B
+
+Licensed under the Apache License, Version 2.0 (LICENSE), or the CeCILL-B Free Software License Agreement, Version 1 (LICENSE-CECILL-B), at your option. This is the same choice as WebFront.
+
+This program uses the following components, which keep their own licences. They are downloaded when the project is built; none of them is copied in this repository.
+
+- WebFront, by Ambroise Leclerc and WebFront contributors: Apache-2.0 OR CECILL-B. https://github.com/ambroise-leclerc/WebFront
+- stdexec, by NVIDIA and contributors: Apache-2.0 WITH LLVM-exception. https://github.com/NVIDIA/stdexec
+- stdnet: Apache-2.0 WITH LLVM-exception. https://github.com/ambroise-leclerc/stdnet
+- Microsoft Edge WebView2 SDK: Microsoft's BSD-style licence, in the package.
+- Vulkan headers and loader, by The Khronos Group: Apache-2.0 (headers: Apache-2.0 OR MIT).
+
+The model is not part of this project and is not distributed here. NemoChonk-Nano-95B-A7B-Preview has its own licence, "mistral-5-ecosystem-open-weight-license", shown on its model page.
+
+This project is not affiliated with Mistral AI, NVIDIA, AMD or Microsoft. Their names are only used to say what the program runs, and on what.

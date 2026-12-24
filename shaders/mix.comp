@@ -1,0 +1,19 @@
+#version 460
+// s = a + b + c, then one or two RMSNorm of s
+#include "c.glsl"
+layout(constant_id = 0) const uint SP = 1; // sommes partielles de b
+layout(push_constant, scalar) uniform P { V4 a; V4 b; V4 c; VW s; V4 n1; VW o1; V4 n2; VW o2; uint fl; } p; // 1 b, 2 c, 4 s, 8 o2
+void main() {
+    uint t = gl_WorkGroupID.x, j = t * 768 + LANE; float q = 0; vec4 A[12];
+    [[unroll]] for (uint i = 0; i < 12; i++) A[i] = p.a.v[j + i * 64];
+    if ((p.fl & 1) != 0) [[unroll]] for (uint i0 = 0; i0 < 12; i0 += 3) {
+        vec4 u[3 * SP]; [[unroll]] for (uint i = 0; i < 3; i++) [[unroll]] for (uint k = 0; k < SP; k++) u[i * SP + k] = p.b.v[(t * SP + k) * 768 + LANE + (i0 + i) * 64];
+        [[unroll]] for (uint i = 0; i < 3; i++) { vec4 v = u[i * SP]; [[unroll]] for (uint k = 1; k < SP; k++) v += u[i * SP + k]; A[i0 + i] += v; }
+    }
+    if ((p.fl & 2) != 0) [[unroll]] for (uint i = 0; i < 12; i++) A[i] += p.c.v[j + i * 64];
+    [[unroll]] for (uint i = 0; i < 12; i++) q += dot(A[i], A[i]);
+    if ((p.fl & 4) != 0) [[unroll]] for (uint i = 0; i < 12; i++) p.s.v[j + i * 64] = A[i];
+    q = inversesqrt(subgroupAdd(q) / 3072 + 1e-5);
+    [[unroll]] for (uint i = 0; i < 12; i++) p.o1.v[j + i * 64] = A[i] * q * p.n1.v[LANE + i * 64];
+    if ((p.fl & 8) != 0) [[unroll]] for (uint i = 0; i < 12; i++) p.o2.v[j + i * 64] = A[i] * q * p.n2.v[LANE + i * 64];
+}

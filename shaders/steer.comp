@@ -1,0 +1,6 @@
+#version 460
+// Author: UnusMundusWave
+// Steering: h' = h + a v, on the three flows of the residual stream of every token of the batch. Only recorded when the user asks for it.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { VW st; V4 v; float a; } p;
+void main() { const uint o = gl_WorkGroupID.x * 2304 + LANE; [[unroll]] for (uint i = 0; i < 36; i++) p.st.v[o + i * 64] += p.a * p.v.v[i * 64 + LANE]; }

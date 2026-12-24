@@ -1,0 +1,18 @@
+#version 460
+// Weighted sum of the ten experts (each in SP partial sums), then RMSNorm.
+#include "c.glsl"
+layout(constant_id = 0) const uint SP = 1; // 1: large batch, outputs found through `inv`
+layout(push_constant, scalar) uniform P { V4 d; F w; V4 n; VW y; U inv; } p;
+void main() {
+    uint t = gl_WorkGroupID.x, l = LANE; vec4 a[3]; float s = 0, w[10]; uint j[10 * SP];
+    [[unroll]] for (uint k = 0; k < 10 * SP; k++) j[k] = SP == 1 ? p.inv.v[t * 10 + k] : t * 10 * SP + k;
+    [[unroll]] for (uint k = 0; k < 10; k++) w[k] = p.w.v[t * 10 + k];
+    [[unroll]] for (uint i = 0; i < 3; i++) {
+        vec4 v[10 * SP]; [[unroll]] for (uint k = 0; k < 10 * SP; k++) v[k] = p.d.v[j[k] * 192 + i * 64 + l];
+        a[i] = vec4(0);
+        [[unroll]] for (uint k = 0; k < 10; k++) { vec4 u = v[k * SP]; [[unroll]] for (uint q = 1; q < SP; q++) u += v[k * SP + q]; a[i] += w[k] * u; }
+        s += dot(a[i], a[i]);
+    }
+    s = inversesqrt(subgroupAdd(s) / 768 + 1e-5);
+    [[unroll]] for (uint i = 0; i < 3; i++) p.y.v[t * 192 + i * 64 + l] = a[i] * s * p.n.v[i * 64 + l];
+}

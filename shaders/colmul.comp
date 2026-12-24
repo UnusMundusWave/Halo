@@ -1,0 +1,68 @@
+#version 460
+// Sparse product y = W h: h comes from a squared relu, so a null input column is never read.
+// Weights stored by columns: [group of 256 rows][column, or pair in 4 bits][lane] = 4 rows per uint.
+// The columns are cut into PARTS ranges added up apart: same result, bit for bit, with one range per group (SPL = PARTS) or all in a row (SPL = 1).
+#include "c.glsl"
+layout(constant_id = 0) const uint FMT = 2; // 2 INT8, 3 MXFP4
+layout(constant_id = 1) const uint NT = 1;
+layout(constant_id = 2) const uint SPL = 1;
+layout(push_constant, scalar) uniform P {
+    U w; W4 s; F x; F y;
+#ifdef EXPERT
+    U tiles; U sorted;
+#endif
+    uint C, R, T;
+} p;
+const uint PARTS = FMT == 3 ? 4 : 8, GC = FMT == 3 ? 128 : 64, IF = 8; // IF : lectures en vol
+vec4 fp4(uvec4 n) { vec4 m = vec4((uvec4(0xC8643210u) >> ((n & 7u) << 2)) & 15u); return uintBitsToFloat(floatBitsToUint(m) | ((n & 8u) << 28)); }
+void main() {
+    const uint g = gl_WorkGroupID.x / SPL, sp = gl_WorkGroupID.x % SPL, l = LANE, NC = p.C / GC;
+    uint xi[NT], n = NT, wb = g * (p.C * 64 / (FMT == 3 ? 2 : 1)), sb = g * NC * 64;
+#ifdef EXPERT
+    uint k = gl_WorkGroupID.y * 3, e = p.tiles.v[k], first = p.tiles.v[k + 1]; n = p.tiles.v[k + 2];
+    wb += e * (p.R * p.C / 8); sb += e * (p.R * p.C / 512);
+    [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = p.sorted.v[first + min(t, n - 1)];
+#else
+    uint t0 = gl_WorkGroupID.y * NT; n = min(NT, p.T - t0);
+    [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = t0 + min(t, n - 1);
+#endif
+    vec4 tot[NT]; [[unroll]] for (uint t = 0; t < NT; t++) tot[t] = vec4(0);
+    for (uint q = SPL == 1 ? 0 : sp; q < (SPL == 1 ? PARTS : sp + 1); q++) {
+        vec4 a[NT]; [[unroll]] for (uint t = 0; t < NT; t++) a[t] = vec4(0);
+        for (uint c = q * (NC / PARTS); c < (q + 1) * (NC / PARTS); c++) {
+            vec2 x[NT]; bool nz = false;
+            [[unroll]] for (uint t = 0; t < NT; t++) {
+                uint o = xi[t] * p.C + c * GC;
+                x[t] = FMT == 3 ? vec2(p.x.v[o + l * 2], p.x.v[o + l * 2 + 1]) : vec2(p.x.v[o + l], 0);
+                nz = nz || x[t].x != 0 || x[t].y != 0;
+            }
+            uvec2 m = subgroupBallot(nz).xy; if ((m.x | m.y) == 0) continue;
+            uvec4 sc = p.s.v[sb + c * 64 + l]; uint prev = m.x != 0 ? findLSB(m.x) : 32 + findLSB(m.y);
+            while ((m.x | m.y) != 0) {
+                uint id[IF], w[IF]; float on[IF];
+                [[unroll]] for (uint i = 0; i < IF; i++) {
+                    on[i] = 1;
+                    if (m.x != 0) { prev = findLSB(m.x); m.x &= m.x - 1; } else if (m.y != 0) { prev = 32 + findLSB(m.y); m.y &= m.y - 1; } else on[i] = 0;
+                    id[i] = prev;
+                }
+                [[unroll]] for (uint i = 0; i < IF; i++) w[i] = p.w.v[wb + (c * 64 + id[i]) * 64 + l];
+                [[unroll]] for (uint i = 0; i < IF; i++) {
+                    if (FMT == 3) {
+                        uint k4 = sc[id[i] >> 4]; vec4 z = uintBitsToFloat((uvec4(k4, k4 >> 8, k4 >> 16, k4 >> 24) & 255u) << 23) * on[i];
+                        uvec4 n4 = uvec4(w[i], w[i] >> 8, w[i] >> 16, w[i] >> 24); vec4 v0 = fp4(n4) * z, v1 = fp4(n4 >> 4) * z;
+                        [[unroll]] for (uint t = 0; t < NT; t++) { vec2 xv = subgroupBroadcast(x[t], id[i]); a[t] = fma(v0, vec4(xv.x), a[t]); a[t] = fma(v1, vec4(xv.y), a[t]); }
+                    } else {
+                        uvec2 k2 = id[i] < 32 ? sc.xy : sc.zw; vec4 z = uintBitsToFloat(uvec4(k2.x << 16, k2.x & 0xFFFF0000u, k2.y << 16, k2.y & 0xFFFF0000u)) * on[i];
+                        int s = int(w[i]); vec4 v = vec4(bitfieldExtract(s, 0, 8), bitfieldExtract(s, 8, 8), bitfieldExtract(s, 16, 8), s >> 24) * z;
+                        [[unroll]] for (uint t = 0; t < NT; t++) a[t] = fma(v, vec4(subgroupBroadcast(x[t].x, id[i])), a[t]);
+                    }
+                }
+            }
+        }
+        [[unroll]] for (uint t = 0; t < NT; t++) tot[t] += a[t];
+    }
+    [[unroll]] for (uint t = 0; t < NT; t++) if (t < n) {
+        uint o = (xi[t] * SPL + sp) * p.R + g * 256 + l * 4;
+        p.y.v[o] = tot[t].x; p.y.v[o + 1] = tot[t].y; p.y.v[o + 2] = tot[t].z; p.y.v[o + 3] = tot[t].w;
+    }
+}

@@ -1,0 +1,24 @@
+#version 460
+// Causal convolution (4 taps) + SiLU + L2 normalisation of q and k. One group = one q, k or v vector of a head, all tokens.
+// The raw history lives in a ring of 8 rows per layer: going back 4 tokens costs nothing.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F raw; F conv; F ring; F y; uint T, pos, rs; } p; // conv[c*4+i], i=3 : token courant
+const uint CH = 16896;
+void main() {
+    uint g = gl_WorkGroupID.x, l = LANE; bool two = g < 96; // 24 q + 72 k of 128 channels, then 72 v of 64
+    uint c0 = two ? g * 128 + l : 12288 + (g - 96) * 64 + l, c1 = two ? c0 + 64 : c0;
+    vec4 wa = vec4(p.conv.v[c0*4], p.conv.v[c0*4+1], p.conv.v[c0*4+2], p.conv.v[c0*4+3]);
+    vec4 wb = vec4(p.conv.v[c1*4], p.conv.v[c1*4+1], p.conv.v[c1*4+2], p.conv.v[c1*4+3]);
+    vec4 ha = vec4(0), hb = vec4(0);
+    for (uint i = 0; i < 3; i++) if (p.pos + i >= 3) {
+        uint r = ((p.pos + i - 3) & 7) * CH; ha[i + 1] = p.ring.v[r + c0]; hb[i + 1] = p.ring.v[r + c1];
+    }
+    for (uint t = 0; t < p.T; t++) {
+        ha = vec4(ha.yzw, p.raw.v[t * p.rs + c0]); hb = vec4(hb.yzw, p.raw.v[t * p.rs + c1]);
+        float a = dot(ha, wa), b = dot(hb, wb);
+        a = a / (1 + exp(-a)); b = b / (1 + exp(-b));
+        if (two) { float k = inversesqrt(subgroupAdd(a * a + b * b) + 1e-6); a *= k; b *= k; p.y.v[t * CH + c1] = b; }
+        p.y.v[t * CH + c0] = a;
+        if (t + 8 >= p.T) { uint r = ((p.pos + t) & 7) * CH; p.ring.v[r + c0] = ha.w; if (two) p.ring.v[r + c1] = hb.w; }
+    }
+}

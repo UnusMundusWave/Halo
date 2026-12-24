@@ -1,0 +1,14 @@
+#version 460
+// Attention, second pass: joins the partial softmaxes of a head.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 a; F ms; VW y; uint pos; } p;
+void main() {
+    uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, l = LANE, W = (min(p.pos + t + 1, 2048) + 63) / 64; // <= 32
+    uint k = min(l, W - 1), i = ((t * 32 + k) * 16 + h) * 2; float m = p.ms.v[i], s = p.ms.v[i + 1], mx = subgroupMax(m);
+    float f = l < W ? exp(m - mx) : 0, z = 1 / subgroupAdd(f * s); vec4 r = vec4(0);
+    for (uint w0 = 0; w0 < W; w0 += 8) {
+        vec4 v[8]; [[unroll]] for (uint w = 0; w < 8; w++) v[w] = p.a.v[((t * 32 + min(w0 + w, W - 1)) * 16 + h) * 64 + l];
+        [[unroll]] for (uint w = 0; w < 8; w++) r += subgroupBroadcast(f, w0 + w) * v[w];
+    }
+    p.y.v[t * 1024 + h * 64 + l] = r * z;
+}

@@ -1,0 +1,9 @@
+#version 460
+// Inputs of a cooperative product: f32 -> f16.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 x; W4O y; uint n; } p; // n: vec4 on input, a multiple of 128
+void main() {
+    uint b = gl_WorkGroupID.x * 256; vec4 v[8];
+    [[unroll]] for (uint i = 0; i < 8; i++) v[i] = p.x.v[(b + i / 2 * 64 + LANE) * 2 + (i & 1)];
+    [[unroll]] for (uint i = 0; i < 4; i++) { uint o = b + i * 64 + LANE; if (o * 2 < p.n) { vec4 q = v[i * 2], r = v[i * 2 + 1]; p.y.v[o] = uvec4(packHalf2x16(q.xy), packHalf2x16(q.zw), packHalf2x16(r.xy), packHalf2x16(r.zw)); } }
+}

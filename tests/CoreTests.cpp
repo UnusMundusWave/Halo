@@ -1,0 +1,168 @@
+// Author: UnusMundusWave
+//
+// Scenarios of what needs neither the model nor a GPU.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
+#include <filesystem>
+#include <format>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <source_location>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <utility>
+#include <vector>
+#include <webfront/testing/bdd/Core.hpp>
+#include "Window.hpp"
+import halo.util;
+import halo.json;
+import halo.jinja;
+import halo.quant;
+import halo.engine;
+import halo.session;
+import halo.host;
+import halo.source;
+import halo.sense;
+import halo.galaxy;
+import halo.districts;
+import halo.demo;
+import halo.pca;
+import halo.feed;
+
+using namespace webfront::bdd;
+using namespace halo;
+
+namespace {
+/// A check that says what it expected, in the report of a failure.
+void expect(bool ok, const std::string& what, std::source_location at = std::source_location::current()) { const auto context = info(what); check(ok, at); }
+template <typename F> bool throws(F&& f) { try { f(); return false; } catch (const std::exception&) { return true; } }
+/// Waits for something another thread does; false after five seconds.
+template <typename F> bool soon(F&& f) { for (int i = 0; i < 500; ++i) { if (f()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(10)); } return false; }
+
+const Scenario json{"JSON", [] {
+    given("a text with nested values, escapes and a surrogate pair", [&] {
+        const std::string text = R"({"b":[1,-2,2.5,true,null],"a":{"é":"x\n\"\ud83d\ude00"}})";
+        then("the values, their order and the text itself come back", [&] { const auto j = parseJson(text); expect(j["b"].array()->size() == 5, "length of the array"); expect(*j["a"]["é"].str() == "x\n\"\xf0\x9f\x98\x80", "escapes"); expect((*j.object())[0].first == "b", "order of the keys"); expect(dump(parseJson(dump(j))) == dump(j), "round trip"); });
+        then("a malformed text is refused", [&] { for (const char* bad : {"{", "[1,]", "{\"a\":}", "\"\\u12\"", "01", "nul", "[1] 2"}) expect(throws([&] { parseJson(bad); }), bad); });
+    });
+}};
+
+const Scenario utf8{"UTF-8 pieces", [] {
+    given("an emoji cut into four tokens", [&] {
+        Pieces p; const std::string s = "\xf0\x9f\x98\x80"; std::string out; int count = 0; for (const char c : s) if (const auto x = p.push(100, std::string_view(&c, 1), false)) { out += x->text; ++count; }
+        then("it is sent once, whole", [&] { expect(out == s, "the character"); expect(count == 1, "one piece"); });
+    });
+    given("a reasoning between its two control tokens", [&] {
+        Pieces p; p.push(34, "[THINK]", true); const auto a = p.push(100, "hm", false); p.push(35, "[/THINK]", true); const auto b = p.push(101, "yes", false);
+        then("the first piece is reasoning, the second is the answer", [&] { expect(a && a->kind == 1 && a->text == "hm", "reasoning"); expect(b && b->kind == 0 && b->text == "yes", "answer"); });
+    });
+}};
+
+const Scenario probes{"Levels of the probes", [] {
+    given("the text the page sends", [&] {
+        then("each name switches its level on", [&] { const auto v = levelsOf("routes,timings,units=8,latent=20"); expect(v.routes && v.timings && !v.norms && !v.lens, "switches"); expect(v.units == 8 && v.latent == 20 && v.gdp == -1, "blocks"); });
+        then("an empty text switches everything off", [&] { expect(!levelsOf("").any(), "nothing is watched"); });
+        then("an unknown name or number is refused", [&] { expect(throws([] { levelsOf("weights"); }), "name"); expect(throws([] { levelsOf("latent=x"); }), "number"); expect(throws([] { levelsOf("latent=99999"); }), "too long"); });
+    });
+}};
+
+const Scenario pca{"Projection of the states", [] {
+    given("states spread along three known directions, one much more than the others", [&] {
+        Pca p(64, 200); std::vector<float> x(64); u32 r = 1; const auto next = [&] { r = r * 1664525u + 1013904223u; return static_cast<float>(r >> 8) / (1 << 23) - 1; };
+        for (int i = 0; i < 200; ++i) { std::ranges::fill(x, 3.f); x[5] += 10 * next(); x[20] += 4 * next(); x[40] += 2 * next(); x[63] += .1f * next(); p.add(x); }
+        p.refine(20);
+        then("the axes find them, from the widest to the narrowest", [&] { expect(std::abs(p.axis(0)[5]) > .99f, "first axis"); expect(std::abs(p.axis(1)[20]) > .99f, "second axis"); expect(std::abs(p.axis(2)[40]) > .99f, "third axis"); const auto s = p.shares(); expect(s[0] > s[1] && s[1] > s[2] && s[3] > .99f, "shares of the spread"); });
+        then("the points are centred", [&] { const auto v = p.points(); double m = 0; for (usize i = 0; i < p.size(); ++i) m += v[i * 3]; expect(std::abs(m / static_cast<double>(p.size())) < 1e-3, "mean on the first axis"); });
+        when("the basis is frozen and other states come", [&] {
+            const std::vector<float> before(p.axis(0).begin(), p.axis(0).end()); p.freeze(true); for (int i = 0; i < 100; ++i) { std::ranges::fill(x, 0.f); x[33] = 50 * next(); p.add(x); } p.refine(5);
+            then("the axes do not move, and the share they show falls", [&] { expect(std::ranges::equal(before, p.axis(0)), "same axis"); expect(p.shares()[3] < .5f, "the figure tells that the basis is no longer the best"); });
+        });
+    });
+    given("a single state", [&] { Pca p(16, 4); p.add(std::vector<float>(16, 1.f)); p.refine(); then("nothing breaks", [&] { expect(p.points().size() == 3 && std::isfinite(p.points()[0]), "one finite point"); }); });
+}};
+
+const Scenario recording{"Recording of the routes", [] {
+    given("a recording of two layers and one token", [&] {
+        const auto path = (std::filesystem::temp_directory_path() / "halo-routes-test.jsonl").string(); { RouteRecording r(path, 2); const std::array<u32, 3> x{7, 300, 12}; const std::array<float, 3> w{.2f, .5f, .3f}; r.lookup(.25, 41, 1, x, w); }
+        std::ifstream f(path, std::ios::binary); std::string head, line, rest; std::getline(f, head); std::getline(f, line); std::getline(f, rest); f.close(); std::filesystem::remove(path);
+        then("the first line describes the model in the localmind.routes format", [&] { const auto j = parseJson(head); expect(*j["format"].str() == "localmind.routes" && j["version"].natural() == 1u, "format"); expect(j["model"]["layers"].natural() == 2u && j["usage"].array()->size() == 1024, "model"); expect(j["cache"]["slots"].natural() == 0u, "no cache"); });
+        then("the token gives its position, its layer and its experts from the best to the worst, nothing else", [&] { const auto j = parseJson(line); expect(dump(j) == R"({"e":"lookup","t":0.25,"p":41,"l":1,"x":[300,12,7],"h":[]})", line); expect(rest.empty(), "one line per token and layer"); });
+    });
+}};
+
+const Scenario meaning{"Study of meaning", [] {
+    given("states where the analogies hold at one block and are noise at the other", [&] {
+        u64 r = 88172645463325252ull; const auto noise = [&] { std::vector<float> v(Sense::D); for (auto& x : v) { r ^= r << 13; r ^= r >> 7; r ^= r << 17; x = static_cast<float>(r >> 40) / (1 << 23) - 1; } return v; };
+        const usize n = Sense::words().size(); std::vector<std::vector<float>> h; for (usize w = 0; w < n; ++w) h.push_back(noise()); std::vector<bool> known(n); std::vector<usize> made; for (usize a = 0; a < Sense::AXES; ++a) { const auto u = noise(); for (usize k = 0; k < 20; ++k) for (usize i = 0; i < Sense::D; ++i) h[Sense::ofAxis(a)[k]][i] += (k < 10 ? -1.f : 1.f) * u[i]; }
+        for (usize q = 0; q < Sense::COUNT; ++q) { const auto& x = Sense::of(q); for (usize k = 0; k < 3; ++k) known[x[k]] = true; if (known[x[3]]) continue; known[x[3]] = true; made.push_back(q); for (usize i = 0; i < Sense::D; ++i) h[x[3]][i] = h[x[0]][i] - h[x[1]][i] + h[x[2]][i]; }
+        Sense s(3, 1, {1, 2, 3}, std::vector<float>(Sense::D, 1.f)); std::vector<std::vector<float>> style; for (usize k = 0; k < Sense::STYLES; ++k) style.push_back(noise()); for (usize i = 0; i < Sense::count(); ++i) { std::vector<float> path, flows(3 * Sense::D); for (usize b = 0; b < 3; ++b) { const auto e = noise(); const auto& x = b == 1 && i < n ? h[i] : e; path.insert(path.end(), e.begin(), e.end()); path.insert(path.end(), x.begin(), x.end()); } if (i >= n) { const usize p = i - n; const auto e = noise(); for (usize k = 0; k < Sense::D; ++k) flows[k] = (p % 8 < 4 ? 1.f : -1.f) * style[p / 8][k] + e[k]; } s.take(i, path, flows); } s.conclude();
+        then("they are found where they are, and nowhere else", [&] { bool all = true; for (const usize q : made) all &= s.rank(q, 1) == 1; expect(all && made.size() > 40, "exact analogies come first"); expect(s.bestAnalogies() == 1 && s.hits(0) < 10 && s.hits(2) < 10, "noise gives almost nothing"); });
+        then("the axes are reliable only where they mean something", [&] { for (usize a = 0; a < Sense::AXES; ++a) { usize kept = 0; for (const auto w : Sense::ofAxis(a)) kept += std::ranges::none_of(made, [&](usize q) { return Sense::of(q)[3] == w; }); /* the others were replaced by the result of an analogy */ expect(s.trust(a, 1) >= static_cast<float>(kept) / 20 - .001f && s.trust(a, 0) < .85f, std::format("words judged by an axis built without them: {} of 20 on the axis, {} and {}", kept, s.trust(a, 1), s.trust(a, 0))); } expect(s.bestCompass() == 1, "best block"); const auto low = s.needle(1, h[Sense::ofAxis(0)[0]].data()), high = s.needle(1, h[Sense::ofAxis(0)[10]].data()); expect(low[0] < 0 && high[0] > 0, "sides of the needle"); });
+        then("the galaxy draws the four words of an analogy at their true distances, and finds the expected one among all", [&] {
+            Galaxy g(1, {"alpha", "omega"}); u64 r = 9; for (usize i = 0; i < g.count(); ++i) { std::vector<float> x(Galaxy::D); for (auto& v : x) { r ^= r << 13; r ^= r >> 7; r ^= r << 17; v = static_cast<float>(r >> 40) / (1 << 23) - 1; } g.take(i, x); } g.conclude();
+            const usize q = made[0]; const auto& x = Sense::of(q); const auto v = g.shot(Galaxy::Flight, q, &s); const auto& o = v.data; const float k = v.view.scale; bool ok = o[2] == 5; const auto far = [&](usize a, usize b) { double d = 0; for (usize i = 1; i < 4; ++i) { const double e = (o[3 + a * 5 + i] - o[3 + b * 5 + i]) * k; d += e * e; } return std::sqrt(d); };
+            const auto real = [&](auto&& f) { double d = 0; for (usize i = 0; i < Sense::D; ++i) { const double e = f(i); d += e * e; } return std::sqrt(d); }; const auto w = static_cast<usize>(o[3 + 4 * 5]); const auto &a = h[x[0]], &b = h[x[1]], &c = h[x[2]], &d = h[w];
+            ok &= std::abs(far(0, 1) - real([&](usize i) { return a[i] - b[i]; })) < .05; ok &= std::abs(far(2, 4) - real([&](usize i) { return c[i] - d[i]; })) < .05; ok &= std::abs(far(3, 4) - real([&](usize i) { return a[i] - b[i] + c[i] - d[i]; })) < .05; expect(ok, "distances"); expect(o[1] == 1 && g.rank(s, q) == 1, "rank of the expected word"); expect(o.size() == 3 + 25 + 16 + g.count() * 4, "one point per word");
+            expect(g.shot(Galaxy::Overview, 0, nullptr).data[2] == 0 && g.shot(Galaxy::Shape, 1, nullptr).data[0] > 0, "the other views"); bool refused = false; try { g.shot(Galaxy::Shape, 99, nullptr); } catch (const std::exception&) { refused = true; } expect(refused, "no such view"); auto order = g.order(); std::ranges::sort(order); expect(order.size() == g.count() && order.back() == g.count() - 1 && std::ranges::adjacent_find(order) == order.end(), "each word is read once");
+        });
+        then("a strength of one adds four tenths of the size of the state", [&] { const std::array<float, 4> one{1, 0, 0, 0}, none{}; const auto v = s.steering(one), z = s.steering(none); double a = 0, along = 0, size = 0; for (usize i = 0; i < v.size(); ++i) a += static_cast<double>(v[i]) * v[i]; for (usize i = 0; i < Sense::D; ++i) { along += static_cast<double>(v[i]) * style[0][i]; size += static_cast<double>(style[0][i]) * style[0][i]; } expect(along / std::sqrt(a * size) > .8, "direction of the style"); expect(std::sqrt(a) > .35 * std::sqrt(size) && std::sqrt(a) < .7 * std::sqrt(size), "size"); expect(std::ranges::all_of(z, [](float x) { return x == 0; }), "nothing at zero"); });
+    });
+}};
+
+const Scenario districts{"The kinds of text and the experts", [] {
+    given("two layers where some experts serve one kind of text only", [&] {
+        const auto made = [](bool honest) { Districts d(2); for (usize i = 0; i < Districts::texts(); ++i) { const usize kind = i < Districts::COUNT ? i : honest ? i - Districts::COUNT : (i + 1) % Districts::COUNT; std::vector<u32> e; std::vector<float> w; for (usize l = 0; l < 2; ++l) for (usize t = 0; t < 9; ++t) for (usize k = 0; k < 10; ++k) { e.push_back(static_cast<u32>(k < 5 ? kind * 20 + (t * 5 + k) % 20 : 200 + (t * 7 + k + i) % 40)); w.push_back(.1f); } d.take(i, 9, e, w); } d.conclude(); return d; }; const auto d = made(true), no = made(false);
+        then("each of these experts goes to its kind, and the second texts confirm it", [&] { const auto& s = d.shares(); const usize n = 2 * Districts::EXPERTS; expect(s.size() == Districts::COUNT * n, "one share per kind and expert"); bool ok = true; for (usize e = 0; e < n; ++e) { double t = 0; for (usize q = 0; q < Districts::COUNT; ++q) t += s[q * n + e]; ok &= std::abs(t - 1) < 1e-4; } expect(ok, "the shares add up to one"); expect(s[2 * n + 45] > .5f && s[2 * n + Districts::EXPERTS + 45] > .5f, "expert 45 belongs to the third kind, in both layers"); expect(s[2 * n + 400] < .2f, "an expert never used belongs to nobody"); expect(d.named() == Districts::COUNT && d.holds() > .9f, "all recognised"); });
+        then("second texts that disagree are said so", [&] { expect(no.named() == 0 && no.holds() < .2f, "nothing is recognised"); });
+        then("incomplete routes are refused", [&] { expect(throws([] { Districts x(2); x.take(0, 9, std::vector<u32>(10), std::vector<float>(10)); }), "too short"); });
+    });
+}};
+
+/// Keeps what the page would receive.
+struct Page {
+    std::mutex m; std::vector<app::Steps> steps; std::vector<app::Text> texts; std::vector<std::string> events; std::vector<app::Cloud> clouds; std::vector<app::Paths> walks; std::vector<app::Thoughts> thoughts; std::vector<std::chrono::steady_clock::time_point> times; usize late = 0, ended = 0;
+    app::Pages pages() { const auto mark = [this] { times.push_back(std::chrono::steady_clock::now()); }; return {.status = [=, this](const std::string&) { const std::scoped_lock l(m); mark(); }, .event = [=, this](const std::string& e) { const std::scoped_lock l(m); mark(); events.push_back(e); if (e.contains("\"kind\":\"start\"")) late = std::max(late, texts.size()); if (e.contains("\"kind\":\"done\"")) ended = texts.size(); }, .text = [=, this](const app::Text& t) { const std::scoped_lock l(m); mark(); texts.push_back(t); }, .steps = [=, this](const app::Steps& s) { const std::scoped_lock l(m); mark(); steps.push_back(s); }, .cloud = [=, this](const app::Cloud& c) { const std::scoped_lock l(m); mark(); clouds.push_back(c); }, .paths = [=, this](const app::Paths& p) { const std::scoped_lock l(m); mark(); walks.push_back(p); }, .thoughts = [=, this](const app::Thoughts& t) { const std::scoped_lock l(m); mark(); thoughts.push_back(t); }}; }
+    bool studied(const std::string& kind = "study") { const std::scoped_lock l(m); return std::ranges::any_of(events, [&](const std::string& e) { return e.contains("\"" + kind + "\"") && e.contains("\"over\":true"); }); }
+    /// The end of the answer may come before its last measurements: wait until nothing more is sent.
+    bool quiet() { const std::scoped_lock l(m); return !times.empty() && std::chrono::steady_clock::now() - times.back() > std::chrono::milliseconds(250); }
+    bool over() { const std::scoped_lock l(m); return std::ranges::any_of(events, [](const std::string& e) { return e.contains("\"kind\":\"done\""); }); }
+};
+
+const Scenario feed{"From the engine to the page", [] {
+    given("a simulated engine and a page that asks for every level", [&] {
+        Page page; Feed* to = nullptr; Demo demo(.2, [&](const Job& j, u64 n) { if (to) to->begins(j, n); }); Feed f(demo, [&](u32 i) { return std::pair{demo.word(i), i < 2}; }, "."); to = &f; const auto c = f.calls(); expect(c.look("routes,norms,timings,words,choices,units=8,state=0,indexer=3,latent=20,path,attention=3").empty(), "levels accepted"); f.open(page.pages()); expect(parseJson(c.sky())["ids"].array()->size() > 100, "the words of the common basis"); expect(c.study().empty() && soon([&] { return page.studied(); }), "the study ends"); const auto starry = c.stars(255); expect(starry.empty() && soon([&] { return page.studied("stars"); }), "the words of the galaxy are read"); c.shot(0, 0); const auto sense = parseJson(c.sense()); const auto run = c.send(R"({"messages":[{"role":"user","content":"Bonjour à tous"}]})"); const bool over = soon([&] { return page.over(); }) && soon([&] { return page.quiet(); }); f.close();
+        then("the answer comes whole, each piece with the position of its token", [&] { expect(over && run == "1", "one run, finished"); std::string s; std::vector<u32> at; for (const auto& t : page.texts) { for (const auto& p : t.pieces) s += p; at.insert(at.end(), t.positions.begin(), t.positions.end()); } expect(s.starts_with("This is") && s.contains("five hundred and twelve. The paths"), "the whole text"); expect(std::ranges::is_sorted(at) && !at.empty() && at.front() == 4, "positions after a prompt of four tokens"); });
+        then("every token read appears once, in order, with all its measurements", [&] { u32 next = 0; bool ok = true; for (const auto& s : page.steps) { const usize n = s.head[4]; ok &= s.tokens.size() == n * 3 && s.experts.size() == n * 280 && s.weights.size() == n * 280 && s.norms.size() == n * 160 && s.steps.size() == s.head[5] * 9 && s.times.size() == s.head[5] * s.stages.size(); for (usize k = 0; k < n; ++k) ok &= s.tokens[k * 3] == 1 && s.tokens[k * 3 + 1] == next++; } expect(ok, "sizes and positions"); expect(page.steps.back().head[1] == 0, "nothing lost"); });
+        then("each token has the ten likeliest words to follow it, and each refused guess its word", [&] { bool ok = true; usize count = 0, no = 0; for (const auto& s : page.steps) { const usize n = s.choiceTokens.size() / 2; count += n; ok &= s.choiceIds.size() == n * 10 && s.choiceValues.size() == n * 10 && s.refused.size() % 3 == 0; for (usize k = 0; k < n; ++k) for (usize w = 0; w < 10; ++w) ok &= std::count(s.choiceIds.begin() + static_cast<std::ptrdiff_t>(k * 10), s.choiceIds.begin() + static_cast<std::ptrdiff_t>(k * 10 + 10), s.choiceIds[k * 10 + w]) == 1 && s.choiceValues[k * 10 + w] <= 0 && (w == 0 || s.choiceValues[k * 10 + w] <= s.choiceValues[k * 10 + w - 1]); for (usize q = 0; q < s.refused.size(); q += 3, ++no) ok &= s.refused[q] < s.head[5] && s.refused[q + 1] >= s.steps[s.refused[q] * 9 + 3]; } expect(ok, "sizes, order and places"); expect(count > 60 && no > 0, "choices and refusals"); });
+        then("the page knows the number of the answer before its first word, and its end after the last", [&] { expect(page.late == 0, std::to_string(page.late) + " pieces of text came before the start"); expect(page.ended > 0 && page.ended == page.texts.size(), "the end comes last"); });
+        then("the experts are sorted by weight", [&] { bool ok = true; for (const auto& s : page.steps) for (usize i = 0; i < s.weights.size(); i += 10) ok &= std::is_sorted(s.weights.begin() + static_cast<std::ptrdiff_t>(i), s.weights.begin() + static_cast<std::ptrdiff_t>(i + 10), std::greater{}); expect(ok, "decreasing weights"); });
+        then("the cloud holds the tokens read, and says what it shows", [&] { const auto& c = page.clouds.back(); expect(c.points.size() == c.tokens.size() && c.points.size() > 60, "one point per token"); expect(c.shares.size() == 4 && c.shares[3] > 0 && c.shares[3] <= 1.001f && c.head[1] == 20, "shares and block"); });
+        then("the state of the model comes in the view the page shows, with the closest words", [&] { expect(!page.thoughts.empty(), "thoughts"); const auto& t = page.thoughts.back(); expect(t.head.size() == 3 && t.head[2] == 0 && t.points.size() % 3 == 0 && t.points.size() <= 120 && t.nearest.size() == 5 && t.closeness[0] >= t.closeness[4], "one trail, five words"); });
+        then("each step brings the path of its watched token, in every space", [&] { usize count = 0; bool ok = !page.walks.empty(), moved = false; for (const auto& p : page.walks) { const usize n = p.head[2], m = p.head[3]; count += n; ok &= p.head[1] == 40 && p.tokens.size() == n * 2 && p.comet.size() == n * 240 && p.own.size() == n * 240 && p.jumps.size() == n * 80 && p.goals.size() == n * 10 && p.places.size() == n * 30 && p.pulls.size() == n * 800 && p.needles.size() == n * 160 && p.field.size() == n * 80 && p.threadTokens.size() == m * 3 && p.sources.size() == m * 128 && p.threads.size() == m * 512; for (const float x : p.comet) moved |= x != 0; } usize steps = 0; for (const auto& s : page.steps) steps += s.head[5]; expect(ok && moved, "sizes"); expect(count == steps, "one path per step"); });
+        then("the page can draw an analogy and steer, within reason", [&] { expect(starry.empty() && !c.galaxy().empty(), "the galaxy came"); const auto words = parseJson(c.galaxy())["words"].array()->size(); const auto v = c.shot(3, 0); expect(v.size() == 3 + 25 + 16 + words * 4 && v[3 + 15] == -1, "the computed point fourth"); expect(c.shot(3, 50).empty() && c.shot(9, 0).empty(), "out of range"); expect(c.steer({1, 0, 0, 0}).empty() && c.steer({0, 0, 0, 0}).empty(), "accepted"); expect(c.steer({1}).starts_with("error") && c.steer({99, 0, 0, 0}).starts_with("error"), "refused"); expect(sense["ranks"].array()->size() == 2000 && *sense["simulated"].boolean(), "the study says it is simulated"); });
+        then("never more than thirty messages per second", [&] { usize most = 0; for (usize a = 0, b = 0; b < page.times.size(); ++b) { while (page.times[b] - page.times[a] >= std::chrono::seconds(1)) ++a; most = std::max(most, b - a + 1); } expect(most <= 31, std::to_string(most) + " messages in one second"); });
+    });
+    given("a page that wants another word, and the kinds of text", [&] {
+        Page page; Feed* to = nullptr; Demo demo(.1, [&](const Job& j, u64 n) { if (to) to->begins(j, n); }); Feed f(demo, [&](u32 i) { return std::pair{demo.word(i), i < 2}; }, "."); to = &f; const auto c = f.calls(); c.look("routes,choices"); f.open(page.pages()); const auto r = c.send("{\"messages\":[{\"role\":\"user\",\"content\":\"Hello\"}]}"); const bool over = soon([&] { return page.over(); }); const auto n = c.branch(1, 12, 500, 20); const auto busy = c.branch(1, 12, 500, 20); const bool taken = soon([&] { return page.studied("branch"); }); const auto wrong = c.domains(); const bool sorted = soon([&] { return page.studied("domains"); });
+        then("the model goes on from there with this word, and says it", [&] { const std::scoped_lock l(page.m); expect(!r.starts_with("error") && over && n == "1" && taken, "one branch " + n); std::string s; for (const auto& e : page.events) if (e.contains("\"kind\":\"branch\"")) s += *parseJson(e)["text"].str(); expect(s.starts_with(demo.word(500)) && s.size() > demo.word(500).size() + 20, "its text: " + s); });
+        then("one branch at a time, from a place still known", [&] { expect(busy.starts_with("error"), "already busy"); expect(c.branch(9, 1, 500, 20).starts_with("error") && c.branch(1, 0, 500, 20).starts_with("error") && c.branch(1, 99999, 500, 20).starts_with("error") && c.branch(1, 12, 500, 0).starts_with("error"), "unknown answer, before it, after it, nothing to write"); });
+        then("the experts are placed once", [&] { expect(wrong.empty() && sorted && c.shares().size() == 6 * 28 * 512 && c.districts().contains("Cooking"), "shares and names"); expect(c.domains().empty(), "nothing to do the second time"); });
+    });
+    given("an engine that nobody reads", [&] {
+        Demo demo(0); demo.look(levelsOf("timings")); std::atomic<bool> over = false; std::atomic<usize> told = 0; Job j; j.prompt = {1, 2, 3}; j.token = [&](u32) { ++told; return true; }; j.done = [&](const Stats&, const std::string&) { over = true; }; demo.submit(std::move(j)); const bool ended = soon([&] { return over.load(); });
+        then("it finishes all the same, and counts the steps it dropped", [&] { expect(ended && told > 40, "the whole answer"); expect(demo.lost() > 0, "losses are counted"); });
+    });
+    given("a request that is not a conversation", [&] {
+        Demo demo; Feed f(demo, [&](u32 i) { return std::pair{demo.word(i), i < 2}; }, "."); const auto c = f.calls();
+        then("the page receives the reason", [&] { expect(c.send("{").starts_with("error"), "malformed text"); expect(c.send("{}").starts_with("error"), "no message"); expect(c.look("rien").starts_with("error"), "unknown level"); });
+    });
+}};
+}

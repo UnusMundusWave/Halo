@@ -1,0 +1,28 @@
+#version 460
+// Author: UnusMundusWave
+// Probe, level 5: the eight positions that each query head of one token reads most, their share, and what each brings along three directions.
+// Same scores as mqa_part.comp. One group per head. `axes`: the directions seen from the values (transpose of the output projection), [axis][head][256].
+#define LX 1024
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 q; W4 kc; W2 vc; U sel; V4 axes; U o; uint n; } p; // n: positions the token can read, itself included
+shared float sc[2048], gm[16]; shared uint ga[16];
+void main() {
+    const uint h = gl_WorkGroupID.x, me = gl_SubgroupID * 64 + LANE, m = min(p.n, 2048);
+    for (uint r = 0; r < 2; r++) {
+        const uint i = r * 1024 + me; float d = -1e30;
+        if (i < m) { const uint j = p.n > 2048 ? p.sel.v[i] : i; d = 0; for (uint c = 0; c < 32; c++) { const uvec4 k = p.kc.v[j * 32 + c]; d += dot(p.q.v[h * 64 + c * 2], vec4(unpackHalf2x16(k.x), unpackHalf2x16(k.y))) + dot(p.q.v[h * 64 + c * 2 + 1], vec4(unpackHalf2x16(k.z), unpackHalf2x16(k.w))); } d *= 0.0625; } sc[i] = d;
+    }
+    barrier(); float last = 1e38, top = 0, sum = 1; uint li = 0, at[8]; float w[8];
+    for (uint r = 0; r < 8; r++) {
+        float x = -1e38; uint a = 0xFFFFFFFFu; for (uint k = 0; k < 2; k++) { const uint i = k * 1024 + me; const float v = sc[i]; if ((v < last || (v == last && r > 0 && i > li)) && v > x) { x = v; a = i; } }
+        const float s = subgroupMax(x); a = subgroupMin(x == s ? a : 0xFFFFFFFFu); if (LANE == 0) { gm[gl_SubgroupID] = s; ga[gl_SubgroupID] = a; } barrier();
+        x = -1e38; [[unroll]] for (uint i = 0; i < 16; i++) x = max(x, gm[i]); a = 0xFFFFFFFFu; [[unroll]] for (uint i = 0; i < 16; i++) if (gm[i] == x) a = min(a, ga[i]); barrier();
+        if (r == 0) { top = x; float e = 0; for (uint k = 0; k < 2; k++) if (k * 1024 + me < m) e += exp(sc[k * 1024 + me] - x); e = subgroupAdd(e); if (LANE == 0) gm[gl_SubgroupID] = e; barrier(); sum = 0; [[unroll]] for (uint i = 0; i < 16; i++) sum += gm[i]; barrier(); }
+        last = x; li = a; at[r] = a; w[r] = r < m ? exp(x - top) / sum : 0;
+    }
+    if (gl_SubgroupID < 8) { // subgroup r: source r
+        const uint r = gl_SubgroupID, i = min(at[r], m - 1), j = p.n > 2048 ? p.sel.v[i] : i, o = (h * 8 + r) * 5; const uvec2 k = p.vc.v[j * 64 + LANE]; const vec4 v = vec4(unpackHalf2x16(k.x), unpackHalf2x16(k.y));
+        const float a = subgroupAdd(dot(v, p.axes.v[h * 64 + LANE])), b = subgroupAdd(dot(v, p.axes.v[1024 + h * 64 + LANE])), c = subgroupAdd(dot(v, p.axes.v[2048 + h * 64 + LANE]));
+        if (LANE == 0) { p.o.v[o] = j; p.o.v[o + 1] = floatBitsToUint(w[r]); p.o.v[o + 2] = floatBitsToUint(a * w[r]); p.o.v[o + 3] = floatBitsToUint(b * w[r]); p.o.v[o + 4] = floatBitsToUint(c * w[r]); }
+    }
+}

@@ -1,0 +1,25 @@
+#version 460
+// Attention with a single K/V head, first pass: 64 positions per group, read once for the 16 query heads.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 q; W4 kc; W2 vc; U sel; VW a; F ms; uint pos, qs; } p;
+void main() {
+    uint w = gl_WorkGroupID.x, t = gl_WorkGroupID.y, l = LANE, n = p.pos + t + 1, m = min(n, 2048), i = w * 64 + l;
+    vec4 q[16]; float d[16], mx[16], s[16]; bool on = i < m;
+    [[unroll]] for (uint h = 0; h < 16; h++) { q[h] = p.q.v[t * (p.qs / 4) + h * 64 + l]; d[h] = 0; }
+    uint k = min(i, m - 1), j = n > 2048 ? p.sel.v[t * 2048 + k] : k;
+    for (uint c0 = 0; c0 < 32; c0 += 8) {
+        uvec4 kw[8]; [[unroll]] for (uint c = 0; c < 8; c++) kw[c] = p.kc.v[j * 32 + c0 + c];
+        [[unroll]] for (uint c = 0; c < 8; c++) {
+            vec4 a = vec4(unpackHalf2x16(kw[c].x), unpackHalf2x16(kw[c].y)), b = vec4(unpackHalf2x16(kw[c].z), unpackHalf2x16(kw[c].w));
+            [[unroll]] for (uint h = 0; h < 16; h++) d[h] += dot(a, subgroupBroadcast(q[h], (c0 + c) * 2)) + dot(b, subgroupBroadcast(q[h], (c0 + c) * 2 + 1));
+        }
+    }
+    vec4 a[16];
+    [[unroll]] for (uint h = 0; h < 16; h++) { float v = on ? d[h] * 0.0625 : -1e30; mx[h] = subgroupMax(v); d[h] = on ? exp(v - mx[h]) : 0; s[h] = subgroupAdd(d[h]); a[h] = vec4(0); }
+    for (uint r0 = 0; r0 < 64; r0 += 8) {
+        uvec2 vw[8]; [[unroll]] for (uint r = 0; r < 8; r++) vw[r] = p.vc.v[subgroupBroadcast(j, r0 + r) * 64 + l];
+        [[unroll]] for (uint r = 0; r < 8; r++) { vec4 v = vec4(unpackHalf2x16(vw[r].x), unpackHalf2x16(vw[r].y)); [[unroll]] for (uint h = 0; h < 16; h++) a[h] = fma(v, vec4(subgroupBroadcast(d[h], r0 + r)), a[h]); }
+    }
+    uint o = (t * 32 + w) * 16;
+    [[unroll]] for (uint h = 0; h < 16; h++) { p.a.v[(o + h) * 64 + l] = a[h]; if (l == h) { p.ms.v[(o + h) * 2] = mx[h]; p.ms.v[(o + h) * 2 + 1] = s[h]; } }
+}

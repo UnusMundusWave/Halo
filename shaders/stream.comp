@@ -1,0 +1,33 @@
+#version 460
+// Wide residual with three streams, merged: writes the previous sub-layer, then one or two normalised reads (RMSNorm).
+// Each lane holds 12 vec4 of the vector: the reads leave in packets, without waiting for one another.
+#include "c.glsl"
+layout(constant_id = 0) const uint SP = 1; // partial sums of u1 (sparse product by columns)
+layout(push_constant, scalar) uniform P {
+    VW st; V4 u1; V4 u2; V4 na; VW xa; V4 nb; VW xb;
+    vec3 keep, wr, ra, rb; uint flags; // 1 write, 2 second term, 4 read a, 8 read b
+} p;
+const uint Q = 768, B = SP > 1 ? 2 : 4;
+void main() {
+    uint t = gl_WorkGroupID.x, l = LANE, so = t * 3 * Q + l; vec4 a[12], b[12]; float sa = 0, sb = 0;
+    [[unroll]] for (uint i0 = 0; i0 < 12; i0 += B) {
+        vec4 s0[B], s1[B], s2[B], u[B], pu[B * SP];
+        [[unroll]] for (uint i = 0; i < B; i++) { uint o = so + (i0 + i) * 64; s0[i] = p.st.v[o]; s1[i] = p.st.v[o + Q]; s2[i] = p.st.v[o + 2 * Q]; }
+        if ((p.flags & 1) != 0) {
+            [[unroll]] for (uint i = 0; i < B; i++) [[unroll]] for (uint k = 0; k < SP; k++) pu[i * SP + k] = p.u1.v[(t * SP + k) * Q + l + (i0 + i) * 64];
+            [[unroll]] for (uint i = 0; i < B; i++) { u[i] = pu[i * SP]; [[unroll]] for (uint k = 1; k < SP; k++) u[i] += pu[i * SP + k]; }
+            if ((p.flags & 2) != 0) [[unroll]] for (uint i = 0; i < B; i++) u[i] += p.u2.v[t * Q + l + (i0 + i) * 64];
+            [[unroll]] for (uint i = 0; i < B; i++) {
+                uint o = so + (i0 + i) * 64;
+                s0[i] = s0[i] * p.keep.x + u[i] * p.wr.x; s1[i] = s1[i] * p.keep.y + u[i] * p.wr.y; s2[i] = s2[i] * p.keep.z + u[i] * p.wr.z;
+                p.st.v[o] = s0[i]; p.st.v[o + Q] = s1[i]; p.st.v[o + 2 * Q] = s2[i];
+            }
+        }
+        [[unroll]] for (uint i = 0; i < B; i++) {
+            a[i0 + i] = s0[i] * p.ra.x + s1[i] * p.ra.y + s2[i] * p.ra.z; b[i0 + i] = s0[i] * p.rb.x + s1[i] * p.rb.y + s2[i] * p.rb.z;
+            sa += dot(a[i0 + i], a[i0 + i]); sb += dot(b[i0 + i], b[i0 + i]);
+        }
+    }
+    if ((p.flags & 4) != 0) { float k = inversesqrt(subgroupAdd(sa) / 3072 + 1e-5); [[unroll]] for (uint i = 0; i < 12; i++) p.xa.v[t * Q + l + i * 64] = a[i] * k * p.na.v[l + i * 64]; }
+    if ((p.flags & 8) != 0) { float k = inversesqrt(subgroupAdd(sb) / 3072 + 1e-5); [[unroll]] for (uint i = 0; i < 12; i++) p.xb.v[t * Q + l + i * 64] = b[i] * k * p.nb.v[l + i * 64]; }
+}

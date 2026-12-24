@@ -1,0 +1,4 @@
+#version 460
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { U a; U b; } p;
+void main() { uint i = gl_WorkGroupID.x * 64 + LANE; p.b.v[i] = p.a.v[i]; }

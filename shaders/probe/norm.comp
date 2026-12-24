@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// Probe, level 2: size of the residual state after a block, one group per token: RMS of each of the three flows, then the L2 norm of the whole.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 st; VW o; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, b = t * 2304 + LANE; vec3 s = vec3(0);
+    [[unroll]] for (uint f = 0; f < 3; f++) [[unroll]] for (uint i = 0; i < 12; i++) { vec4 v = p.st.v[b + f * 768 + i * 64]; s[f] += dot(v, v); }
+    s = subgroupAdd(s); if (LANE == 0) p.o.v[t] = vec4(sqrt(s / 3072), sqrt(s.x + s.y + s.z));
+}

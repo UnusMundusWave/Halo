@@ -1,0 +1,136 @@
+// Author: UnusMundusWave
+//
+// halo — gguf: metadata and place of each tensor; the data are read on demand, from several threads at once.
+module;
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bit>
+#include <cstring>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <unordered_map>
+#include <variant>
+#include <vector>
+#include <format>
+export module halo.gguf;
+import halo.util;
+import halo.quant;
+
+export namespace halo {
+
+struct Val; using Array = std::vector<Val>;
+struct Val {
+    std::variant<u64, i64, double, bool, std::string, Array> v;
+    std::optional<u64> u() const { if (auto* x = std::get_if<u64>(&v)) return *x; if (auto* x = std::get_if<i64>(&v)) return static_cast<u64>(*x); return {}; }
+    const std::string* s() const { return std::get_if<std::string>(&v); }
+    const Array* a() const { return std::get_if<Array>(&v); }
+};
+enum class Ty { F32, F16, Q8_0, Bf16, Mxfp4 };
+constexpr const char* name(Ty t) { constexpr const char* n[] = {"F32", "F16", "Q8_0", "Bf16", "Mxfp4"}; return n[static_cast<int>(t)]; }
+struct Tensor {
+    std::string name; std::vector<u64> ne; Ty ty; u64 off; usize file;
+    usize cols() const { return ne[0]; }
+    usize rows() const { usize r = 1; for (usize i = 1; i < ne.size(); ++i) r *= ne[i]; return r; }
+    usize rowBytes() const { const usize c = cols(); switch (ty) { case Ty::F32: return c * 4; case Ty::F16: case Ty::Bf16: return c * 2; case Ty::Q8_0: return c / 32 * 34; default: return c / 32 * 17; } }
+};
+
+class Gguf {
+public:
+    std::unordered_map<std::string, Val> meta; std::unordered_map<std::string, Tensor> tensors;
+
+    static Gguf open(const std::filesystem::path& path) {
+        Gguf g; const auto files = parts(path);
+        for (usize fi = 0; fi < files.size(); ++fi) g.header(files[fi], fi);
+        return g;
+    }
+    bool has(const std::string& n) const { return tensors.contains(n); }
+    const Tensor& t(const std::string& n) const { const auto i = tensors.find(n); ensure(i != tensors.end(), "tenseur absent : {}", n); return i->second; }
+    const Val* get(const std::string& k) const { const auto i = meta.find(k); return i == meta.end() ? nullptr : &i->second; }
+    u64 num(const std::string& k) const { const auto* v = get(k); const auto u = v ? v->u() : std::nullopt; ensure(u.has_value(), "missing metadata: {}", k); return *u; }
+    std::optional<u64> maybe(const std::string& k) const { const auto* v = get(k); return v ? v->u() : std::nullopt; }
+    std::string text(const std::string& k) const { const auto* v = get(k); return v && v->s() ? *v->s() : std::string{}; }
+
+    /// Positioned read, safe from any thread: the handle is asynchronous, each thread waits on an event of its own.
+    void readAt(const Tensor& t, u64 off, std::span<u8> b) const {
+        thread_local struct Ev { HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr); ~Ev() { CloseHandle(h); } } ev;
+        for (usize d = 0; d < b.size();) {
+            const u64 at = t.off + off + d; OVERLAPPED o{}; o.Offset = static_cast<DWORD>(at); o.OffsetHigh = static_cast<DWORD>(at >> 32); o.hEvent = ev.h;
+            DWORD n = 0; const auto want = static_cast<DWORD>(std::min<usize>(b.size() - d, 1u << 30));
+            if (!ReadFile(files_[t.file]->h, b.data() + d, want, nullptr, &o) && GetLastError() != ERROR_IO_PENDING) fail("{}: reading refused ({})", t.name, GetLastError());
+            if (!GetOverlappedResult(files_[t.file]->h, &o, &n, TRUE) || n == 0) fail("{}: truncated file", t.name);
+            d += n;
+        }
+    }
+    /// Rows [r0, r0+n) as f32.
+    std::vector<float> rows(const Tensor& t, usize r0, usize n) const {
+        const usize rb = t.rowBytes(), c = t.cols(); std::vector<u8> b(rb * n); readAt(t, r0 * rb, b); std::vector<float> o(c * n); const u8* p = b.data(); float* q = o.data();
+        const auto u16At = [](const u8* x) { u16 v; std::memcpy(&v, x, 2); return v; };
+        switch (t.ty) {
+            case Ty::F32: std::memcpy(q, p, b.size()); break;
+            case Ty::Bf16: for (usize i = 0; i < o.size(); ++i) q[i] = std::bit_cast<float>(static_cast<u32>(u16At(p + 2 * i)) << 16); break;
+            case Ty::F16: for (usize i = 0; i < o.size(); ++i) q[i] = half(u16At(p + 2 * i)); break;
+            case Ty::Q8_0: for (; p < b.data() + b.size(); p += 34, q += 32) { const float s = half(u16At(p)); for (int i = 0; i < 32; ++i) q[i] = static_cast<float>(static_cast<i8>(p[2 + i])) * s; } break;
+            case Ty::Mxfp4:
+                for (; p < b.data() + b.size(); p += 17, q += 32) {
+                    static constexpr float V[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
+                    const float s = p[0] == 0 ? 0.f : std::bit_cast<float>(static_cast<u32>(p[0] - 1) << 23);
+                    for (int i = 0; i < 16; ++i) { q[i] = V[p[1 + i] & 15] * s; q[16 + i] = V[p[1 + i] >> 4] * s; }
+                }
+                break;
+        }
+        return o;
+    }
+    std::vector<float> all(const std::string& n) const { const auto& x = t(n); return rows(x, 0, x.rows()); }
+
+private:
+    struct File { HANDLE h; explicit File(HANDLE x) : h(x) {} ~File() { CloseHandle(h); } File(const File&) = delete; };
+    std::vector<std::shared_ptr<File>> files_;
+
+    /// Files of a GGUF, split (`-00001-of-0000N`) or not.
+    static std::vector<std::filesystem::path> parts(const std::filesystem::path& p) {
+        const auto s = p.string(); const auto i = s.find("-00001-of-");
+        if (i != std::string::npos && i + 15 <= s.size()) {
+            const auto digits = s.substr(i + 10, 5); if (digits.find_first_not_of("0123456789") == std::string::npos) { std::vector<std::filesystem::path> v; for (int k = 1; k <= std::stoi(digits); ++k) v.emplace_back(s.substr(0, i) + std::format("-{:05}-of-", k) + s.substr(i + 10)); return v; }
+        }
+        return {p};
+    }
+    struct Reader {
+        const u8* b; usize size, p = 0;
+        const u8* take(usize n) { ensure(n <= size - p, "truncated GGUF header"); const u8* r = b + p; p += n; return r; }
+        template <typename T> T get() { T v; std::memcpy(&v, take(sizeof(T)), sizeof(T)); return v; }
+        std::string str() { const u64 n = get<u64>(); const auto* c = take(n); return utf8Lossy({reinterpret_cast<const char*>(c), n}); }
+        Val val(u32 t) {
+            switch (t) {
+                case 0: return {static_cast<u64>(get<u8>())}; case 1: return {static_cast<i64>(get<i8>())}; case 2: return {static_cast<u64>(get<u16>())}; case 3: return {static_cast<i64>(get<std::int16_t>())};
+                case 4: return {static_cast<u64>(get<u32>())}; case 5: return {static_cast<i64>(get<i32>())}; case 6: return {static_cast<double>(get<float>())}; case 7: return {get<u8>() != 0}; case 8: return {str()};
+                case 9: { const u32 et = get<u32>(); const u64 n = get<u64>(); Array a; a.reserve(std::min<u64>(n, 1 << 20)); for (u64 i = 0; i < n; ++i) a.push_back(val(et)); return {std::move(a)}; }
+                case 10: return {get<u64>()}; case 11: return {get<i64>()}; case 12: return {get<double>()}; default: fail("type GGUF {}", t);
+            }
+        }
+    };
+    void header(const std::filesystem::path& path, usize fi) {
+        const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr); ensure(h != INVALID_HANDLE_VALUE, "cannot read the file: {}", path.string());
+        files_.push_back(std::make_shared<File>(h)); LARGE_INTEGER size; GetFileSizeEx(h, &size);
+        const HANDLE m = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr); ensure(m != nullptr, "mapping refused: {}", path.string()); const File mapping(m);
+        const auto* base = static_cast<const u8*>(MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0)); ensure(base != nullptr, "mapping refused: {}", path.string());
+        const struct View { const void* p; ~View() { UnmapViewOfFile(p); } } view{base};
+        Reader r{base, static_cast<usize>(size.QuadPart)}; ensure(std::memcmp(r.take(4), "GGUF", 4) == 0, "not a GGUF file: {}", path.string());
+        r.get<u32>(); const u64 nt = r.get<u64>(), nk = r.get<u64>();
+        for (u64 i = 0; i < nk; ++i) { auto k = r.str(); const u32 t = r.get<u32>(); meta.try_emplace(std::move(k), r.val(t)); }
+        std::vector<Tensor> ts;
+        for (u64 i = 0; i < nt; ++i) {
+            Tensor t; t.name = r.str(); const u32 nd = r.get<u32>(); for (u32 d = 0; d < nd; ++d) t.ne.push_back(r.get<u64>()); if (t.ne.size() == 1) t.ne.push_back(1);
+            const u32 g = r.get<u32>(); switch (g) { case 0: t.ty = Ty::F32; break; case 1: t.ty = Ty::F16; break; case 8: t.ty = Ty::Q8_0; break; case 30: t.ty = Ty::Bf16; break; case 39: t.ty = Ty::Mxfp4; break; default: fail("{}: ggml format {} not supported", t.name, g); }
+            t.off = r.get<u64>(); t.file = fi; ts.push_back(std::move(t));
+        }
+        const u64 al = maybe("general.alignment").value_or(32), start = roundUp(r.p, al);
+        for (auto& t : ts) { t.off += start; auto n = t.name; tensors.insert_or_assign(std::move(n), std::move(t)); }
+    }
+};
+
+} // namespace halo

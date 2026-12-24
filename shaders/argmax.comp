@@ -1,0 +1,14 @@
+#version 460
+#define LX 1024
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 x; U y; uint n; } p;
+shared float gm[16]; shared uint ga[16];
+void main() {
+    float m = -1e30; uint a = 0xFFFFFFFFu, me = gl_SubgroupID * 64 + LANE;
+    for (uint b = 0; b < p.n / 4096; b += 8) {
+        vec4 v[8]; [[unroll]] for (uint i = 0; i < 8; i++) v[i] = p.x.v[(b + i) * 1024 + me];
+        [[unroll]] for (uint i = 0; i < 8; i++) [[unroll]] for (uint c = 0; c < 4; c++) if (v[i][c] > m) { m = v[i][c]; a = ((b + i) * 1024 + me) * 4 + c; }
+    }
+    float s = subgroupMax(m); a = subgroupMin(m == s ? a : 0xFFFFFFFFu); if (LANE == 0) { gm[gl_SubgroupID] = s; ga[gl_SubgroupID] = a; } barrier();
+    if (gl_SubgroupID == 0) { m = LANE < 16 ? gm[LANE] : -1e30; s = subgroupMax(m); a = subgroupMin(LANE < 16 && m == s ? ga[LANE] : 0xFFFFFFFFu); if (LANE == 0) p.y.v[0] = a; }
+}

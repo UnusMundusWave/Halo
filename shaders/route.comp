@@ -1,0 +1,20 @@
+#version 460
+// Ten best experts: sigmoid + bias to choose, sigmoid alone to weigh.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F g; F bias; U ids; F w; U tiles; U sorted; U ind; uint T; } p;
+void main() {
+    uint t = gl_WorkGroupID.x, l = LANE; float s[8], key[8];
+    [[unroll]] for (uint i = 0; i < 8; i++) { uint e = i * 64 + l; s[i] = 1 / (1 + exp(-p.g.v[t * 512 + e])); key[i] = s[i] + p.bias.v[e]; }
+    float ws[10], sum = 0;
+    for (uint r = 0; r < 10; r++) {
+        float m = -1e30; uint mi = 0;
+        [[unroll]] for (uint i = 0; i < 8; i++) if (key[i] > m) { m = key[i]; mi = i; }
+        float best = subgroupMax(m); uint e = subgroupMin(m == best ? mi * 64 + l : 0xFFFFu);
+        bool me = (e & 63) == l; float sw = subgroupAdd(me ? s[mi] : 0.0);
+        if (me) key[mi] = -1e30;
+        ws[r] = sw; sum += sw;
+        if (l == 0) { p.ids.v[t * 10 + r] = e; if (p.T == 1) { p.tiles.v[r*3] = e; p.tiles.v[r*3+1] = r; p.tiles.v[r*3+2] = 1; p.sorted.v[r] = r; } }
+    }
+    if (l < 10) p.w.v[t * 10 + l] = ws[l] / sum * 3.16;
+    if (l == 0 && p.T == 1) { p.ind.v[0] = 64; p.ind.v[1] = 10; p.ind.v[2] = 1; p.ind.v[3] = 12; p.ind.v[4] = 10; p.ind.v[5] = 1; }
+}

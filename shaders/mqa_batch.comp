@@ -1,0 +1,57 @@
+#version 460
+// Attention for large batches: one group per token. Each subgroup handles blocks of 16 positions for the 16 heads at once (cooperative matrices).
+// Two passes over the keys: the first finds the maximum of each head, the second weighs the values. K and V stay in cache.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#define LX 128
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 q; W4 kc; W4 vc; U sel; VW y; uint pos, qs; } p;
+const uint NSG = LX / 32;
+shared float16_t kv[NSG * 16 * 128], qh[16 * 256], ps[NSG * 256]; // [subgroup][position][half vector], [head][channel], [subgroup][head][position]
+shared float sc[NSG * 256], gm[LX], gs[LX]; // scores or partial sums of a subgroup; maximum and sum per lane
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define SYNC subgroupMemoryBarrierShared(); subgroupBarrier()
+uint n, m, t;
+void charge(W4 b, uint blk, uint hf) { // 16 positions x 128 canaux
+    uint o = gl_SubgroupID * 2048; uvec4 w[8];
+    [[unroll]] for (uint i = 0; i < 8; i++) { uint j = i * 32 + LANE, k = min(blk * 16 + j / 16, m - 1); if (n > 2048) k = p.sel.v[t * 2048 + k]; w[i] = b.v[k * 32 + hf * 16 + j % 16]; }
+    [[unroll]] for (uint i = 0; i < 8; i++) [[unroll]] for (uint c = 0; c < 4; c++) { f16vec2 v = unpackFloat2x16(w[i][c]); uint e = o + (i * 32 + LANE) * 8 + c * 2; kv[e] = v.x; kv[e + 1] = v.y; }
+    SYNC;
+}
+void notes(uint blk) { // sc[head][position] = q . k
+    ACC s = ACC(0.0); const uint o = gl_SubgroupID * 2048;
+    [[unroll]] for (uint hf = 0; hf < 2; hf++) {
+        charge(p.kc, blk, hf);
+        [[unroll]] for (uint c = 0; c < 8; c++) { MA a; MB b; coopMatLoad(a, qh, hf * 128 + c * 16, 256, gl_CooperativeMatrixLayoutRowMajor); coopMatLoad(b, kv, o + c * 16, 128, gl_CooperativeMatrixLayoutColumnMajor); s = coopMatMulAdd(a, b, s); }
+        SYNC;
+    }
+    coopMatStore(s, sc, gl_SubgroupID * 256, 16, gl_CooperativeMatrixLayoutRowMajor); SYNC;
+}
+void main() {
+    t = gl_WorkGroupID.x; n = p.pos + t + 1; m = min(n, 2048); const uint me = gl_LocalInvocationIndex, l = LANE, sg = gl_SubgroupID, NB = (m + 15) / 16, h = l % 16, so = sg * 256 + h * 16 + (l / 16) * 8;
+    [[unroll]] for (uint i = 0; i < 8; i++) { uint j = i * LX + me; f16vec4 v = f16vec4(p.q.v[t * (p.qs / 4) + j]); [[unroll]] for (uint c = 0; c < 4; c++) qh[j * 4 + c] = v[c]; }
+    barrier();
+    float mx = -1e30, su = 0;
+    for (uint b = sg; b < NB; b += NSG) { notes(b); [[unroll]] for (uint i = 0; i < 8; i++) if (b * 16 + (l / 16) * 8 + i < m) mx = max(mx, sc[so + i] * 0.0625); SYNC; }
+    gm[me] = mx; barrier(); [[unroll]] for (uint i = 0; i < LX / 16; i++) mx = max(mx, gm[i * 16 + h]); barrier();
+    ACC a[16]; [[unroll]] for (uint c = 0; c < 16; c++) a[c] = ACC(0.0);
+    for (uint b = sg; b < NB; b += NSG) {
+        notes(b);
+        [[unroll]] for (uint i = 0; i < 8; i++) { float w = b * 16 + (l / 16) * 8 + i < m ? exp(sc[so + i] * 0.0625 - mx) : 0; su += w; ps[so + i] = float16_t(w); }
+        SYNC; MA w; coopMatLoad(w, ps, sg * 256, 16, gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for (uint hf = 0; hf < 2; hf++) { charge(p.vc, b, hf); [[unroll]] for (uint c = 0; c < 8; c++) { MB v; coopMatLoad(v, kv, sg * 2048 + c * 16, 128, gl_CooperativeMatrixLayoutRowMajor); a[hf * 8 + c] = coopMatMulAdd(w, v, a[hf * 8 + c]); } SYNC; }
+    }
+    gs[me] = su; barrier();
+    [[unroll]] for (uint c = 0; c < 16; c++) { // sum of the subgroups: 16 heads x 16 channels at once, 64 vec4
+        coopMatStore(a[c], sc, sg * 256, 16, gl_CooperativeMatrixLayoutRowMajor); barrier();
+        if (me < 64) {
+            uint hh = me / 4; float z = 0; [[unroll]] for (uint i = 0; i < LX / 16; i++) z += gs[i * 16 + hh];
+            vec4 r = vec4(0); [[unroll]] for (uint s = 0; s < NSG; s++) { uint o = s * 256 + me * 4; r += vec4(sc[o], sc[o + 1], sc[o + 2], sc[o + 3]); }
+            p.y.v[t * 1024 + hh * 64 + c * 4 + me % 4] = r / z;
+        }
+        barrier();
+    }
+}

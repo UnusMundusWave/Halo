@@ -1,0 +1,21 @@
+#version 460
+// Author: UnusMundusWave
+// Probe, level 4: the ten best words of a row of logits with their log-probability, one group per row.
+#define LX 1024
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 x; U o; uint n; } p;
+shared float gm[16]; shared uint ga[16];
+void main() {
+    const uint row = gl_WorkGroupID.x, me = gl_SubgroupID * 64 + LANE, b = row * (p.n / 4) + me, k = p.n / 4096; float last = 1e38, top = 0, lse = 0; uint li = 0;
+    for (uint r = 0; r < 10; r++) {
+        float m = -1e38; uint a = 0xFFFFFFFFu;
+        for (uint i = 0; i < k; i++) { vec4 v = p.x.v[b + i * 1024]; [[unroll]] for (uint c = 0; c < 4; c++) { uint j = (i * 1024 + me) * 4 + c; if ((v[c] < last || (v[c] == last && r > 0 && j > li)) && v[c] > m) { m = v[c]; a = j; } } }
+        float s = subgroupMax(m); a = subgroupMin(m == s ? a : 0xFFFFFFFFu); if (LANE == 0) { gm[gl_SubgroupID] = s; ga[gl_SubgroupID] = a; } barrier();
+        m = -1e38; [[unroll]] for (uint i = 0; i < 16; i++) m = max(m, gm[i]); a = 0xFFFFFFFFu; [[unroll]] for (uint i = 0; i < 16; i++) if (gm[i] == m) a = min(a, ga[i]); barrier();
+        if (r == 0) {
+            float e = 0; for (uint i = 0; i < k; i++) { vec4 v = exp(p.x.v[b + i * 1024] - m); e += v.x + v.y + v.z + v.w; }
+            e = subgroupAdd(e); if (LANE == 0) gm[gl_SubgroupID] = e; barrier(); e = 0; [[unroll]] for (uint i = 0; i < 16; i++) e += gm[i]; barrier(); lse = m + log(e);
+        }
+        last = m; li = a; if (me == 0) { p.o.v[(row * 10 + r) * 2] = li; p.o.v[(row * 10 + r) * 2 + 1] = floatBitsToUint(last - lse); }
+    }
+}

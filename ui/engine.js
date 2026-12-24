@@ -1,0 +1,38 @@
+// Author: UnusMundusWave
+// View 5. Where the time of each step goes, how many drafts are right, and how many rows of the head are computed again.
+import { color, el, figure, fit, font, hover, legend, n0, n1, pct } from "/base.js";
+import { guess, indexOf, seen, store } from "/store.js";
+
+const TONES = ["blue", "orange", "aqua", "yellow", "magenta", "green", "violet"].map(k => color[k]);
+/// The engine names its stages with short words without accents, as the Rust one did.
+const NAMES = { streams: "residual streams", ffn: "dense network", moe: "dense network and experts", mtp: "draft block", "gdp output": "GDP output", probes: "probes (views on)" };
+
+export function create(root) {
+    const main = el("div", { class: "plot" }), canvas = el("canvas"), empty = el("div", { class: "empty" }, "Send a message: one bar per cycle will show where the time goes."), side = el("aside", { class: "side" }), key = el("div"), notes = el("p", { class: "note" }, "Time measured by the GPU. The kernels of one stage can overlap: the bars then add up to more than the cycle lasts.");
+    const speed = figure("tokens per second"), cycle = figure("ms of compute per cycle"), drafts = figure("drafts accepted"), rows = figure("head rows computed again"), each = figure("tokens per cycle"); main.append(canvas, empty); side.append(el("div", { class: "figures" }, speed, cycle, each, drafts, rows), el("h2", {}, "Stages"), key, notes); root.append(main, side); root.classList.add("with-side");
+    const order = []; let tall = 1, place = null, named = "", shownSteps = [];
+    /// The stages keep their colour for the whole session: the seven heaviest at first sight, then "Autres".
+    function stages(list) { const sum = new Map(); for (const s of list) s.stages.forEach((k, i) => sum.set(k, (sum.get(k) ?? 0) + s.times[i])); if (list.length >= 4) for (const [k] of [...sum].sort((a, b) => b[1] - a[1])) if (!order.includes(k) && order.length < 7) order.push(k); const names = order.join(); if (names !== named) { named = names; key.replaceChildren(legend([...order.map((k, i) => ({ name: NAMES[k] ?? k, color: TONES[i] })), { name: "Other", color: color.other }])); } }
+    const split = s => { const v = new Float32Array(8); s.stages.forEach((k, i) => { const o = order.indexOf(k); v[o < 0 ? 7 : o] += s.times[i]; }); return v; };
+    const med = v => { const s = [...v].sort((a, b) => a - b); return s.length ? s[s.length >> 1] : 0; };
+    return {
+        inks: { text: "Grey: the model computed the word in full. Blue: a draft had given it, it cost almost nothing. The points of the last column are the last words.", items: [{ name: "always computed", color: "#98a5b6" }, { name: "draft accepted", color: color.blue }] },
+        ink(i) { const k = guess(i); return k === undefined ? null : k ? [color.blue, 0.85, 0.6] : ["#98a5b6", 0.5, 0]; },
+        /// The words of the last cycle already in the text, each to its point.
+        links() { if (!place) return []; let k = shownSteps.length - 1; for (; k >= 0; --k) { const s = shownSteps[k], i = indexOf(s.run, s.pos + s.kept - 1); if (i >= 0 && i < seen()) break; } if (k < 0) return []; const s = shownSteps[k], { x, step, b } = place; return Array.from({ length: s.kept }, (_, t) => ({ i: indexOf(s.run, s.pos + t), at: [x(k) + (step - 1.6) / 2, b.y + b.h - (t + 0.5) * b.h / 4], tone: t ? color.blue : "#98a5b6", k: 0.9, key: `t${t}` })); },
+        name: "Engine", levels: () => ["timings"], select() {}, reset() { order.length = 0; named = ""; },
+        speed() { const now = performance.now(), v = store.steps.filter(s => now - s.at < 2500 && s.read <= 4); if (v.length < 3) return 0; const span = v[v.length - 1].at - v[0].at; return span > 300 ? v.slice(1).reduce((a, s) => a + s.kept, 0) / span * 1000 : 0; },
+        draw(dt) {
+            const { g, w, h } = fit(canvas), n = Math.max(20, Math.min(160, Math.floor((w - 70) / 7))), decoding = store.steps.filter(s => s.read <= 4), list = decoding.slice(-n); empty.hidden = list.length > 0; shownSteps = list; if (!list.length) { place = null; return; } stages(list); const timed = list.filter(s => s.times.length), sums = timed.map(s => s.times.reduce((a, b) => a + b, 0)), recent = decoding.slice(-60), speculative = recent.filter(s => s.speculative);
+            const live = this.speed(); if (live) speed.set(n1(live)); cycle.set(sums.length ? n1(med(sums.slice(-60))) : "–"); each.set(n1(recent.reduce((a, s) => a + s.kept, 0) / recent.length)); const proposed = speculative.reduce((a, s) => a + s.read - 1, 0), right = speculative.reduce((a, s) => a + s.kept - 1, 0); drafts.set(proposed ? pct(right / proposed) : "–"); const again = recent.flatMap(s => [...s.rows].slice(0, s.kept)).filter(x => x > 0); rows.set(again.length ? n0(med(again)) : "–");
+            const goal = Math.max(5, ...sums) * 1.06; tall += (goal - tall) * Math.min(1, dt / 160); const L = 48, R = 14, step = (w - L - R) / n, a = { y: 34, h: (h - 130) * 0.62 }, b = { y: 0, h: 0 }; b.y = a.y + a.h + 58; b.h = h - b.y - 26; const x = k => w - R - (list.length - k) * step; place = { x, step, a, b };
+            g.font = font(13, 650); g.fillStyle = color.text; g.fillText("Time per stage, ms", 14, 20); g.fillText("Tokens gained per cycle", 14, b.y - 15); g.font = font(11.5); const tick = [1, 2, 5, 10, 20, 50, 100].find(t => tall / t <= 6) ?? 200; for (let t = 0; t <= tall; t += tick) { const y = a.y + a.h - t / tall * a.h; g.strokeStyle = color.line; g.beginPath(); g.moveTo(L, y); g.lineTo(w - R, y); g.stroke(); g.fillStyle = color.faint; g.textAlign = "right"; g.fillText(t, L - 8, y + 4); }
+            g.textAlign = "left"; list.forEach((s, k) => { let y = a.y + a.h; if (s.times.length) split(s).forEach((ms, i) => { const z = ms / tall * a.h; if (z < 0.4) return; g.fillStyle = i < 7 ? TONES[i] : color.other; g.fillRect(x(k), y - z + (z > 3 ? 1 : 0), step - 1.6, z - (z > 3 ? 1 : 0)); y -= z; }); });
+            const size = Math.min(step - 1.6, b.h / 4 - 3); for (let t = 1; t <= 4; ++t) { const y = b.y + b.h - (t - 0.5) * b.h / 4; g.fillStyle = color.faint; g.textAlign = "right"; g.fillText(t, L - 8, y + 4); } g.textAlign = "left"; list.forEach((s, k) => { for (let t = 0; t < s.read; ++t) { const y = b.y + b.h - (t + 0.5) * b.h / 4, good = t < s.kept, c = x(k) + (step - 1.6) / 2; g.beginPath(); g.arc(c, y, Math.max(1.4, size / 2), 0, 7); if (good) { g.fillStyle = t === 0 ? "#98a5b6" : color.blue; g.fill(); } else { g.strokeStyle = color.faint; g.lineWidth = 1; g.stroke(); } } });
+            g.fillStyle = color.soft; g.fillText("grey: token always computed; blue: draft accepted; empty circle: draft refused", L, h - 6);
+        },
+        find: null,
+        attach() { hover(canvas, x => { if (!place) return null; const k = Math.floor((x - place.x(0)) / place.step), s = shownSteps[k]; if (!s) return null; const v = s.stages.map((n, i) => [n, s.times[i]]).filter(q => q[1] > 0).sort((p, q) => q[1] - p[1]).slice(0, 8).map(([n, ms]) => `${NAMES[n] ?? n} : ${n1(ms)} ms`); return `Position ${s.pos}: ${s.kept} token${s.kept > 1 ? "s" : ""} kept${s.kept > 1 ? "s" : ""} out of ${s.read}\n${v.join("\n")}`; }); },
+        table() { const v = store.steps.slice(-60).reverse(); if (!v.length) return null; const names = [...new Set(v.flatMap(s => s.stages))]; return { caption: "Last sixty cycles, the latest on top; times in ms", head: ["Position", "Read", "Kept", "Rows computed again", ...names.map(n => NAMES[n] ?? n)], rows: v.map(s => [s.pos, s.read, s.kept, s.read <= 4 ? [...s.rows].slice(0, s.read).join(" · ") : "–", ...names.map(k => { const i = s.stages.indexOf(k); return i < 0 ? "–" : n1(s.times[i]); })]) }; },
+    };
+}

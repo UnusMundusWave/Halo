@@ -1,0 +1,118 @@
+# Halo
+
+**Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
+
+Halo is an inference engine written from scratch in C++23 and Vulkan compute. It runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, sixteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
+
+Every point, line and colour comes from values the model computed, for that answer or for the lists of words and texts it reads once.
+
+The text and the picture tell the same story. In every view, each word of the answer, and each word of the live ribbon under it, takes the colour of what the view measured for it. A thread joins the word to its place in the picture, and both appear at the same moment.
+
+![Galaxy](docs/images/galaxy.webp)
+
+**Galaxy.** 4,864 words, where the model puts them halfway through its 40 blocks. Each day of the week, and each pair of country and capital, has the same colour in the answer and in the picture.
+
+| | |
+|---|---|
+| ![Crossroads](docs/images/crossroads.webp) **Crossroads.** The answer is a road. It climbs where the model hesitated, and the words turn from blue to orange. Click a side road: the model goes on from there, and the other text is written in pink over the first. | ![Race](docs/images/race.webp) **Race.** Candidate words race through the 40 blocks. The winner flies to its place in the text. |
+| ![Districts](docs/images/districts.webp) **Districts.** 14,336 experts, drawn towards the kind of text that uses them most. Code turns the words blue, a poem pink, a recipe orange. | ![Comet](docs/images/comet.webp) **Comet.** One token crosses the model, pushed by every half-block. A word has the colour of what pushed it harder than usual. |
+| ![Duel](docs/images/duel.webp) **Duel.** Two words want to be next. Each beam is a half-block pushing for one or the other. A pink word won easily, a grey one nearly lost. | ![Drafts](docs/images/drafts.webp) **Drafts.** The model guesses the next words, then checks them all at once. Blue words were computed, green ones guessed, red ones refused. |
+
+Films, on the real model: [Galaxy](docs/videos/galaxy.mp4) · [Comet](docs/videos/comet.mp4) · [Compass](docs/videos/compass.mp4) · [Steering](docs/videos/steering.mp4) · [Tapestry](docs/videos/tapestry.mp4) · [Latent space](docs/videos/latent-space.mp4) · [Crossroads](docs/videos/crossroads.mp4) · [Race](docs/videos/race.mp4) · [Duel](docs/videos/duel.mp4) · [Well](docs/videos/well.mp4) · [Routes](docs/videos/routes.mp4) · [Districts](docs/videos/districts.mp4) · [Drafts](docs/videos/drafts.mp4) · [Engine](docs/videos/engine.mp4) · [Norms](docs/videos/norms.mp4) · [Activations](docs/videos/activations.mp4). After a clone, `docs/videos/index.html` shows them all on one page.
+
+## Try it without the model
+
+The interface runs on simulated data, without the model and without a GPU. The page says so in yellow.
+
+    halo-mistral ui --demo 1
+
+## Run the model
+
+You need:
+
+- Windows 11, and a Vulkan 1.3 GPU that can hold about 60 GB. Tested on one machine only: a Radeon 8060S (Strix Halo) with 128 GB, 96 GB of it given to the GPU.
+- The model file `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (about 55 GB), from the `ggml-org` page on Hugging Face. The model has its own licence: read it on its page.
+
+Then:
+
+    halo-mistral ui --model path\to\NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf
+
+The window opens. An API that speaks the OpenAI format answers on `http://127.0.0.1:8090/v1`. To avoid typing the path, set `HALO_MODEL`, or write the path in a file named `model.txt` in the current folder.
+
+| Command | What it does |
+|---|---|
+| `halo-mistral ui` | the window and the API |
+| `halo-mistral serve --port 8090` | the API alone |
+| `halo-mistral gen --text "Hello"` | an answer in the terminal |
+| `halo-mistral bench --prompt 512 --n 128` | speeds |
+| `halo-mistral truth` | do the probes agree with the engine? |
+| `halo-mistral galaxy`, `districts`, `meaning` | the figures behind the views |
+
+## Build
+
+Visual Studio 2022 (MSVC 14.44), CMake 3.31 or later, Ninja and the Vulkan SDK.
+
+    build.bat
+    ctest --test-dir build\win
+
+The program is `build\win\halo-mistral.exe`. The interface uses [WebFront](https://github.com/ambroise-leclerc/WebFront), which is downloaded during the build. The tests need neither the model nor a GPU.
+
+## The views
+
+**The meaning of the words**
+
+- **Galaxy**: the real states of about 5,000 words after one block. Themes gather, the days of the week form a loop, and the shift from *France* to *Paris* also leads from *Japan* to *Tokyo*. During an answer, a white trail shows where the model is.
+- **Comet**: the path of one token through the 80 half-blocks.
+- **Compass**: the state read along four axes, each one with its measured reliability.
+- **Steering**: push the state towards a style, ask again, and compare.
+- **Tapestry**: the words each attention head reads again, and what they bring.
+- **Latent space**: the cloud of the last tokens.
+
+**The choice of the words**
+
+- **Crossroads**: where the model hesitated, and what it would have written with another word.
+- **Race** and **Well**: the ten likeliest words after each block.
+- **Duel**: the two best words, and which half-blocks pushed for one or the other.
+
+**The machine at work**
+
+- **Routes**: the ten experts chosen out of 512 in each of the 28 layers.
+- **Districts**: do experts specialise by kind of text? The view measures it, and checks it on other texts.
+- **Drafts**: speculative decoding, guess by guess.
+- **Engine**, **Norms**, **Activations**: time of each stage, size of each addition, most active units.
+
+What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.md).
+
+## Speed
+
+Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md).
+
+| | tokens per second |
+|---|---|
+| Reading a prompt of 4,096 tokens | 1,401 |
+| Writing, no draft | 40.0 |
+| Writing, 1 draft | 54.4 |
+| Writing, 2 drafts | 54.2 |
+
+The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
+
+## Is it right?
+
+Halo is the port of a Rust engine by the same author. The C++ gives the same tokens and the same logits, bit for bit, on 4,800 generated tokens. Every probe is checked against the engine, and the tokens are the same with the probes on or off. Decisions and their reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
+
+## Limits
+
+- One model, one machine, Windows only.
+- Text only, one generation at a time.
+- Projections lose most of the information. Each view says how much it keeps.
+- The lists of words and texts behind the axes, the styles and the kinds of text are short, and were written for this project.
+
+## Privacy
+
+Everything stays on the machine. Hidden states can be turned back into text: they stay in memory, and nothing is written to disk unless you ask for it.
+
+## Licence
+
+[Apache-2.0](LICENSE) or [CeCILL-B](LICENSE-CECILL-B), at your option: the same choice as [WebFront](https://github.com/ambroise-leclerc/WebFront), which draws the window. Third-party components: [NOTICE](NOTICE). The model is not included and has its own licence.
+
+This project is not affiliated with Mistral AI, NVIDIA or AMD.

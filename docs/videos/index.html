@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- Author: UnusMundusWave -->
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Halo: the views in video</title>
+<style>
+:root { color-scheme: dark; } * { box-sizing: border-box; } body { margin: 0; background: #070a10; color: #e8edf2; font: 16px/1.55 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+main { max-width: 1240px; margin: 0 auto; padding: 44px 28px 72px; } h1 { font-size: 30px; line-height: 1.2; margin: 0 0 8px; } header p { max-width: 68ch; margin: 0; color: #a3adb8; }
+h2 { font-size: 26px; margin: 64px 0 0; padding-top: 28px; border-top: 3px solid #3b8cf0; } h2 + p { margin: 6px 0 0; color: #a3adb8; max-width: 72ch; }
+figure { margin: 0; padding: 36px 0 44px; border-top: 1px solid #2a3442; } h2 + p + figure { border-top: 0; padding-top: 26px; }
+video { display: block; width: 100%; aspect-ratio: 16 / 9; background: #0c1119; border-radius: 8px; cursor: zoom-in; } video:focus-visible { outline: 2px solid #3b8cf0; outline-offset: 3px; }
+h3 { font-size: 22px; line-height: 1.25; margin: 0 0 4px; } figcaption { margin-bottom: 18px; } figcaption p { margin: 0; color: #a3adb8; max-width: 72ch; }
+</style></head><body><main>
+<header><h1>Halo: the views in video</h1><p>Filmed live while the real model answers, at true speed. The words of the answer and of the ribbon take the colour of what each view measures, and a thread leads to their place in the picture. Most views are filmed without drafts, so that every word is measured. Click a video to open it full screen.</p></header>
+<div id="films"></div></main>
+<script>
+const parts = [
+  ["The meaning of the words", "What the hidden states look like, and what happens when they are pushed.", [
+    ["galaxy", "Galaxy", "The real states of about five thousand words. Themes gather, the days of the week form a loop, and the same shift leads from one word to another. The white trail is the state of the model while it answers. Each day, and each pair of country and capital, has the same colour in the text and in the picture."],
+    ["comet", "Comet", "The state of one token crosses the 40 blocks. Each half-block pushes it, in the colour of its kind of computation. A word keeps the colour of what pushed it harder than usual."],
+    ["steering", "Steering", "The “Middle Ages” slider goes up, then the same question is asked again: in blue the tokens without steering, in orange the ones with it."],
+    ["compass", "Compass", "The state read along four axes, each one built from two lists of words. A word takes the colour of the axis it leans on most."],
+    ["tapestry", "Tapestry", "The current word is orange. The words it reads again light up in the answer, in the ribbon and in the loom; the colour tells what they bring."],
+    ["latent-space", "Latent space", "Each point is a token, and the word has the same colour as its point. On the right, the words each block would say if the computation stopped there."]]],
+  ["The choice of the words", "How the next word wins, and what could have been written instead.", [
+    ["crossroads", "Crossroads", "The answer as a road that climbs where the model hesitated: the words turn from blue to orange. Taking a side road asks the model to go on from there; the other text is written in pink over the first."],
+    ["race", "Race", "The candidate words race through the blocks. The lane is the rank, the height the probability. The winner flies to its place in the text."],
+    ["duel", "Duel", "The two best words pull on the ball. Each beam is a half-block pushing for one or the other. A pink word won easily, a grey one nearly lost."],
+    ["well", "Well", "The competing words fall towards the centre, block after block, as the model makes up its mind. The surer it was, the bluer and heavier the word."]]],
+  ["The machine at work", "Which experts wake up, how the guesses go, where the time is spent.", [
+    ["routes", "Routes", "The ten experts chosen in each of the 28 layers: the live tower, then the plan of the 14,336 experts. Bright words share experts with the orange one."],
+    ["districts", "Districts", "The same experts, drawn towards the kind of text that uses them most. The subject changes: other experts light up, and the words change colour. Code is blue, a poem pink, a recipe orange."],
+    ["drafts", "Drafts", "The model guesses the next words, then checks them all at once. The wrong guesses break on the gate and stay in the text, struck through in red. Slowed down."],
+    ["activations", "Activations", "The most active inner units of one block. A word takes the colour of its strongest unit, and leads to its line below."],
+    ["norms", "Norms", "The size of the state, block by block. The larger the state, the lighter and heavier the word."],
+    ["engine", "Engine", "The time of each stage on the GPU and the accepted guesses, cycle by cycle. Grey words were computed in full, blue ones had been guessed."]]],
+];
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, all = document.getElementById("films"), make = (tag, text) => Object.assign(document.createElement(tag), text ? { textContent: text } : {}), seen = new IntersectionObserver(l => { for (const e of l) if (!calm) e.isIntersecting ? e.target.play().catch(() => {}) : e.target.pause(); }, { threshold: 0.25 });
+for (const [title, about, films] of parts) {
+  all.append(make("h2", title), make("p", about));
+  for (const [file, name, text] of films) {
+    const f = make("figure"), c = make("figcaption"), v = Object.assign(make("video"), { src: `${file}.mp4`, muted: true, loop: true, playsInline: true, preload: "metadata", controls: calm, tabIndex: 0 });
+    v.setAttribute("aria-label", `Video of the ${name} view`); const open = () => { v.requestFullscreen?.(); v.play(); }; v.addEventListener("click", () => { if (!document.fullscreenElement) open(); }); v.addEventListener("keydown", e => { if (e.key === "Enter") open(); }); document.addEventListener("fullscreenchange", () => { v.controls = calm || document.fullscreenElement === v; }); c.append(make("h3", name), make("p", text)); f.append(c, v); all.append(f); seen.observe(v);
+  }
+}
+</script></body></html>

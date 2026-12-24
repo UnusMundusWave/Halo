@@ -1,0 +1,25 @@
+#version 460
+// Indexer, first pass: scores of 256 keys for NT tokens; each key is read once for the 4 heads and the NT tokens.
+#include "c.glsl"
+layout(constant_id = 1) const uint NT = 1;
+layout(push_constant, scalar) uniform P { V4 q; F hw; W4 ic; F score; uint pos, T, qs, hs, hoff, cap; } p;
+void main() {
+    uint l = LANE, t0 = gl_WorkGroupID.y * NT, n = p.pos + p.T; vec4 q[NT * 2]; float hw[NT * 4];
+    [[unroll]] for (uint t = 0; t < NT; t++) {
+        uint tt = min(t0 + t, p.T - 1); q[t * 2] = p.q.v[tt * (p.qs / 4) + l]; q[t * 2 + 1] = p.q.v[tt * (p.qs / 4) + 64 + l];
+        [[unroll]] for (uint h = 0; h < 4; h++) hw[t * 4 + h] = p.hw.v[tt * p.hs + p.hoff + h];
+    }
+    for (uint r = 0; r < 4; r++) {
+        uint j = gl_WorkGroupID.x * 256 + r * 64 + l, jj = min(j, n - 1); uvec4 k[16]; float d[NT * 4];
+        [[unroll]] for (uint c = 0; c < 16; c++) k[c] = p.ic.v[jj * 16 + c];
+        [[unroll]] for (uint i = 0; i < NT * 4; i++) d[i] = 0;
+        [[unroll]] for (uint c = 0; c < 32; c++) {
+            uvec2 w = (c & 1) == 0 ? k[c / 2].xy : k[c / 2].zw; vec4 v = vec4(unpackHalf2x16(w.x), unpackHalf2x16(w.y));
+            [[unroll]] for (uint t = 0; t < NT; t++) [[unroll]] for (uint h = 0; h < 4; h++) d[t * 4 + h] += dot(v, subgroupBroadcast(q[t * 2 + h / 2], (h & 1) * 32 + c));
+        }
+        [[unroll]] for (uint t = 0; t < NT; t++) if (t0 + t < p.T && j < n) {
+            float s = 0; [[unroll]] for (uint h = 0; h < 4; h++) s += hw[t * 4 + h] * max(d[t * 4 + h], 0);
+            p.score.v[(t0 + t) * p.cap + j] = s;
+        }
+    }
+}

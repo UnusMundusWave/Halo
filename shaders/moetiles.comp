@@ -1,0 +1,22 @@
+#version 460
+// Large batches: groups the pairs (token, rank) by expert, at most 64 per tile. Each tile = [expert, start in `sorted`, count, place of the output].
+// The places are rounded up to 16 (size of the cooperative blocks); `inv` gives that of each pair.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { U ids; U tiles; U sorted; U inv; U ind; uint n; } p;
+shared uint cnt[512], off[512], slot[512], next[512];
+void main() {
+    uint l = LANE, a = 0, b = 0, s = 0;
+    for (uint i = l; i < 512; i += 64) cnt[i] = 0;
+    barrier();
+    for (uint i = l; i < p.n; i += 64) atomicAdd(cnt[p.ids.v[i]], 1);
+    barrier();
+    for (uint i = l; i < 512; i += 64) {
+        uint c = cnt[i], q = (c + 63) / 64, r = (c + 15) / 16 * 16, tl = b + subgroupExclusiveAdd(q);
+        off[i] = a + subgroupExclusiveAdd(c); slot[i] = s + subgroupExclusiveAdd(r); next[i] = 0;
+        a += subgroupAdd(c); b += subgroupAdd(q); s += subgroupAdd(r);
+        for (uint k = 0; k < q; k++) { uint o = (tl + k) * 4; p.tiles.v[o] = i; p.tiles.v[o + 1] = off[i] + k * 64; p.tiles.v[o + 2] = min(64, c - k * 64); p.tiles.v[o + 3] = slot[i] + k * 64; }
+    }
+    barrier();
+    for (uint i = l; i < p.n; i += 64) { uint e = p.ids.v[i], k = atomicAdd(next[e], 1); p.sorted.v[off[e] + k] = i; p.inv.v[i] = slot[e] + k; }
+    if (l == 0) { p.ind.v[0] = 32; p.ind.v[1] = b; p.ind.v[2] = 1; p.ind.v[3] = 3; p.ind.v[4] = b; p.ind.v[5] = 1; }
+}

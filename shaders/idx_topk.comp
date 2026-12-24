@@ -1,0 +1,49 @@
+#version 460
+// Indexer, second pass: the 2048 best keys, exactly (on a tie, the lowest position), returned in the order of the positions.
+// Threshold by histograms of 11, 11 and 10 bits; 1024 lanes, each in charge of a contiguous range of keys.
+#define LX 1024
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 score; U sel; uint pos, cap; } p;
+shared uint hist[2048], pg[17], pe[17], thr, need;
+uvec4 ord(vec4 f) { uvec4 u = floatBitsToUint(f); return mix(u | 0x80000000u, ~u, notEqual(u & 0x80000000u, uvec4(0))); }
+void main() {
+    uint t = gl_WorkGroupID.x, n = p.pos + t + 1, l = LANE, me = gl_SubgroupID * 64 + l; if (n <= 2048) return;
+    uint K = (n + 4095) / 4096, v0 = me * K, so = t * (p.cap / 4); // K vec4 per lane
+    if (me == 0) { thr = 0; need = 2048; } barrier();
+    const uint SH[3] = uint[](21, 10, 0), BI[3] = uint[](2047, 2047, 1023);
+    [[unroll]] for (uint s = 0; s < 3; s++) {
+        hist[me] = 0; hist[me + 1024] = 0; barrier();
+        uint th = thr, hb = s == 0 ? 0 : SH[s - 1];
+        for (uint b = 0; b < K; b += 4) {
+            vec4 f[4]; [[unroll]] for (uint i = 0; i < 4; i++) f[i] = p.score.v[so + min(v0 + min(b + i, K - 1), p.cap / 4 - 1)];
+            [[unroll]] for (uint i = 0; i < 4; i++) if (b + i < K) { uvec4 u = ord(f[i]); [[unroll]] for (uint c = 0; c < 4; c++) if ((v0 + b + i) * 4 + c < n && (s == 0 || (u[c] >> hb) == (th >> hb))) atomicAdd(hist[(u[c] >> SH[s]) & BI[s]], 1); }
+        }
+        barrier();
+        if (gl_SubgroupID == 0) { // bin where the wanted count is passed, starting from the top
+            uint sum = 0, k = need, bin = 0, rest = 0;
+            for (int r = 31; r >= 0; r--) {
+                uint i = uint(r) * 64 + 63 - l, c = hist[i], before = sum + subgroupExclusiveAdd(c); bool hit = before < k && before + c >= k;
+                bin += subgroupAdd(hit ? i : 0); rest += subgroupAdd(hit ? k - before : 0); sum += subgroupAdd(c);
+            }
+            if (l == 0) { thr = th | (bin << SH[s]); need = rest; }
+        }
+        barrier();
+    }
+    uint th = thr, ties = need, g = 0, e = 0; // `ties`: how many keys equal to the threshold are kept
+    [[unroll]] for (uint pass = 0; pass < 2; pass++) {
+        uint gb = 0, eb = 0;
+        if (pass == 1) {
+            uint sg = subgroupExclusiveAdd(g), se = subgroupExclusiveAdd(e); if (l == 0) { pg[gl_SubgroupID] = 0; pe[gl_SubgroupID] = 0; }
+            uint ag = subgroupAdd(g), ae = subgroupAdd(e); if (l == 0) { pg[gl_SubgroupID] = ag; pe[gl_SubgroupID] = ae; } barrier();
+            [[unroll]] for (uint i = 0; i < 16; i++) if (i < gl_SubgroupID) { gb += pg[i]; eb += pe[i]; } gb += sg; eb += se;
+        }
+        for (uint b = 0; b < K; b++) {
+            uvec4 u = ord(p.score.v[so + min(v0 + b, p.cap / 4 - 1)]);
+            [[unroll]] for (uint c = 0; c < 4; c++) { uint j = (v0 + b) * 4 + c; if (j < n) {
+                bool gt = u[c] > th, eq = u[c] == th;
+                if (pass == 1 && (gt || (eq && eb < ties))) p.sel.v[t * 2048 + gb + min(eb, ties)] = j;
+                if (pass == 0) { g += gt ? 1 : 0; e += eq ? 1 : 0; } else { gb += gt ? 1 : 0; eb += eq ? 1 : 0; }
+            } }
+        }
+    }
+}

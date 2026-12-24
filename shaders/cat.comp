@@ -1,0 +1,11 @@
+#version 460
+// Input of the MTP draft: [RMSNorm(embedding); RMSNorm(hidden state)]
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 e; V4 h; V4 ne; V4 nh; VW y; } p;
+void main() {
+    uint t = gl_WorkGroupID.x, j = t * 768 + LANE; vec4 u[12], v[12]; float a = 0, b = 0;
+    [[unroll]] for (uint i = 0; i < 12; i++) { u[i] = p.e.v[j + i * 64]; v[i] = p.h.v[j + i * 64]; }
+    [[unroll]] for (uint i = 0; i < 12; i++) { a += dot(u[i], u[i]); b += dot(v[i], v[i]); }
+    a = inversesqrt(subgroupAdd(a) / 3072 + 1e-5); b = inversesqrt(subgroupAdd(b) / 3072 + 1e-5);
+    [[unroll]] for (uint i = 0; i < 12; i++) { uint o = t * 1536 + LANE + i * 64; p.y.v[o] = u[i] * a * p.ne.v[LANE + i * 64]; p.y.v[o + 768] = v[i] * b * p.nh.v[LANE + i * 64]; }
+}

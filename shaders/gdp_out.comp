@@ -1,0 +1,8 @@
+#version 460
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F o; F z; F n; F y; uint zs; } p;
+void main() {
+    uint t = gl_WorkGroupID.y, i = gl_WorkGroupID.x * 64 + LANE;
+    float z = p.z.v[t * p.zs + i], u = p.o.v[t * 1536 + i] * (z / (1 + exp(-z)));
+    p.y.v[t * 1536 + i] = u * inversesqrt(subgroupAdd(u * u) / 64 + 1e-5) * p.n.v[i];
+}

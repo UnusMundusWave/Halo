@@ -1,0 +1,11 @@
+/build*/
+/.claude/
+*.log
+*.f32
+/recordings/
+
+# Path of the model on this machine
+/model.txt
+
+# Settings of this machine
+/build.local.bat

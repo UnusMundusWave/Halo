@@ -1,0 +1,17 @@
+#version 460
+// Stores K and V (256) as half floats, and the indexer key (128) after LayerNorm.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F kv; F ik; F w; F b; U kc; U vc; U ic; uint pos, ks, is; } p;
+void main() {
+    uint t = gl_WorkGroupID.x, l = LANE, o = (p.pos + t) * 128;
+    for (uint c = l; c < 128; c += 64) {
+        uint i = t * p.ks + c * 2;
+        p.kc.v[o + c] = packHalf2x16(vec2(p.kv.v[i], p.kv.v[i + 1]));
+        p.vc.v[o + c] = packHalf2x16(vec2(p.kv.v[i + 256], p.kv.v[i + 257]));
+    }
+    vec2 x = vec2(p.ik.v[t * p.is + l * 2], p.ik.v[t * p.is + l * 2 + 1]);
+    float m = subgroupAdd(x.x + x.y) / 128; x -= m;
+    x *= inversesqrt(subgroupAdd(dot(x, x)) / 128 + 1e-6);
+    x = x * vec2(p.w.v[l * 2], p.w.v[l * 2 + 1]) + vec2(p.b.v[l * 2], p.b.v[l * 2 + 1]);
+    p.ic.v[(p.pos + t) * 64 + l] = packHalf2x16(x);
+}

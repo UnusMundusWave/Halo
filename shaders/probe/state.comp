@@ -1,0 +1,11 @@
+#version 460
+// Author: UnusMundusWave
+// Probe, level 3: RMS of each row (head, v) of the recurrent state of one layer. x: head; y: token of the batch, each with its own state slot.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F s; F o; uint slot; } p;
+const uint SL = 24 * 64 * 128;
+void main() {
+    const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, b = ((p.slot + 1 + t) % 5) * SL + (h * 64 + LANE) * 128; float s = 0;
+    [[unroll]] for (uint i = 0; i < 128; i++) { float v = p.s.v[b + i]; s += v * v; }
+    p.o.v[(t * 24 + h) * 64 + LANE] = sqrt(s / 128);
+}

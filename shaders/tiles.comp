@@ -1,0 +1,25 @@
+#version 460
+// Groups the pairs (token, rank) by expert: each expert is read once per packet of NT tokens.
+#include "c.glsl"
+layout(constant_id = 1) const uint NT = 8;
+layout(push_constant, scalar) uniform P { U ids; U tiles; U sorted; U ind; uint n; } p;
+shared uint cnt[512], off[512], tl[512];
+void main() {
+    uint l = LANE;
+    for (uint i = l; i < 512; i += 64) cnt[i] = 0;
+    barrier();
+    for (uint i = l; i < p.n; i += 64) atomicAdd(cnt[p.ids.v[i]], 1);
+    barrier();
+    uint a = 0, b = 0;
+    for (uint i = 0; i < 512; i += 64) {
+        uint c = cnt[i + l], q = (c + NT - 1) / NT;
+        off[i + l] = a + subgroupExclusiveAdd(c); tl[i + l] = b + subgroupExclusiveAdd(q);
+        a += subgroupAdd(c); b += subgroupAdd(q);
+    }
+    for (uint i = l; i < 512; i += 64) for (uint k = 0; k * NT < cnt[i]; k++) {
+        uint o = (tl[i] + k) * 3; p.tiles.v[o] = i; p.tiles.v[o + 1] = off[i] + k * NT; p.tiles.v[o + 2] = min(NT, cnt[i] - k * NT);
+    }
+    barrier();
+    for (uint i = l; i < p.n; i += 64) p.sorted.v[atomicAdd(off[p.ids.v[i]], 1)] = i;
+    if (l == 0) { p.ind.v[0] = 64; p.ind.v[1] = b; p.ind.v[2] = 1; p.ind.v[3] = NT > 4 ? 3 : 12; p.ind.v[4] = b; p.ind.v[5] = 1; }
+}
