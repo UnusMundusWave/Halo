@@ -7,7 +7,7 @@ Licensed under the Apache License, Version 2.0 (LICENSE), or the CeCILL-B Free S
 
 This program uses the following components, which keep their own licences. They are downloaded when the project is built; none of them is copied in this repository.
 
-- WebFront, by Ambroise Leclerc and WebFront contributors: Apache-2.0 OR CECILL-B. https://github.com/ambroise-leclerc/WebFront
+- WebFront, by Ambroise Leclerc and WebFront contributors: Apache-2.0 OR CECILL-B. https://github.com/BareNative/WebFront
 - stdexec, by NVIDIA and contributors: Apache-2.0 WITH LLVM-exception. https://github.com/NVIDIA/stdexec
 - stdnet: Apache-2.0 WITH LLVM-exception. https://github.com/ambroise-leclerc/stdnet
 - Microsoft Edge WebView2 SDK: Microsoft's BSD-style licence, in the package.

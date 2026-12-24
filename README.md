@@ -55,7 +55,7 @@ Visual Studio 2022 (MSVC 14.44), CMake 3.31 or later, Ninja and the Vulkan SDK.
     build.bat
     ctest --test-dir build\win
 
-The program is `build\win\halo-mistral.exe`. The interface uses [WebFront](https://github.com/ambroise-leclerc/WebFront), which is downloaded during the build. The tests need neither the model nor a GPU.
+The program is `build\win\halo-mistral.exe`. The interface uses [WebFront](https://github.com/BareNative/WebFront), which is downloaded during the build. The tests need neither the model nor a GPU.
 
 ## The views
 
@@ -111,8 +111,12 @@ Halo is the port of a Rust engine by the same author. The C++ gives the same tok
 
 Everything stays on the machine. Hidden states can be turned back into text: they stay in memory, and nothing is written to disk unless you ask for it.
 
+## Thanks
+
+To [@ambroise-leclerc](https://github.com/ambroise-leclerc) and the contributors of [WebFront](https://github.com/BareNative/WebFront). It opens the window, carries the measurements from the C++ engine to the page, and runs the tests of the page.
+
 ## Licence
 
-[Apache-2.0](LICENSE) or [CeCILL-B](LICENSE-CECILL-B), at your option: the same choice as [WebFront](https://github.com/ambroise-leclerc/WebFront), which draws the window. Third-party components: [NOTICE](NOTICE). The model is not included and has its own licence.
+[Apache-2.0](LICENSE) or [CeCILL-B](LICENSE-CECILL-B), at your option: the same choice as [WebFront](https://github.com/BareNative/WebFront), which draws the window. Third-party components: [NOTICE](NOTICE). The model is not included and has its own licence.
 
 This project is not affiliated with Mistral AI, NVIDIA or AMD.
