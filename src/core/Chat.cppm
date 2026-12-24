@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — chat: a request of the OpenAI interface turned into the prompt of the model.
+// Halo — chat: a request of the OpenAI interface turned into the prompt of the model.
 module;
 #include <string>
 export module halo.chat;

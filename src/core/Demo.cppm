@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — demo: a source without a model, for the work on the interface and its tests. Every figure is made up, and the interface says so.
+// Halo — demo: a source without a model, for the work on the interface and its tests. Every figure is made up, and the interface says so.
 module;
 #include <algorithm>
 #include <array>

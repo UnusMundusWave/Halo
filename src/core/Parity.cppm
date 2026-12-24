@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — parity: prints tokens, scores and digests in the same form as the original engine, so that two files can be compared byte for byte.
+// Halo — parity: prints tokens, scores and digests in the same form as the original engine, so that two files can be compared byte for byte.
 module;
 #include <algorithm>
 #include <cstdio>

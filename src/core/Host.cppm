@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — host: the engine on its own thread. The OpenAI server and the interface hand it generations; one runs at a time, in order of arrival.
+// Halo — host: the engine on its own thread. The OpenAI server and the interface hand it generations; one runs at a time, in order of arrival.
 module;
 #include <atomic>
 #include <condition_variable>

@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — sense: what the directions of the hidden states mean for this model. A short study reads two hundred words and thirty-two phrases,
+// Halo — sense: what the directions of the hidden states mean for this model. A short study reads two hundred words and thirty-two phrases,
 // one by one, and keeps their states in memory. From them come the fifty analogies, the axes of the compass and the steering directions.
 // Nothing is assumed: each result carries the figure that says how far it can be trusted.
 module;

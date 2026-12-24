@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — server: local OpenAI-compatible interface: /health, /v1/models and /v1/chat/completions (streaming, reasoning, tool calls).
+// Halo — server: local OpenAI-compatible interface: /health, /v1/models and /v1/chat/completions (streaming, reasoning, tool calls).
 // One thread per connection; the generations themselves run one at a time on the engine thread.
 module;
 #ifndef NOMINMAX

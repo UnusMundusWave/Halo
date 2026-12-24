@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — vk: minimal Vulkan layer: buffers addressed by pointer, one pipeline layout, linear recording, one submission per step.
+// Halo — vk: minimal Vulkan layer: buffers addressed by pointer, one pipeline layout, linear recording, one submission per step.
 module;
 #ifndef NOMINMAX
 #define NOMINMAX

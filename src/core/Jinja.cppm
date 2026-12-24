@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — jinja: interpreter of the part of Jinja that chat templates use; the template itself comes from the GGUF.
+// Halo — jinja: interpreter of the part of Jinja that chat templates use; the template itself comes from the GGUF.
 // Covered: text, {{ }}, {% if/elif/else, for (filter, loop), set (names, namespace fields), macro %}, comments, `-` trimming,
 // or/and/not, comparisons, in, is, + - * // % ~, inline if, literals, attributes, indexes, slices, calls, the filters and methods below.
 module;

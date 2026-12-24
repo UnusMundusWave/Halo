@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — districts: which experts serve which kind of text. The engine reads two short texts of each of six domains; the first one places the
+// Halo — districts: which experts serve which kind of text. The engine reads two short texts of each of six domains; the first one places the
 // experts, the second one checks that the placing means something. Nothing says beforehand that experts specialise by subject.
 module;
 #include <algorithm>

@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — session: a live conversation: prefix reuse, sampling, speculative loop.
+// Halo — session: a live conversation: prefix reuse, sampling, speculative loop.
 module;
 #include <algorithm>
 #include <array>

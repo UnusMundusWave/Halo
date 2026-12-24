@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — watch: trials of what looks at the engine. The probes tell the truth and change nothing; the study of meaning; the steering.
+// Halo — watch: trials of what looks at the engine. The probes tell the truth and change nothing; the study of meaning; the steering.
 module;
 #include <algorithm>
 #include <array>

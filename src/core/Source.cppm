@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — source: what the interface needs of an engine, real or simulated.
+// Halo — source: what the interface needs of an engine, real or simulated.
 module;
 #include <algorithm>
 #include <cmath>

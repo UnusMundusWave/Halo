@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — util: thread pool, hashes, text helpers. Nothing here depends on the model.
+// Halo — util: thread pool, hashes, text helpers. Nothing here depends on the model.
 module;
 #include <atomic>
 #include <bit>

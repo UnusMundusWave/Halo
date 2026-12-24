@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — engine: forward pass of NemoChonk-Nano-95B entirely on the GPU, one submission per step.
+// Halo — engine: forward pass of NemoChonk-Nano-95B entirely on the GPU, one submission per step.
 // Two chains advance side by side in each block: the mixer then the shared expert, and the routed experts (MoE shortcut).
 // The order of the allocations, of the phases and of the commands inside a phase is that of the Rust engine: tests compare the two traces.
 module;

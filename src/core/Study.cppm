@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — study: has the engine read the words and phrases of `Sense`, each one alone after a reset, and keeps the state of its last token.
+// Halo — study: has the engine read the words and phrases of `Sense`, each one alone after a reset, and keeps the state of its last token.
 module;
 #include <algorithm>
 #include <functional>

@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — feed: reads the steps of the engine and the tokens of the answers, and sends them to the page: one message at most every
+// Halo — feed: reads the steps of the engine and the tokens of the answers, and sends them to the page: one message at most every
 // 34 ms, whatever the engine does. Nothing here is on the engine thread, except the short callbacks that queue a token: they only take
 // `m_`, which is never held during a computation. What the steps bring is under `d_`, held by the feed and by the calls of the page.
 module;

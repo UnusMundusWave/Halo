@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — tokenizer: Tekken read from the GGUF: control tokens, Unicode splitting, BPE merges on bytes.
+// Halo — tokenizer: Tekken read from the GGUF: control tokens, Unicode splitting, BPE merges on bytes.
 // The splitting expression is matched by hand; its alternatives are tried in the order of the original, which is:
 //   [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+ | [^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*
 //   | \p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N})) | \p{N}{1,2} |  ?[^\s\p{L}\p{N}]+[\r\n/]* | \s*[\r\n]+ | \s+(?!\S) | \s+

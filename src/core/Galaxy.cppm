@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — galaxy: many words as the model holds them at one block, and the ways to look at them. The words are read by the engine, in a
+// Halo — galaxy: many words as the model holds them at one block, and the ways to look at them. The words are read by the engine, in a
 // shuffled order; the themes, pairs and series below are ours and only serve to name and to judge what the states show.
 // A view is three directions of the 3072: every picture is a true projection of the states, never an arrangement.
 module;

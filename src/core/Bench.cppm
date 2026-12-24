@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — bench: isolated benches of the kernels, and the study of the head filter. Same inputs as the Rust commands of the same name.
+// Halo — bench: isolated benches of the kernels, and the study of the head filter. Same inputs as the Rust commands of the same name.
 module;
 #ifndef NOMINMAX
 #define NOMINMAX

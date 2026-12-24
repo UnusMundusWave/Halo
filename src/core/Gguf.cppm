@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — gguf: metadata and place of each tensor; the data are read on demand, from several threads at once.
+// Halo — gguf: metadata and place of each tensor; the data are read on demand, from several threads at once.
 module;
 #ifndef NOMINMAX
 #define NOMINMAX

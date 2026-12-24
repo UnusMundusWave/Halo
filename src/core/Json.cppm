@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — json: a small ordered JSON value: what the OpenAI interface and the chat template need, and nothing else.
+// Halo — json: a small ordered JSON value: what the OpenAI interface and the chat template need, and nothing else.
 module;
 #include <format>
 #include <charconv>

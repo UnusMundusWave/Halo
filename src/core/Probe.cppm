@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — probe: what the interface sees of a step. The GPU writes copies and small reductions into host memory, inside the submission of
+// Halo — probe: what the interface sees of a step. The GPU writes copies and small reductions into host memory, inside the submission of
 // the step itself; the engine thread only marks a slot as ready. A reader that is slow or gone loses frames, and the losses are counted:
 // it never holds the engine back. Nothing here is written to disk.
 module;

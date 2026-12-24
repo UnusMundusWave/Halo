@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — pca: the three directions that spread the watched states the most. The basis follows the conversation, or stays frozen so that
+// Halo — pca: the three directions that spread the watched states the most. The basis follows the conversation, or stays frozen so that
 // two texts can be compared in the same space. States stay in memory; the oldest ones go first.
 module;
 #include <algorithm>

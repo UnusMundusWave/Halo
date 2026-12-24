@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — reference: forward pass on the CPU in f32, written straight from the specification. Slow and simple: it judges the GPU.
+// Halo — reference: forward pass on the CPU in f32, written straight from the specification. Slow and simple: it judges the GPU.
 module;
 #include <algorithm>
 #include <array>

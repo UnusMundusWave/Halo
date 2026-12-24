@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// halo — quant: weight formats and their layout for the GPU: tiles of 64 rows, columns interleaved by uvec4.
+// Halo — quant: weight formats and their layout for the GPU: tiles of 64 rows, columns interleaved by uvec4.
 // Every function gives the same bytes as the original engine: `halo-mistral digests` prints them.
 module;
 #include <format>
