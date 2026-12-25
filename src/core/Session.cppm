@@ -7,9 +7,12 @@ module;
 #include <chrono>
 #include <cfloat>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <immintrin.h>
+#include <map>
 #include <optional>
+#include <set>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -20,10 +23,32 @@ import halo.engine;
 
 export namespace halo {
 
-struct Sampling { float temp = 0, topP = 1, minP = 0; u64 seed = 1; };
+/// `topK`: 0 for no limit. The penalties look at what the answer has said, not at the prompt: `repeat` at its last 64 tokens, the two others at all of them.
+struct Sampling { float temp = 0, topP = 1, minP = 0; u64 seed = 1; usize topK = 0; float repeat = 1, presence = 0, frequency = 0; bool weighs() const { return repeat != 1 || presence != 0 || frequency != 0; } };
+/// The reasoning before the answer. `lead` is read after the prompt and never told; past `budget` tokens of reasoning, `close` comes next whatever the model wanted.
+struct Thought { std::vector<u32> lead; u32 open = ~0u, close = ~0u; usize budget = ~usize{0}; };
+/// What the answer has said so far. Every chosen token goes through it, in the order of the text.
+class Said {
+public:
+    Said(const Sampling& s, const Thought& t) : s_(s), open_(t.open), close_(t.close), budget_(t.budget) {}
+    /// The token that must come next, when the model has no choice.
+    std::optional<u32> forced() const { return thinking_ && thought_ >= budget_ ? std::optional(close_) : std::nullopt; }
+    void add(u32 t) {
+        if (t == open_ || t == close_) { thinking_ = t == open_; return; } if (thinking_) ++thought_; if (!s_.weighs()) return;
+        ++count_[t]; last_.push_back(t); if (last_.size() > LAST) last_.pop_front();
+    }
+    void weigh(std::span<float> l) const {
+        if (s_.repeat != 1) for (const u32 t : std::set<u32>(last_.begin(), last_.end())) l[t] = l[t] > 0 ? l[t] / s_.repeat : l[t] * s_.repeat;
+        for (const auto& [t, n] : count_) l[t] -= s_.presence + s_.frequency * static_cast<float>(n);
+    }
+private:
+    static constexpr usize LAST = 64;
+    Sampling s_; u32 open_, close_; usize budget_, thought_ = 0; bool thinking_ = false; std::map<u32, u32> count_; std::deque<u32> last_;
+};
 class Rng {
 public:
-    explicit Rng(u64 s) : s_((s ^ 0x9E3779B97F4A7C15ull) | 1) {}
+    /// Every bit of the seed counts: two neighbours give two unrelated sequences.
+    explicit Rng(u64 s) { s += 0x9E3779B97F4A7C15ull; s = (s ^ (s >> 30)) * 0xBF58476D1CE4E5B9ull; s = (s ^ (s >> 27)) * 0x94D049BB133111EBull; s ^= s >> 31; s_ = s ? s : 1; }
     float next() { s_ ^= s_ << 13; s_ ^= s_ >> 7; s_ ^= s_ << 17; return static_cast<float>(s_ >> 40) / static_cast<float>(1ull << 24); }
 private:
     u64 s_;
@@ -43,7 +68,7 @@ inline float reach(const Sampling& s) { return s.temp <= 0 ? 0 : s.temp * (s.min
 /// `l` in increasing order of token: the same draw whether the list comes from the filter or from the whole head.
 template <typename Range> u32 draw(const Range& l, float best, const Sampling& s, Rng& r) {
     const float cut = best - reach(s); std::vector<std::pair<float, u32>> c; for (const auto& [i, v] : l) if (v >= cut) c.emplace_back(std::exp((v - best) / s.temp), i); std::ranges::stable_sort(c, std::greater{}, &std::pair<float, u32>::first);
-    float total = 0; for (const auto& x : c) total += x.first; usize k = 0; float acc = 0; while (k < c.size()) { acc += c[k].first; ++k; if (acc >= s.topP * total) break; }
+    if (s.topK && c.size() > s.topK) c.resize(s.topK); float total = 0; for (const auto& x : c) total += x.first; usize k = 0; float acc = 0; while (k < c.size()) { acc += c[k].first; ++k; if (acc >= s.topP * total) break; }
     float u = r.next() * acc; for (usize i = 0; i < k; ++i) { u -= c[i].first; if (u <= 0) return c[i].second; } return c[k - 1].second;
 }
 inline u32 sample(std::span<const float> l, const Sampling& s, Rng& r) {
@@ -86,10 +111,10 @@ public:
     void forget() { hist_.clear(); snaps_ = {}; clock_ = 0; }
 
     /// Reads `prompt`, reusing what it can, then generates. `cb` receives each token and returns false to stop.
-    Stats run(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, const std::function<bool(u32)>& cb) {
+    Stats run(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, const std::function<bool(u32)>& cb, const Thought& th = {}) {
         using Clock = std::chrono::steady_clock; const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
-        ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + 5 < e.o.ctx, "prompt of {} tokens, context of {}", prompt.size(), e.o.ctx); auto t0 = Clock::now();
-        e.margin = sieve && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt; // wider: too many rows to compute again
+        ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + th.lead.size() + 5 < e.o.ctx, "prompt of {} tokens, context of {}", prompt.size(), e.o.ctx); auto t0 = Clock::now();
+        e.margin = sieve && !s.weighs() && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt; // wider: too many rows to compute again
         const usize common = static_cast<usize>(std::ranges::mismatch(hist_, prompt).in1 - hist_.begin()), lim = prompt.size() - 1; usize from = 0; const usize end = prompt.size();
         if (common == hist_.size() && common <= lim && common > 0) from = common;
         else {
@@ -102,13 +127,13 @@ public:
         // snapshot taken at the end of the prompt: the next turn often removes the reasoning from the history
         for (usize i = from; i < end; i += ub) { if (!go()) { e.reset(); e.margin.reset(); st.stop = "abort"; return st; } e.step(prompt.subspan(i, std::min(ub, end - i)), i + ub >= end); }
         if (end - from >= 32) { ++clock_; usize k = 0; for (usize i = 1; i < Engine::SNAPS; ++i) if ((snaps_[i] ? snaps_[i]->second : 0) < (snaps_[k] ? snaps_[k]->second : 0)) k = i; snaps_[k].reset(); e.snapshot(k, {}); snaps_[k] = {std::vector(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(end)), clock_}; }
-        go(); if (from == end) e.again(); /* the same prompt again */ u32 next = choose(0, s, rng); st.promptS = since(t0); std::vector<u32> hist(prompt.begin(), prompt.end()); t0 = Clock::now();
+        go(); if (!th.lead.empty()) e.step(th.lead, 1); else if (from == end) e.again(); /* the same prompt again */ Said said(s, th); u32 next = choose(0, s, rng, said); st.promptS = since(t0); std::vector<u32> hist(prompt.begin(), prompt.end()); hist.insert(hist.end(), th.lead.begin(), th.lead.end()); t0 = Clock::now();
         // `hist`: tokens read by the engine; `next` is chosen and sent out, but not read yet
         for (bool on = true; on;) {
             if (next == eos) { st.stop = "stop"; break; } ++st.gen; if (!cb(next) || !go()) { st.stop = "abort"; break; } if (st.gen >= max) break;
             const usize nd = std::min(drafts == 3 ? pace_.best(3) : drafts, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.o.ctx) break;
-            if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng); pace_.add(0, 0, since(c0)); continue; }
-            const auto d = e.spec(next, nd, prof); usize a = 0; u32 fresh = choose(0, s, rng); while (a < nd && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng); }
+            if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng, said); pace_.add(0, 0, since(c0)); continue; }
+            const auto d = e.spec(next, nd, prof); usize a = 0; u32 fresh = choose(0, s, rng, said); while (a < nd && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng, said); }
             pace_.add(nd, a, since(c0)); e.accept(d, a); hist.push_back(next); hist.insert(hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += nd; st.accepted += a;
             for (usize i = 0; i < a && on; ++i) { ++st.gen; if (!cb(d[i])) { st.stop = "abort"; on = false; } else if (st.gen >= max) on = false; } next = fresh;
         }
@@ -120,7 +145,11 @@ private:
     using Snap = std::optional<std::pair<std::vector<u32>, u64>>;
     std::vector<u32> hist_; std::array<Snap, Engine::SNAPS> snaps_; u64 clock_ = 0, steered_ = 0;
 
-    u32 choose(usize i, const Sampling& s, Rng& r) {
+    /// The next token of the text: imposed, or drawn from what the engine gives at position `i`.
+    u32 choose(usize i, const Sampling& s, Rng& r, Said& said) {
+        const auto must = said.forced(); u32 t; if (must) t = *must; else if (s.weighs()) { const auto l = e.logitsOf(i); std::vector<float> w(l.begin(), l.end()); said.weigh(w); t = sample(w, s, r); } else t = drawn(i, s, r); said.add(t); return t;
+    }
+    u32 drawn(usize i, const Sampling& s, Rng& r) {
         if (!e.filtered()) return sample(e.logitsOf(i), s, r);
         const auto v = e.candidates(i); if (!v) { ++filtered[1]; return sample(e.logitsAt(i), s, r); } ++filtered[0];
         auto m = v->front(); for (const auto& x : *v) if (x.second > m.second) m = x; return s.temp <= 0 ? m.first : draw(*v, m.second, s, r);

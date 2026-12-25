@@ -1,0 +1,50 @@
+# The API
+
+`halo-mistral serve` and the window answer on `http://127.0.0.1:8090`, to programs of this machine only. One generation runs at a time; the others wait their turn.
+
+| Path | What it does |
+|---|---|
+| `POST /v1/chat/completions` | a conversation, in the OpenAI format |
+| `POST /v1/messages` | a conversation, in the Anthropic format |
+| `POST /v1/messages/count_tokens` | how many tokens this conversation would read |
+| `GET /v1/models` | the model and its context |
+| `GET /props` | the state of the server |
+| `GET /health` | `ok`, `loading` or `error` |
+
+Any model name is accepted. Fields that are not listed here are ignored.
+
+## What a request can say
+
+| | OpenAI | Anthropic | Default |
+|---|---|---|---|
+| No reasoning | `reasoning_effort`: `none` or `off`; `reasoning_budget`: 0 | `thinking.type`: `disabled` | `--think` |
+| Level of reasoning | `reasoning_effort` | `output_config.effort` | `high` |
+| Tokens of reasoning, at most | `reasoning_budget` (below 0: no limit) | `thinking.budget_tokens` | no limit |
+| Texts that stop the answer | `stop`: a text or a list | `stop_sequences` | none |
+| Length of the answer | `max_completion_tokens` or `max_tokens` | `max_tokens`, required | up to the end of the context |
+| Temperature | `temperature` | `temperature` | `--temp`, 0.7 |
+| Best tokens kept | `top_k` (0: no limit) | `top_k` | `--top-k`, 0 |
+| Share of probability kept | `top_p` | `top_p` | `--top-p`, 0.95 |
+| Least probability, relative to the best token | `min_p` | `min_p` | `--min-p`, 0 |
+| Same draw each time | `seed` | `seed` | `--seed`, or a new one each time |
+| Penalties | `repeat_penalty` (1: none), `presence_penalty`, `frequency_penalty` (0: none) | the same names | none |
+
+- **Levels.** The model knows three: `low`, `high` and `max`. `minimal` becomes `low`, `medium` becomes `high` and `xhigh` becomes `max`. Another word is refused.
+- **Budget.** When it is spent, the end of the reasoning is imposed and the model answers with what it has. The budget is part of the length of the answer.
+- **Stop texts.** They are looked for in the answer, not in the reasoning nor in the arguments of a tool. The text found is not sent. The Anthropic format gives it back in `stop_sequence`, with `stop_reason` at `stop_sequence`.
+- **Penalties.** They look at what the answer has said, reasoning included, and not at the prompt: `repeat_penalty` at the last 64 tokens, the two others at all of them.
+- **Reasoning.** The OpenAI format gives it in `reasoning_content`. The Anthropic format gives it in `thinking` blocks, with an empty `signature`, when the request has `thinking.type` at `enabled` or `adaptive`. Otherwise it is not sent, but it still counts in `max_tokens`.
+- **Tools.** The arguments of a call come in one piece, at the end of the stream. `tool_choice` is only read in the Anthropic format, and only `none` has an effect.
+- **Images** are not read.
+
+## The state of the server
+
+`GET /props` gives:
+
+- `state`: `loading`, `idle`, `busy` or `error`; `waiting`: requests that wait their turn;
+- `model`, `context` and `defaults`;
+- `request`: the generation under way, or `null`: `prompt_tokens`, `generated_tokens`, `seconds`;
+- `last`: the last generation, with `cached_tokens` and the speeds `prompt_per_second` and `generated_per_second`;
+- `total`: `requests`, `failures`, `prompt_tokens`, `cached_tokens` and `generated_tokens` since the start.
+
+`request`, `last` and `total` count the requests to the API, not the questions asked in the window.

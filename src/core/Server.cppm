@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — server: local OpenAI-compatible interface: /health, /v1/models and /v1/chat/completions (streaming, reasoning, tool calls).
+// Halo — server: local interface in two shapes, OpenAI (/v1/chat/completions) and Anthropic (/v1/messages), both with streaming, reasoning and tool calls; also /health, /props and /v1/models.
 // One thread per connection; the generations themselves run one at a time on the engine thread.
 module;
 #ifndef NOMINMAX
@@ -16,6 +16,7 @@ module;
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <deque>
 #include <format>
@@ -28,9 +29,11 @@ module;
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 export module halo.server;
+export import halo.ask;
 export import halo.host;
 import halo.util;
 import halo.json;
@@ -45,17 +48,18 @@ u64 now() { return static_cast<u64>(std::chrono::duration_cast<std::chrono::mill
 
 export namespace halo {
 
-/// Splits the tokens into reasoning, answer and tool calls, without ever cutting a UTF-8 character.
+/// Splits the tokens into reasoning, answer and tool calls, without ever cutting a UTF-8 character. `tools`: the request has some; otherwise a call the model makes up is only text.
 class Split {
 public:
-    std::string text, reason; std::vector<std::pair<std::string, std::string>> calls;
+    std::string text, reason; std::vector<std::pair<std::string, std::string>> calls; bool tools = true;
     struct Piece { bool reasoning; std::string text; };
     std::optional<Piece> push(const Tokenizer& t, u32 i) {
-        switch (i) { case 34: think_ = true; return {}; case 35: think_ = false; return {}; case 9: tool_ = 1; calls.emplace_back(); return {}; case 32: if (tool_ == 1) { tool_ = 2; return {}; } break; default: break; }
+        switch (i) { case THINK: think_ = true; return {}; case THINK_END: think_ = false; return {}; case 9: if (tools) { tool_ = 1; calls.emplace_back(); } return {}; case 32: if (tool_ == 1) { tool_ = 2; return {}; } break; default: break; }
         if (t.control[i]) return {}; buf_ += t.piece(i); usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok) { n = cut ? n : buf_.size(); break; } n += k; } if (n == 0) return {};
         auto s = utf8Lossy(std::string_view(buf_).substr(0, n)); buf_.erase(0, n); if (tool_ > 0) { auto& c = calls.back(); (tool_ == 1 ? c.first : c.second) += s; return {}; } (think_ ? reason : text) += s; return Piece{think_, std::move(s)};
     }
-    Json tools() const { JsonArray a; for (usize i = 0; i < calls.size(); ++i) { auto n = calls[i].first; n.erase(0, n.find_first_not_of(" \t\r\n")); n.erase(n.find_last_not_of(" \t\r\n") + 1); a.push_back(JsonObject{{"index", static_cast<u64>(i)}, {"id", std::format("call_{}_{:x}", i, now())}, {"type", "function"}, {"function", JsonObject{{"name", n}, {"arguments", calls[i].second}}}}); } return a; }
+    std::string name(usize i) const { auto n = calls[i].first; n.erase(0, n.find_first_not_of(" \t\r\n")); n.erase(n.find_last_not_of(" \t\r\n") + 1); return n; }
+    Json made() const { JsonArray a; for (usize i = 0; i < calls.size(); ++i) { a.push_back(JsonObject{{"index", static_cast<u64>(i)}, {"id", std::format("call_{}_{:x}", i, now())}, {"type", "function"}, {"function", JsonObject{{"name", name(i)}, {"arguments", calls[i].second}}}}); } return a; }
 private:
     bool think_ = false; int tool_ = 0; std::string buf_;
 };
@@ -72,10 +76,27 @@ private:
     std::mutex m_; std::condition_variable c_; std::deque<u32> q_; std::optional<Stats> stats_; std::string error_;
 };
 
+/// What the server is doing and has done, for whoever drives it.
+class Meter {
+public:
+    void starts(usize prompt) { const std::scoped_lock l(m_); running_ = true; prompt_ = prompt; written_ = 0; since_ = Clock::now(); }
+    void token() { ++written_; }
+    void ends(const Stats& s, bool ok) { const std::scoped_lock l(m_); running_ = false; ++requests_; if (!ok) { ++failures_; return; } last_ = s; read_ += s.prompt - s.reused; reused_ += s.reused; wrote_ += s.gen; }
+    Json now() const {
+        const std::scoped_lock l(m_); const auto n = [](usize v) { return static_cast<u64>(v); }; const auto rate = [](usize v, double t) { return t > 0 ? static_cast<double>(v) / t : 0.; }; Json run, last;
+        if (running_) run = JsonObject{{"prompt_tokens", n(prompt_)}, {"generated_tokens", n(written_)}, {"seconds", std::chrono::duration<double>(Clock::now() - since_).count()}};
+        if (last_) last = JsonObject{{"prompt_tokens", n(last_->prompt)}, {"cached_tokens", n(last_->reused)}, {"generated_tokens", n(last_->gen)}, {"prompt_seconds", last_->promptS}, {"generated_seconds", last_->genS}, {"prompt_per_second", rate(last_->prompt - last_->reused, last_->promptS)}, {"generated_per_second", rate(last_->gen, last_->genS)}};
+        return JsonObject{{"request", std::move(run)}, {"last", std::move(last)}, {"total", JsonObject{{"requests", n(requests_)}, {"failures", n(failures_)}, {"prompt_tokens", n(read_)}, {"cached_tokens", n(reused_)}, {"generated_tokens", n(wrote_)}}}};
+    }
+private:
+    using Clock = std::chrono::steady_clock;
+    mutable std::mutex m_; bool running_ = false; usize prompt_ = 0, requests_ = 0, failures_ = 0, read_ = 0, reused_ = 0, wrote_ = 0; std::atomic<usize> written_ = 0; Clock::time_point since_; std::optional<Stats> last_;
+};
+
 class Server {
 public:
     /// Listens on 127.0.0.1 only. Throws if the port is taken.
-    Server(Host& h, const Tokenizer& t, const Chat& c, u16 port) : host_(h), tok_(t), chat_(c) {
+    Server(Host& h, const Tokenizer& t, const Chat& c, u16 port, Defaults d = {}) : host_(h), tok_(t), chat_(c), defaults_(std::move(d)) {
         WSADATA w; ensure(WSAStartup(MAKEWORD(2, 2), &w) == 0, "WSAStartup"); listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); ensure(listen_ != INVALID_SOCKET, "socket"); const BOOL only = TRUE; setsockopt(listen_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&only), sizeof only);
         sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); if (bind(listen_, reinterpret_cast<const sockaddr*>(&a), sizeof a) != 0 || listen(listen_, 64) != 0) { const int e = WSAGetLastError(); closesocket(listen_); fail("port {}: error {}", port, e); }
         int n = sizeof a; getsockname(listen_, reinterpret_cast<sockaddr*>(&a), &n); port_ = ntohs(a.sin_port); accept_ = std::jthread([this](std::stop_token s) { accept(s); });
@@ -88,7 +109,7 @@ public:
 private:
     struct Live { SOCKET s; std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false); std::atomic<bool> over = false; std::jthread t; };
     struct Request { std::string method, path, body; std::vector<std::pair<std::string, std::string>> headers; bool keep = true; const std::string* header(std::string_view n) const { for (const auto& [k, v] : headers) if (std::ranges::equal(k, n, {}, [](char c) { return std::tolower(static_cast<u8>(c)); }, [](char c) { return std::tolower(static_cast<u8>(c)); })) return &v; return nullptr; } };
-    Host& host_; const Tokenizer& tok_; const Chat& chat_; SOCKET listen_ = INVALID_SOCKET; u16 port_ = 0; std::mutex m_; std::list<Live> live_; std::jthread accept_;
+    Host& host_; const Tokenizer& tok_; const Chat& chat_; const Defaults defaults_; const std::shared_ptr<Meter> meter_ = std::make_shared<Meter>(); SOCKET listen_ = INVALID_SOCKET; u16 port_ = 0; std::mutex m_; std::list<Live> live_; std::jthread accept_;
     static constexpr usize BODY = 64ull << 20;
 
     void accept(std::stop_token stop) {
@@ -117,29 +138,94 @@ private:
             bool ok = true; if (!allowed(r)) ok = reply(c.s, 403, problem("origin refused"));
             else if (r.path == "/health") { const bool there = host_.engine() != nullptr; const auto w = host_.failure(); ok = reply(c.s, there ? 200 : 503, JsonObject{{"status", there ? "ok" : w.empty() ? "loading" : "error"}}); }
             else if (r.path == "/v1/models") { const auto* e = host_.engine(); ok = reply(c.s, 200, JsonObject{{"object", "list"}, {"data", JsonArray{JsonObject{{"id", "mistral-5-nano"}, {"object", "model"}, {"owned_by", "halo-mistral"}, {"context_length", static_cast<u64>(e ? e->o.ctx : 0)}}}}}); }
-            else if (r.path == "/v1/chat/completions") ok = complete(c, r); else ok = reply(c.s, 404, problem("unknown path"));
+            else if (r.path == "/props") ok = reply(c.s, 200, props());
+            else if (r.path == "/v1/chat/completions") ok = complete(c, r);
+            else if (r.path == "/v1/messages") ok = message(c, r);
+            else if (r.path == "/v1/messages/count_tokens") ok = counted(c, r); else ok = reply(c.s, 404, problem("unknown path"));
             if (!ok || !r.keep) return;
         }
     }
-    bool complete(Live& c, const Request& r) {
-        Json b; Job j; try { b = parseJson(r.body); ensure(b.object() != nullptr, "JSON object expected"); const auto* m = b["messages"].array(); ensure(m && !m->empty(), "“messages” must hold at least one message"); j.prompt = tok_.encode(chat_.render(b), true); } catch (const Error& e) { return reply(c.s, 400, problem(e.what())); }
-        const auto* e = host_.engine(); if (!e) { const auto w = host_.failure(); return reply(c.s, 500, problem(w.empty() ? "the model is loading" : w)); } if (j.prompt.size() + 5 >= e->o.ctx) return reply(c.s, 400, problem(std::format("prompt of {} tokens, context of {}", j.prompt.size(), e->o.ctx)));
-        const auto f = [&](const char* k, double d) { return static_cast<float>(b[k].number().value_or(d)); }; j.sampling = {f("temperature", 0.7), f("top_p", 0.95), f("min_p", 0), b["seed"].natural().value_or(now())}; const auto m = b["max_completion_tokens"].natural(); j.max = m ? *m : b["max_tokens"].natural().value_or(1 << 20); j.eos = tok_.eos; j.cancelled = c.cancel;
-        const auto box = std::make_shared<Mailbox>(); j.token = [box](u32 t) { box->token(t); return true; }; j.done = [box](const Stats& s, const std::string& w) { box->finish(s, w); }; const auto id = std::format("chatcmpl-{:x}", now()); Split sl; const bool live = b["stream"].boolean() && *b["stream"].boolean();
-        const auto usage = [](const Stats& st) -> Json { return JsonObject{{"prompt_tokens", static_cast<u64>(st.prompt)}, {"completion_tokens", static_cast<u64>(st.gen)}, {"total_tokens", static_cast<u64>(st.prompt + st.gen)}, {"prompt_tokens_details", JsonObject{{"cached_tokens", static_cast<u64>(st.reused)}}}}; }; const auto why = [&](const Stats& st) { return !sl.calls.empty() ? "tool_calls" : st.stop == "length" ? "length" : "stop"; };
-        const auto log = [](const Stats& st, const std::string& w) { if (w.empty()) std::println(stderr, "prompt {} (reused {}) in {:.2f} s; {} tokens at {:.1f} t/s; drafts accepted {}/{}", st.prompt, st.reused, st.promptS, st.gen, static_cast<double>(st.gen) / std::max(st.genS, 1e-9), st.accepted, st.drafted); else std::println(stderr, "error: {}", w); };
-        const auto message = [&](const char* object, const char* key, Json d, Json fin, std::optional<Json> u) { JsonObject v{{"id", id}, {"object", object}, {"created", now() / 1000}, {"model", "mistral-5-nano"}, {"choices", JsonArray{JsonObject{{"index", 0}, {key, std::move(d)}, {"finish_reason", std::move(fin)}}}}}; if (u) v.emplace_back("usage", std::move(*u)); return Json(std::move(v)); };
-        if (!live) {
-            host_.submit(std::move(j)); while (const auto t = box->next()) sl.push(tok_, *t); const auto [st, w] = box->result(); log(st, w); if (!w.empty()) return reply(c.s, 500, problem(w));
-            JsonObject d{{"role", "assistant"}, {"content", sl.text}}; if (!sl.reason.empty()) d.emplace_back("reasoning_content", sl.reason); if (!sl.calls.empty()) d.emplace_back("tool_calls", sl.tools()); return reply(c.s, 200, message("chat.completion", "message", std::move(d), why(st), usage(st)));
+    Json props() {
+        const auto* e = host_.engine(); const auto w = host_.failure(); const usize n = host_.waiting(); auto j = meter_->now(); const auto& s = defaults_.sampling; const auto f = [](float v) { return std::round(static_cast<double>(v) * 1e6) / 1e6; };
+        j.set("state", !w.empty() ? "error" : !e ? "loading" : n > 0 ? "busy" : "idle"); j.set("waiting", static_cast<u64>(n > 0 ? n - 1 : 0)); j.set("model", defaults_.model); j.set("context", static_cast<u64>(e ? e->o.ctx : 0));
+        j.set("defaults", JsonObject{{"temperature", f(s.temp)}, {"top_p", f(s.topP)}, {"top_k", static_cast<u64>(s.topK)}, {"min_p", f(s.minP)}, {"seed", defaults_.seed ? Json(*defaults_.seed) : Json()}, {"think", defaults_.think}}); return j;
+    }
+
+    /// A generation between its request and its last word. The two shapes only differ in how they tell it.
+    struct Run { Ask ask; Job job; std::shared_ptr<Mailbox> box = std::make_shared<Mailbox>(); Split split; Stops stops; std::string text; usize asked = 0, told = 0; Stats stats; std::string error; bool stopped() const { return stops.hit().has_value(); } };
+    static Json refusal(const char* kind, const std::string& m) { return JsonObject{{"type", "error"}, {"error", JsonObject{{"type", kind}, {"message", m}}}}; }
+
+    /// Reads the request. Returns why it cannot be served, with the code to answer; nothing if all is well.
+    std::optional<std::pair<int, std::string>> prepare(Live& c, const Request& r, Run& run, Ask (*read)(const Json&, const Defaults&)) {
+        auto& a = run.ask; auto& j = run.job; try { a = read(parseJson(r.body), defaults_); j.prompt = tok_.encode(chat_.render(a.chat), true); } catch (const Error& e) { return std::pair{400, std::string(e.what())}; }
+        const auto* e = host_.engine(); if (!e) { const auto w = host_.failure(); return std::pair{500, w.empty() ? std::string("the model is loading") : w}; }
+        j.thought = a.thought(); run.asked = j.prompt.size(); if (run.asked + j.thought.lead.size() + 5 >= e->o.ctx) return std::pair{400, std::format("prompt of {} tokens, context of {}", run.asked, e->o.ctx)};
+        j.sampling = a.sampling; j.sampling.seed = a.seed.value_or(now()); j.max = a.max.value_or(1 << 20); j.eos = tok_.eos; j.cancelled = c.cancel; run.stops = Stops(a.stops); const auto* tools = a.chat["tools"].array(); run.split.tools = tools && !tools->empty();
+        j.started = [m = meter_, n = run.asked] { m->starts(n); }; j.done = [m = meter_, box = run.box](const Stats& s, const std::string& w) { m->ends(s, w.empty()); box->finish(s, w); };
+        return {};
+    }
+    /// Runs it to its end; `piece` receives the text as it comes, reasoning or answer.
+    template <typename F> void follow(Run& run, F&& piece) {
+        const auto enough = std::make_shared<std::atomic<bool>>(false); run.job.token = [m = meter_, box = run.box, enough](u32 t) { m->token(); box->token(t); return !*enough; }; host_.submit(std::move(run.job));
+        const auto answer = [&](std::string s) { if (s.empty()) return; run.text += s; piece(false, std::move(s)); };
+        while (const auto t = run.box->next()) {
+            if (run.stopped()) continue; ++run.told; auto p = run.split.push(tok_, *t); if (!p) continue; if (p->reasoning) { answer(run.stops.rest()); piece(true, std::move(p->text)); continue; }
+            answer(run.stops.push(std::move(p->text))); if (run.stopped()) *enough = true;
         }
-        bool ok = send(c.s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n"); const auto out = [&](const std::string& s) { if (ok) ok = send(c.s, std::format("{:x}\r\n{}\r\n", s.size(), s)); if (!ok) *c.cancel = true; };
-        const auto chunk = [&](Json d, Json fin, std::optional<Json> u) { out("data: " + dump(message("chat.completion.chunk", "delta", std::move(d), std::move(fin), std::move(u))) + "\n\n"); }; chunk(JsonObject{{"role", "assistant"}}, nullptr, {}); host_.submit(std::move(j));
-        while (const auto t = box->next()) if (auto p = sl.push(tok_, *t)) chunk(JsonObject{{p->reasoning ? "reasoning_content" : "content", std::move(p->text)}}, nullptr, {});
-        const auto [st, w] = box->result(); log(st, w); if (w.empty()) { if (!sl.calls.empty()) chunk(JsonObject{{"tool_calls", sl.tools()}}, nullptr, {}); chunk(JsonObject{}, why(st), usage(st)); } else out("data: " + dump(problem(w)) + "\n\n"); out("data: [DONE]\n\n"); if (ok) ok = send(c.s, "0\r\n\r\n"); return ok;
+        answer(run.stops.rest()); std::tie(run.stats, run.error) = run.box->result(); if (!run.stopped()) run.told = run.stats.gen; const auto& st = run.stats;
+        if (run.error.empty()) std::println(stderr, "prompt {} (reused {}) in {:.2f} s; {} tokens at {:.1f} t/s; drafts accepted {}/{}", st.prompt, st.reused, st.promptS, st.gen, static_cast<double>(st.gen) / std::max(st.genS, 1e-9), st.accepted, st.drafted); else std::println(stderr, "error: {}", run.error);
+    }
+    static constexpr std::string_view LIVE = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\n\r\n";
+    /// Sends one part of a streamed answer. Once the client is gone, stops the engine.
+    static void part(Live& c, bool& ok, const std::string& s) { if (ok) ok = send(c.s, std::format("{:x}\r\n{}\r\n", s.size(), s)); if (!ok) *c.cancel = true; }
+
+    /// POST /v1/chat/completions
+    bool complete(Live& c, const Request& r) {
+        Run run; if (const auto no = prepare(c, r, run, askOpenAi)) return reply(c.s, no->first, problem(no->second)); const auto& sl = run.split; const auto id = std::format("chatcmpl-{:x}", now());
+        const auto usage = [&]() -> Json { const auto& st = run.stats; return JsonObject{{"prompt_tokens", static_cast<u64>(st.prompt)}, {"completion_tokens", static_cast<u64>(run.told)}, {"total_tokens", static_cast<u64>(st.prompt + run.told)}, {"prompt_tokens_details", JsonObject{{"cached_tokens", static_cast<u64>(st.reused)}}}}; };
+        const auto why = [&] { return run.stopped() ? "stop" : !sl.calls.empty() ? "tool_calls" : run.stats.stop == "length" ? "length" : "stop"; };
+        const auto message = [&](const char* object, const char* key, Json d, Json fin, std::optional<Json> u) { JsonObject v{{"id", id}, {"object", object}, {"created", now() / 1000}, {"model", "mistral-5-nano"}, {"choices", JsonArray{JsonObject{{"index", 0}, {key, std::move(d)}, {"finish_reason", std::move(fin)}}}}}; if (u) v.emplace_back("usage", std::move(*u)); return Json(std::move(v)); };
+        if (!run.ask.live) {
+            follow(run, [](bool, std::string) {}); if (!run.error.empty()) return reply(c.s, 500, problem(run.error)); JsonObject d{{"role", "assistant"}, {"content", run.text}};
+            if (!sl.reason.empty()) d.emplace_back("reasoning_content", sl.reason); if (!sl.calls.empty()) d.emplace_back("tool_calls", sl.made()); return reply(c.s, 200, message("chat.completion", "message", std::move(d), why(), usage()));
+        }
+        bool ok = send(c.s, LIVE); const auto chunk = [&](Json d, Json fin, std::optional<Json> u) { part(c, ok, "data: " + dump(message("chat.completion.chunk", "delta", std::move(d), std::move(fin), std::move(u))) + "\n\n"); };
+        chunk(JsonObject{{"role", "assistant"}}, nullptr, {}); follow(run, [&](bool reasoning, std::string s) { chunk(JsonObject{{reasoning ? "reasoning_content" : "content", std::move(s)}}, nullptr, {}); });
+        if (run.error.empty()) { if (!sl.calls.empty()) chunk(JsonObject{{"tool_calls", sl.made()}}, nullptr, {}); chunk(JsonObject{}, why(), usage()); } else part(c, ok, "data: " + dump(problem(run.error)) + "\n\n");
+        part(c, ok, "data: [DONE]\n\n"); if (ok) ok = send(c.s, "0\r\n\r\n"); return ok;
+    }
+
+    /// POST /v1/messages/count_tokens: how many tokens this request would read. Asked before deciding to shorten a conversation.
+    bool counted(Live& c, const Request& r) {
+        try { return reply(c.s, 200, JsonObject{{"input_tokens", static_cast<u64>(tok_.encode(chat_.render(askAnthropic(parseJson(r.body), defaults_).chat), true).size())}}); } catch (const Error& e) { return reply(c.s, 400, refusal("invalid_request_error", e.what())); }
+    }
+    /// POST /v1/messages
+    bool message(Live& c, const Request& r) {
+        const auto refuse = [&](int code, const std::string& m) { return reply(c.s, code, refusal(code == 400 ? "invalid_request_error" : "api_error", m)); };
+        Run run; if (const auto no = prepare(c, r, run, askAnthropic)) return refuse(no->first, no->second); if (!run.ask.max) return refuse(400, "“max_tokens” is required"); const auto& sl = run.split;
+        const auto why = [&] { return run.stopped() ? "stop_sequence" : !sl.calls.empty() ? "tool_use" : run.stats.stop == "length" ? "max_tokens" : "end_turn"; }; const auto which = [&] { return run.stopped() ? Json(*run.stops.hit()) : Json(); };
+        const auto usage = [&] { const u64 all = run.asked, fresh = std::max<u64>(1, all - std::min<u64>(all, run.stats.reused)); return JsonObject{{"input_tokens", fresh}, {"cache_creation_input_tokens", 0}, {"cache_read_input_tokens", all - fresh}, {"output_tokens", static_cast<u64>(run.told)}}; };
+        const auto whole = [id = std::format("msg_{:x}", now())](JsonArray content, Json stop, Json seq, Json used) { return JsonObject{{"id", id}, {"type", "message"}, {"role", "assistant"}, {"model", "mistral-5-nano"}, {"content", std::move(content)}, {"stop_reason", std::move(stop)}, {"stop_sequence", std::move(seq)}, {"usage", std::move(used)}}; };
+        const auto call = [&](usize i, Json input) { return JsonObject{{"type", "tool_use"}, {"id", std::format("toolu_{}_{:x}", i, now())}, {"name", sl.name(i)}, {"input", std::move(input)}}; };
+        const auto arguments = [&](usize i) -> Json { try { auto v = parseJson(sl.calls[i].second); if (v.object()) return v; } catch (const Error&) {} return JsonObject{}; };
+        if (!run.ask.live) {
+            follow(run, [](bool, std::string) {}); if (!run.error.empty()) return refuse(500, run.error); JsonArray content; if (run.ask.shown && !sl.reason.empty()) content.push_back(JsonObject{{"type", "thinking"}, {"thinking", sl.reason}, {"signature", ""}});
+            if (!run.text.empty() || sl.calls.empty()) content.push_back(JsonObject{{"type", "text"}, {"text", run.text}}); for (usize i = 0; i < sl.calls.size(); ++i) content.push_back(call(i, arguments(i)));
+            return reply(c.s, 200, whole(std::move(content), why(), which(), usage()));
+        }
+        bool ok = send(c.s, LIVE); const auto event = [&](const char* name, JsonObject d) { d.insert(d.begin(), {"type", name}); part(c, ok, std::format("event: {}\ndata: {}\n\n", name, dump(Json(std::move(d))))); };
+        u64 at = 0; enum class Block { none, thinking, text } open = Block::none; // the block being written, and its number
+        const auto delta = [&](const char* kind, const char* key, std::string s) { event("content_block_delta", {{"index", at}, {"delta", JsonObject{{"type", kind}, {key, std::move(s)}}}}); }; const auto begin = [&](Json block) { event("content_block_start", {{"index", at}, {"content_block", std::move(block)}}); }; const auto end = [&] { event("content_block_stop", {{"index", at++}}); };
+        const auto turn = [&](Block b) { if (b == open) return; if (open == Block::thinking) delta("signature_delta", "signature", ""); if (open != Block::none) end(); open = b; if (b == Block::thinking) begin(JsonObject{{"type", "thinking"}, {"thinking", ""}}); else if (b == Block::text) begin(JsonObject{{"type", "text"}, {"text", ""}}); };
+        event("message_start", {{"message", whole({}, nullptr, nullptr, JsonObject{{"input_tokens", static_cast<u64>(run.asked)}, {"output_tokens", 0}})}});
+        follow(run, [&](bool reasoning, std::string s) { if (reasoning && !run.ask.shown) return; turn(reasoning ? Block::thinking : Block::text); if (reasoning) delta("thinking_delta", "thinking", std::move(s)); else delta("text_delta", "text", std::move(s)); });
+        if (!run.error.empty()) { event("error", {{"error", JsonObject{{"type", "api_error"}, {"message", run.error}}}}); if (ok) ok = send(c.s, "0\r\n\r\n"); return ok; }
+        if (run.text.empty() && sl.calls.empty()) turn(Block::text); turn(Block::none);
+        for (usize i = 0; i < sl.calls.size(); ++i) { begin(call(i, JsonObject{})); delta("input_json_delta", "partial_json", dump(arguments(i))); end(); }
+        event("message_delta", {{"delta", JsonObject{{"stop_reason", why()}, {"stop_sequence", which()}}}, {"usage", usage()}}); event("message_stop", {}); if (ok) ok = send(c.s, "0\r\n\r\n"); return ok;
     }
 };
 
-inline void serve(Host& h, const Tokenizer& t, const Chat& c, u16 port) { Server s(h, t, c, port); std::println(stderr, "http://127.0.0.1:{}/v1", s.port()); s.wait(); }
+inline void serve(Host& h, const Tokenizer& t, const Chat& c, u16 port, Defaults d = {}) { Server s(h, t, c, port, std::move(d)); std::println(stderr, "http://127.0.0.1:{}/v1", s.port()); s.wait(); }
 
 } // namespace halo
