@@ -1,6 +1,15 @@
 #version 460
 #include "c.glsl"
-layout(push_constant, scalar) uniform P { V4 x; V4 w; V4 b; VW y; } p;
+#ifdef YH
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer OUT { f16vec4 v[]; };
+#define OV f16vec4
+#else
+#define OUT VW
+#define OV vec4
+#endif
+layout(push_constant, scalar) uniform P { V4 x; V4 w; V4 b; OUT y; } p;
 void main() {
     uint j = gl_WorkGroupID.x * 768 + LANE; vec4 x[12]; vec4 s = vec4(0); float q = 0;
     [[unroll]] for (uint i = 0; i < 12; i++) x[i] = p.x.v[j + i * 64];
@@ -8,5 +17,5 @@ void main() {
     float m = subgroupAdd(s.x + s.y + s.z + s.w) / 3072;
     [[unroll]] for (uint i = 0; i < 12; i++) { x[i] -= m; q += dot(x[i], x[i]); }
     float k = inversesqrt(subgroupAdd(q) / 3072 + 1e-6);
-    [[unroll]] for (uint i = 0; i < 12; i++) p.y.v[j + i * 64] = x[i] * k * p.w.v[LANE + i * 64] + p.b.v[LANE + i * 64];
+    [[unroll]] for (uint i = 0; i < 12; i++) p.y.v[j + i * 64] = OV(x[i] * k * p.w.v[LANE + i * 64] + p.b.v[LANE + i * 64]);
 }

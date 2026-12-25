@@ -64,6 +64,7 @@ inline void quantise(const float* k, float sc, float lo, float hi, float* o) { c
 inline float scaleI8(float a) { const float v = bf16v(a / 127.f); return bf16v(v == 0 ? 1e-30f : v); }
 inline void put16(u8* p, u16 v) { std::memcpy(p, &v, 2); }
 
+inline void paired(std::span<u8> w) { for (usize i = 0; i + 3 < w.size(); i += 4) { const u8 b = w[i + 1]; w[i] ^= 128; w[i + 1] = w[i + 2] ^ 128; w[i + 2] = b ^ 128; w[i + 3] ^= 128; } }
 /// Lays out one tile (at most 64 rows of `cols` floats). The second value tells whether the encoding is lossless.
 inline std::pair<Tile, bool> packTile(std::span<const float> src, usize cols, Fmt f) {
     const usize rows = src.size() / cols; const auto [nw, ns] = sizes(64, cols, f); Tile t{std::vector<u8>(nw), std::vector<u8>(ns)}; auto& [w, s] = t; bool ok = true;

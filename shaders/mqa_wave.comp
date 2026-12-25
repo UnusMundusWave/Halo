@@ -1,0 +1,68 @@
+#version 460
+// Attention for a batch of tokens.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_vote : require
+#define LX 32
+#define MAXN 8192
+#ifndef NB
+#define NB 2
+#endif
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { W4 q; W4 kc; W4 vt; U sel; VW y; uint pos, qs, nt; } p;
+shared uvec4 qh[16 * 16 * 2];
+shared uint chosen[MAXN / 32];
+#ifndef STEP
+#define STEP 2
+#endif
+#define HOLD(x) { [[unroll]] for (uint i_ = 0; i_ + 1 < STEP; i_++) held[i_] = held[i_ + 1]; held[STEP - 1] = floatBitsToUint(x) & zero; }
+#define LINE(m, at, o, i) { const uvec4 u_[2] = {W4((at) + uint64_t(o)).v[i], W4((at) + uint64_t(o)).v[(i) + 1]}; [[unroll]] for (uint j_ = 0; j_ < 8; j_++) { const f16vec2 e_ = unpackFloat2x16(u_[j_ / 4][j_ % 4]); m[2 * j_] = e_.x; m[2 * j_ + 1] = e_.y; } }
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+void main() {
+    const uint t = p.nt - 1 - gl_WorkGroupID.x, l = LANE, head = l & 15, h = l >> 4, n = p.pos + t + 1;
+    [[unroll]] for (uint c = h; c < 16; c += 2) {
+        const uint o = t * (p.qs / 4) + head * 64 + c * 4; vec4 v[4]; [[unroll]] for (uint i = 0; i < 4; i++) v[i] = uintBitsToFloat(p.q.v[o + i]);
+        [[unroll]] for (uint i = 0; i < 2; i++) qh[(c * 16 + head) * 2 + i] = uvec4(packHalf2x16(v[2 * i].xy), packHalf2x16(v[2 * i].zw), packHalf2x16(v[2 * i + 1].xy), packHalf2x16(v[2 * i + 1].zw));
+    }
+    if (n > 2048) {
+        for (uint i = l; i < MAXN / 32; i += 32) chosen[i] = 0; barrier();
+        for (uint k = l; k < 2048; k += 32) { const uint s = p.sel.v[t * 2048 + k]; atomicOr(chosen[s >> 5], 1u << (s & 31)); }
+    }
+    barrier();
+    ACC acc[16]; [[unroll]] for (uint c = 0; c < 16; c++) acc[c] = ACC(0.0);
+    float ref = -1e30, total = 0; const uint zero = p.pos >> 31; const uint64_t block = uint64_t(8192 + zero); uint held[STEP]; [[unroll]] for (uint i = 0; i < STEP; i++) held[i] = 0; const uint PK = 16 * NB;
+    for (uint b = 0; b * PK < n; b++) {
+        uint m[(NB + 1) / 2]; uint any = 0;
+        [[unroll]] for (uint i = 0; i < (NB + 1) / 2; i++) { const uint w = b * (NB / 2) + i, r = n - min(n, w * 32); m[i] = n > 2048 ? subgroupBroadcastFirst(chosen[w]) : r >= 32 ? 0xFFFFFFFFu : (1u << r) - 1; any |= m[i]; }
+        if (any == 0) continue;
+        const uint64_t ka = uint64_t(p.kc) + uint64_t(b * NB) * block, va = uint64_t(p.vt) + uint64_t(b * NB) * block;
+        ACC s[NB]; [[unroll]] for (uint i = 0; i < NB; i++) s[i] = ACC(0.0);
+        [[unroll]] for (uint c = 0; c < 16; c++) {
+            MB q; coopMatLoad(q, qh, c * 32, 2, gl_CooperativeMatrixLayoutColumnMajor);
+            const uint ko = head * 512 + held[0]; [[unroll]] for (uint i = 0; i < NB; i++) { MA k; LINE(k, ka + i * block, ko, c * 2) s[i] = coopMatMulAdd(k, q, s[i]); }
+            HOLD(s[NB - 1][0])
+        }
+        float x[NB * 8], top = -1e30;
+        [[unroll]] for (uint i = 0; i < NB; i++) { const uint f = m[i / 2] >> (i % 2 * 16) >> h; [[unroll]] for (uint e = 0; e < 8; e++) { const float v = (f >> (2 * e) & 1) != 0 ? s[i][e] * 0.0625 : -1e30; x[i * 8 + e] = v; top = max(top, v); } }
+        top = max(top, subgroupShuffleXor(top, 16));
+        const bool over = top > ref + 8;
+        const float f = over ? exp(ref - top) : 1; total *= f; ref = over ? top : ref;
+        MB w[NB];
+        [[unroll]] for (uint i = 0; i < NB; i++) {
+            float16_t g[8]; [[unroll]] for (uint e = 0; e < 8; e++) { const float v = exp(x[i * 8 + e] - ref); total += v; g[e] = float16_t(v); }
+            [[unroll]] for (uint e = 0; e < 4; e++) {
+                const f16vec2 a = f16vec2(g[2 * e], g[2 * e + 1]), z = unpackFloat2x16(subgroupShuffleXor(packFloat2x16(a), 16)), u = h == 0 ? a : z, v = h == 0 ? z : a;
+                w[i][4 * e] = u.x; w[i][4 * e + 1] = v.x; w[i][4 * e + 2] = u.y; w[i][4 * e + 3] = v.y;
+            }
+        }
+        [[unroll]] for (uint c = 0; c < 16; c++) { const uint vo = head * 32 + held[0]; [[unroll]] for (uint e = 0; e < 8; e++) acc[c][e] *= f; [[unroll]] for (uint i = 0; i < NB; i++) { MA v; LINE(v, va + i * block + c / 8 * (block / 2), vo, c % 8 * 32) acc[c] = coopMatMulAdd(v, w[i], acc[c]); } HOLD(acc[c][0]) }
+    }
+    const float z = 1 / (total + subgroupShuffleXor(total, 16)); F o = F(p.y); const uint at = t * 4096 + head * 256 + h;
+    [[unroll]] for (uint c = 0; c < 16; c++) [[unroll]] for (uint e = 0; e < 8; e++) o.v[at + c * 16 + 2 * e] = acc[c][e] * z;
+}

@@ -70,6 +70,17 @@ struct Loader {
     }
 };
 
+/// check --each 1 --ids <file>: every block alone, on the exact streams that enter it, whole batch then token by token. Finds the block that goes wrong, with little memory.
+void checkEach(const Args& a, const Gguf& g, const Loader& load) {
+    std::vector<u32> ids; { std::ifstream in(a.s("ids")); for (u32 v; in >> v;) ids.push_back(v); } if (const usize n = a.n("n", 0); n > 0 && n < ids.size()) ids.resize(n); const usize k = ids.size(); const std::span<const u32> v(ids);
+    auto st = reference::streams(g, ids, 0); for (usize il = 0; il < a.n("layers", 40); ++il) {
+        const auto next = reference::blocks(g, st, il, il + 1); const auto was = std::span<const float>(st), good = std::span<const float>(next); Opts o; o.ctx = 4096; o.ub = 512; o.mode = load.mode; o.first = il; o.layers = 1; o.head = false; o.mtp = false;
+        Engine e(Gguf::open(load.model), o, [](usize, usize) {}); e.raw = true; e.place(was); e.step(v, 0); const auto s = e.streams(k); usize bad = 0; double worst = 0; for (usize i = 0; i < k; ++i) if (const double w = gap(std::span(s).subspan(i * 3 * D, 3 * D), good.subspan(i * 3 * D, 3 * D)); w > worst) { worst = w; bad = i; }
+        e.reset(); double alone = 0; usize where = 0; for (usize i = 0; i < k; ++i) { e.place(was.subspan(i * 3 * D, 3 * D)); e.step(v.subspan(i, 1), 0); if (const double w = gap(e.streams(1), good.subspan(i * 3 * D, 3 * D)); w > alone) { alone = w; where = i; } }
+        std::println("block {:2}: batch {}, worst token {} ({}); token by token {} (token {})", il, sci(gap(s, next)), sci(worst), bad, sci(alone), where); std::fflush(stdout); st = next;
+    }
+}
+
 /// Compares the residual streams of the GPU with those of the CPU, whole batch then token by token.
 void check(const Args& a, const Gguf& g, const Loader& load) {
     const usize n = a.n("layers", 4), longer = a.n("long", 0), ub = a.n("ub", 64); const bool head = a.n("head", 1) == 1; const Tokenizer t(g); auto ids = prompt(t, a.s("text", "The capital of France is Paris, and the capital of Italy is"), false);
@@ -99,8 +110,27 @@ void sieveCheck(const Args& a, const Loader& load) {
     }
 }
 
+/// The 64 best logits of one position, on one line.
+void writeBest(std::ofstream& o, const float* v) {
+    std::vector<u32> r(VOCAB); std::iota(r.begin(), r.end(), 0u); std::ranges::partial_sort(r, r.begin() + 64, [&](u32 x, u32 y) { return v[x] > v[y] || (v[x] == v[y] && x < y); }); for (usize k = 0; k < 64; ++k) o << r[k] << ':' << std::format("{:.6f}", v[r[k]]) << ' '; o << '\n';
+}
+
+/// ref --gpu 1 --ids <file>:<k>,...: the scores of the engine on given texts, read up to token k, then one token at a time as in generation. Writes <file>.<mode>.top, to compare with the CPU reference.
+void engineScores(const Args& a, const Loader& load) {
+    const auto e = load(4096, 512, a.n("layers", ALL)); for (const auto& x : split(a.s("ids"), ",")) {
+        const usize c = x.rfind(':'); ensure(c != x.npos, "--ids needs <file>:<first position>"); const auto file = x.substr(0, c); std::ifstream in(file); std::vector<u32> ids; for (u32 v; in >> v;) ids.push_back(v); const usize from = std::stoul(x.substr(c + 1)); ensure(from < ids.size(), "{}: the first position is past the end", file);
+        std::ofstream o(file + (load.mode == Mode::Exact ? ".exact.top" : ".q8.top")); e->reset(); const std::span<const u32> v(ids); writeBest(o, e->step(v.first(from + 1), 1).data()); for (usize i = from + 1; i < ids.size(); ++i) writeBest(o, e->step(v.subspan(i, 1), 1).data()); std::println("{}: {} tokens, {} positions", file, ids.size(), ids.size() - from);
+    }
+}
+
 /// Prediction of the CPU reference alone, without a GPU.
+/// With --ids <file of tokens> --from <k> --top <file>: the 64 best exact logits of every position from k on, one line per position, to judge two versions of the engine.
 void referenceOnly(const Args& a, const Gguf& g) {
+    if (const auto f = a.s("ids", ""); !f.empty()) {
+        std::ifstream in(f); std::vector<u32> ids; for (u32 x; in >> x;) ids.push_back(x); const usize from = a.n("from", 0); ensure(from < ids.size(), "--from is past the end"); const auto t0 = Clock::now(); const auto l = reference::logitsFrom(g, reference::streams(g, ids, a.n("layers", 40)), from);
+        std::ofstream o(a.s("top", "reference.txt")); for (usize i = 0; i < ids.size() - from; ++i) writeBest(o, l.data() + i * VOCAB);
+        std::println("{} tokens, {} positions, {:.1f} s", ids.size(), ids.size() - from, since(t0)); return;
+    }
     const Tokenizer t(g); const auto ids = prompt(t, a.s("text", "The capital of France is"), false); const auto t0 = Clock::now(); const auto l = reference::logits(g, reference::streams(g, ids, a.n("layers", 40))); std::vector<u32> o(VOCAB); std::iota(o.begin(), o.end(), 0u); std::ranges::stable_sort(o, [&](u32 x, u32 y) { return l[x] > l[y]; });
     std::println("{:.1f} s", since(t0)); for (usize i = 0; i < 6; ++i) std::println("  {} {:.2f}", one(t, o[i]), l[o[i]]); const auto r = [](u64 x, u64 y) { return 100. * static_cast<double>(x) / static_cast<double>(std::max<u64>(y, 1)); }; const char* names[] = {"shared", "dense", "routed"}; const auto& s = reference::activity;
     for (usize i = 0; i < 3; ++i) std::println("  activation {:8} non-zero {:.1f} %, useful pairs {:.1f} %, useful blocks of 32 {:.1f} %", names[i], r(s[i][0], s[i][1]), r(s[i][2], s[i][3]), r(s[i][4], s[i][5])); std::println("  experts shared with the previous token: {:.1f} % ({} tokens)", r(s[3][0], s[3][1]), ids.size());
@@ -110,7 +140,7 @@ void generate(const Args& a, const Gguf& g, const Loader& load) {
     const Tokenizer t(g); const auto e = load(a.n("ctx", 32768), a.n("ub", 2048), a.n("layers", ALL)); Session s(*e, std::min<usize>(a.n("mtp", 2), 3)); auto ids = prompt(t, a.s("text", "The capital of France is"), true); const usize n = a.n("n", 128); const bool bench = a.cmd == "bench";
     if (bench) { const usize p = a.n("prompt", 512); while (ids.size() < p) { const std::vector<u32> again(ids.begin() + 1, ids.end()); ids.insert(ids.end(), again.begin(), again.end()); } ids.resize(p); }
     if (bench && a.n("reading", 0) == 1) { // detail of the reading, batch by batch
-        const auto varied = randomTokens(ids.size()); std::copy(varied.begin(), varied.end() - 1, ids.begin() + 1);
+        const auto varied = randomTokens(ids.size()); std::copy(varied.begin(), varied.end() - 1, ids.begin() + 1); if (const auto f = a.s("file", ""); !f.empty()) { const auto x = t.encode(readFile(f), false); for (usize i = 1; i < ids.size(); ++i) ids[i] = x[(i - 1) % x.size()]; }
         for (const auto& x : split(a.s("batches", std::to_string(e->o.ub)), ",")) {
             const usize ub = std::stoull(x); e->reset(); Profile h; const auto t0 = Clock::now(); for (usize i = 0; i < ids.size(); i += ub) e->step(std::span(ids).subspan(i, std::min(ub, ids.size() - i)), 0, &h); const double w = since(t0), us = std::accumulate(h.begin(), h.end(), 0., [](double y, const auto& z) { return y + z.second; });
             std::println("read {} tokens in batches of {}: {:.0f} t/s; GPU {:.1f} ms out of {:.1f}", ids.size(), ub, static_cast<double>(ids.size()) / w, us / 1e3, w * 1e3); sorted(h, [](std::string_view k, double u) { std::println("  {:<20} {:>7.2f} ms", k, u / 1e3); }); const auto [tiles, experts, pairs] = e->expertTiles();
@@ -122,6 +152,23 @@ void generate(const Args& a, const Gguf& g, const Loader& load) {
     const auto st = s.run(ids, n, sp, t.eos, a.n("prof", 0) == 1 ? &prof : nullptr, [&](u32 i) { if (!bench) { const auto p = t.piece(i); std::fwrite(p.data(), 1, p.size(), stdout); std::fflush(stdout); } return true; });
     std::println("\nfiltered head: {} positions, computed again in full: {}", s.filtered[0], s.filtered[1]); std::println("\nprompt {} tokens: {:.1f} t/s; generation {} tokens: {:.2f} t/s; drafts accepted {}/{}", st.prompt, static_cast<double>(st.prompt) / st.promptS, st.gen, static_cast<double>(st.gen) / st.genS, st.accepted, st.drafted);
     sorted(prof, [&](std::string_view k, double u) { std::println("  {:<12} {:.2f} ms/token", k, u / 1000. / static_cast<double>(st.gen)); });
+}
+
+void cycles(const Args& a, const Gguf& g, const Loader& load) {
+    const Tokenizer t(g); const auto ids = t.encode(readFile(a.s("file", "README.md")), false); const usize n = a.n("n", 60), from = a.n("prompt", 512), passes = a.n("passes", 3); ensure(ids.size() > from + n + 1, "text too short"); const auto e = load(4096, 512, a.n("layers", 5));
+    std::array<std::vector<double>, 4> whole; std::array<std::map<std::string_view, std::vector<double>>, 4> parts; std::array<u64, 4> digest{}; std::array<std::vector<u32>, 4> given;
+    for (usize k = 0; k < passes * 4; ++k) {
+        const usize nd = k / 4 % 2 ? 3 - k % 4 : k % 4; e->reset(); e->margin.reset(); for (usize i = 0; i < from; i += 512) e->step(std::span(ids).subspan(i, std::min<usize>(512, from - i)), 0); e->margin = 0.f; u64 h = 1469598103934665603ull; const auto add = [&](u32 x) { h = (h ^ x) * 1099511628211ull; }; given[nd].clear();
+        for (usize i = 0; i < n; ++i) {
+            Profile p; std::vector<u32> d; if (nd) { d = e->spec(ids[from + i], nd, &p); } else e->step(std::span(ids).subspan(from + i, 1), 1, &p); for (const u32 x : d) { add(x); given[nd].push_back(x); }
+            for (usize q = 0; q <= nd; ++q) if (const auto c = e->candidates(q)) for (const auto& [row, x] : *c) { add(row); add(std::bit_cast<u32>(x)); } else if (k < 8) { const auto l = e->logitsAt(q); u32 y = 0; for (const float x : l) y = y * 31 + std::bit_cast<u32>(x); add(y); } if (nd) e->accept(d, 0);
+            double us = 0; for (const auto& [name, x] : p) { us += x; if (i >= 5) parts[nd][name].push_back(x); } if (i >= 5) whole[nd].push_back(us);
+        }
+        ensure(digest[nd] == 0 || k >= 8 || digest[nd] == h, "{} drafts: results change from one pass to the next", nd); if (k < 8) digest[nd] = h;
+    }
+    const auto med = [](std::vector<double> v) { std::ranges::nth_element(v, v.begin() + static_cast<std::ptrdiff_t>(v.size() / 2)); return v[v.size() / 2]; };
+    for (usize nd = 0; nd < 4; ++nd) { std::print("{} drafts  {:7.0f} us  digest {:016x} ", nd, med(whole[nd]), digest[nd]); for (const auto& [name, v] : parts[nd]) if (const double m = med(v); m >= 30) std::print(" {}={:.0f}", name, m); std::println(""); }
+    if (const auto o = a.s("out", ""); !o.empty()) { std::ofstream w(o); for (const auto& v : given) { for (const u32 x : v) w << x << ' '; w << '\n'; } }
 }
 
 /// Whole trial in one load: accuracy (CPU reference), speculation, prefix reuse, speeds.
@@ -140,14 +187,14 @@ void suite(const Args& a, const Gguf& g, const Loader& load) {
 /// Levels given as "routes,norms,timings,words,units=8,state=0,indexer=3,latent=20".
 int run(int argc, char** argv) {
     const Args a(argc, argv); const auto& c = a.cmd; if (c == "experts") return bench::experts(), 0; if (c == "gemm") return bench::gemm(a.n("rows", 21504), a.n("cols", 3072)), 0; if (c == "micro") return bench::dense(a.n("rows", 21504), a.n("cols", 3072)), 0;
-    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|head|parity|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..3] [--prof 1] [--reading 1] [--temp x] [--min_p x] [--seed n] [--port 8090]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "probes", "meaning", "galaxy", "districts", "head"};
+    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|head|parity|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..3] [--prof 1] [--reading 1] [--temp x] [--min_p x] [--seed n] [--port 8090]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "probes", "meaning", "galaxy", "districts", "head", "cycles"};
     if (!std::ranges::contains(known, c)) { std::println("{}", usage); return 0; }
     const Loader load{a, a.s("model", usualModel()), a.s("mode", "q8") == "exact" ? Mode::Exact : Mode::Q8, c != "check" || a.n("head", 1) == 1, a.n("mtp", c != "check") > 0};
     ensure(!load.model.empty() || (c == "ui" && a.n("demo", 0) == 1), "no model: give --model file.gguf, or set HALO_MODEL");
     if (c == "ui") return app::run({.model = load.model, .exact = load.mode == Mode::Exact, .ctx = a.n("ctx", 32768), .ub = a.n("ub", 2048), .layers = a.n("layers", ALL), .drafts = std::min<usize>(a.n("mtp", 2), 3), .port = static_cast<unsigned short>(a.n("port", 8090)), .uiPort = static_cast<unsigned short>(a.n("ui_port", 0)), .window = a.n("window", 1) == 1, .demo = a.n("demo", 0) == 1, .root = a.s("pages")});
     const auto g = Gguf::open(load.model); const auto tokenizer = [&] { return Tokenizer(g); };
     if (c == "tokens") { const auto t = tokenizer(); const auto v = t.encode(a.s("text", "L'été 2026 : 1234567 €, naïve façade !\n\n  fn main() {}"), true); std::println("{}\n{}", listOf(v), quoted(t.text(v))); }
-    else if (c == "check") check(a, g, load); else if (c == "filter") sieveCheck(a, load); else if (c == "sieve") bench::sieveStudy(g, a.s("states")); else if (c == "ref") referenceOnly(a, g); else if (c == "suite") suite(a, g, load); else if (c == "gen" || c == "bench") generate(a, g, load);
+    else if (c == "check") { if (a.n("each", 0) == 1) checkEach(a, g, load); else check(a, g, load); } else if (c == "filter") sieveCheck(a, load); else if (c == "sieve") bench::sieveStudy(g, a.s("states")); else if (c == "ref") { if (a.n("gpu", 0) == 1) engineScores(a, load); else referenceOnly(a, g); } else if (c == "suite") suite(a, g, load); else if (c == "gen" || c == "bench") generate(a, g, load); else if (c == "cycles") cycles(a, g, load);
     else if (c == "chat") { const auto t = tokenizer(); const Chat ch(g, t); const auto r = ch.render(parseJson(a.s("json", R"({"messages":[{"role":"user","content":"Bonjour"}],"tools":[{"type":"function","function":{"name":"f","description":"d","parameters":{"type":"object"}}}]})"))); std::println("{}\n{}", r, listOf(t.encode(r, true))); }
     else if (c == "serve") { const auto t = tokenizer(); const Chat ch(g, t); Host host([&] { return load(a.n("ctx", 32768), a.n("ub", 2048), a.n("layers", ALL)); }, std::min<usize>(a.n("mtp", 2), 3)); host.ready(); serve(host, t, ch, static_cast<u16>(a.n("port", 8090))); }
     else if (c == "digests") digestsCommand(g, a.s("filter")); else if (c == "texts") textsCommand(tokenizer(), a.s("file")); else if (c == "template") { const auto t = tokenizer(); templateCommand(t, Chat(g, t), a.s("file")); }

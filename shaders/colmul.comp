@@ -3,14 +3,12 @@
 // Weights stored by columns: [group of 256 rows][column, or pair in 4 bits][lane] = 4 rows per uint.
 // The columns are cut into PARTS ranges added up apart: same result, bit for bit, with one range per group (SPL = PARTS) or all in a row (SPL = 1).
 #include "c.glsl"
+#define HOLD
 layout(constant_id = 0) const uint FMT = 2; // 2 INT8, 3 MXFP4
 layout(constant_id = 1) const uint NT = 1;
 layout(constant_id = 2) const uint SPL = 1;
 layout(push_constant, scalar) uniform P {
     U w; W4 s; F x; F y;
-#ifdef EXPERT
-    U tiles; U sorted;
-#endif
     uint C, R, T;
 } p;
 const uint PARTS = FMT == 3 ? 4 : 8, GC = FMT == 3 ? 128 : 64, IF = 8; // IF : lectures en vol
@@ -18,14 +16,8 @@ vec4 fp4(uvec4 n) { vec4 m = vec4((uvec4(0xC8643210u) >> ((n & 7u) << 2)) & 15u)
 void main() {
     const uint g = gl_WorkGroupID.x / SPL, sp = gl_WorkGroupID.x % SPL, l = LANE, NC = p.C / GC;
     uint xi[NT], n = NT, wb = g * (p.C * 64 / (FMT == 3 ? 2 : 1)), sb = g * NC * 64;
-#ifdef EXPERT
-    uint k = gl_WorkGroupID.y * 3, e = p.tiles.v[k], first = p.tiles.v[k + 1]; n = p.tiles.v[k + 2];
-    wb += e * (p.R * p.C / 8); sb += e * (p.R * p.C / 512);
-    [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = p.sorted.v[first + min(t, n - 1)];
-#else
     uint t0 = gl_WorkGroupID.y * NT; n = min(NT, p.T - t0);
     [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = t0 + min(t, n - 1);
-#endif
     vec4 tot[NT]; [[unroll]] for (uint t = 0; t < NT; t++) tot[t] = vec4(0);
     for (uint q = SPL == 1 ? 0 : sp; q < (SPL == 1 ? PARTS : sp + 1); q++) {
         vec4 a[NT]; [[unroll]] for (uint t = 0; t < NT; t++) a[t] = vec4(0);
@@ -46,6 +38,7 @@ void main() {
                     id[i] = prev;
                 }
                 [[unroll]] for (uint i = 0; i < IF; i++) w[i] = p.w.v[wb + (c * 64 + id[i]) * 64 + l];
+                HOLD;
                 [[unroll]] for (uint i = 0; i < IF; i++) {
                     if (FMT == 3) {
                         uint k4 = sc[id[i] >> 4]; vec4 z = uintBitsToFloat((uvec4(k4, k4 >> 8, k4 >> 16, k4 >> 24) & 255u) << 23) * on[i];

@@ -2,22 +2,23 @@
 // Dense product y = W x for NT tokens at once: the weights are read only once.
 // Weights stored [tile of 64 rows][group of columns][row]: one read of the subgroup = contiguous cache lines.
 #include "c.glsl"
-layout(constant_id = 0) const uint FMT = 0; // 0 BF16, 1 FP8 E4M3, 2 INT8, 3 MXFP4, 4 entiers 4 bits
+#if defined(ROWS)
+#define FENCE 0
+#define HOLD
+#else
+#define FENCE 1
+#define HOLD if (p.C == 0xFFFFFFFFu) p.y.v[LANE] = 1
+#endif
+layout(constant_id = 0) const uint FMT = 0; // 0 BF16, 1 FP8 E4M3, 2 INT8, 3 MXFP4, 4 INT4
 layout(constant_id = 1) const uint NT = 1;
 layout(constant_id = 2) const uint ACT = 0; // 1 : (16 tanh(relu(x)/16))^2
-layout(constant_id = 3) const uint AHEAD = 0; // 1: asks for the weights of the next slice before computing the current one (gains up to 4 tokens, loses at 8: registers)
+layout(constant_id = 3) const uint AHEAD = 0; // order of the reads: see `ahead` in Engine.cppm
 layout(push_constant, scalar) uniform P {
     W4 w; U s; V4 x; F y;
-#ifdef EXPERT
-    U tiles; U sorted;
-#endif
 #ifdef ROWS
     U l; // list of rows: each lane computes its own, with the same operations as the whole product
 #endif
     uint C, R, T, xs, ys;
-#ifdef EXPERT
-    uint xdiv; // up: the input is the latent of the token (aid/10); down: the output of up (aid)
-#endif
 } p;
 
 vec4 lo4(uint a, uint b) { return uintBitsToFloat(uvec4(a << 16, a & 0xFFFF0000u, b << 16, b & 0xFFFF0000u)); }
@@ -26,7 +27,6 @@ vec4 fp8(uint w) {
     q = ((q & 0x00800080u) << 8) | ((q & 0x007F007Fu) << 7);
     return vec4(unpackHalf2x16(q.x), unpackHalf2x16(q.y));
 }
-vec4 i8(uint w) { return vec4(bitfieldExtract(int(w), 0, 8), bitfieldExtract(int(w), 8, 8), bitfieldExtract(int(w), 16, 8), int(w) >> 24); }
 vec4 i4(uint w) { return vec4(bitfieldExtract(int(w), 0, 4), bitfieldExtract(int(w), 4, 4), bitfieldExtract(int(w), 8, 4), bitfieldExtract(int(w), 12, 4)); }
 vec4 fp4(uint w) { // four low nibbles, doubled values
     uvec4 n = uvec4(w, w >> 4, w >> 8, w >> 12);
@@ -40,15 +40,10 @@ void main() {
 #else
     const uint tile = gl_WorkGroupID.x, lane = LANE;
 #endif
-    uint xi[NT], yi[NT]; uint base = tile, n = NT;
-#ifdef EXPERT
-    uint k = gl_WorkGroupID.y * 3, e = p.tiles.v[k], first = p.tiles.v[k + 1]; n = p.tiles.v[k + 2];
-    base += e * (p.R / 64);
-    [[unroll]] for (uint t = 0; t < NT; t++) { uint a = p.sorted.v[first + min(t, n - 1)]; xi[t] = a / p.xdiv; yi[t] = a; }
-#else
+    uint xi[NT], yi[NT];
+    uint base = tile, n = NT;
     uint t0 = gl_WorkGroupID.y * NT; n = min(NT, p.T - t0);
     [[unroll]] for (uint t = 0; t < NT; t++) { xi[t] = t0 + min(t, n - 1); yi[t] = xi[t]; }
-#endif
     const uint PER = FMT == 0 ? 8 : FMT >= 3 ? 32 : 16; // columns per uvec4
     const uint wb = base * (p.C / PER) * 64 + lane;
     const uint sb = base * (p.C / (FMT == 3 ? 128 : 64)) * 64 + lane;
@@ -59,7 +54,11 @@ void main() {
         if (AHEAD == 1) { [[unroll]] for (uint i = 0; i < NG; i++) wc[i] = wn[i]; if (b + 1 < NB) [[unroll]] for (uint i = 0; i < NG; i++) wn[i] = p.w.v[wb + ((b + 1) * NG + i) * 64]; }
         vec4 xb[NT];
         [[unroll]] for (uint t = 0; t < NT; t++) xb[t] = p.x.v[xi[t] * (p.xs / 4) + b * 64 + LANE];
+        uint sg_[4];
+        if (FENCE == 1 && FMT != 0) { [[unroll]] for (uint i = 0; i < (FMT == 3 ? 2 : 4); i++) sg_[i] = p.s.v[sb + (b * (FMT == 3 ? 2 : 4) + i) * 64]; }
+        HOLD;
         uint sw = 0;
+
         [[unroll]] for (uint q = 0; q < 8; q++) { // blocs de 32 colonnes
             float part[NT];
             [[unroll]] for (uint t = 0; t < NT; t++) part[t] = 0;
@@ -73,7 +72,9 @@ void main() {
                     else if (FMT == 3) d = fp4(w[c / 2] >> ((c & 1) * 16));
                     else d = i4(w[c / 2] >> ((c & 1) * 16));
                     [[unroll]] for (uint t = 0; t < NT; t++) {
+                        
                         vec4 xv = subgroupBroadcast(xb[t], q * 8 + g * (PER / 4) + c);
+
                         part[t] = fma(d.x, xv.x, part[t]); part[t] = fma(d.y, xv.y, part[t]);
                         part[t] = fma(d.z, xv.z, part[t]); part[t] = fma(d.w, xv.w, part[t]);
                     }
@@ -81,10 +82,10 @@ void main() {
             }
             float sc = 1;
             if (FMT == 1 || FMT == 2 || FMT == 4) {
-                if ((q & 1) == 0) sw = p.s.v[sb + (b * 4 + q / 2) * 64];
+                if ((q & 1) == 0) sw = FENCE == 1 ? sg_[q / 2] : p.s.v[sb + (b * 4 + q / 2) * 64];
                 sc = uintBitsToFloat((q & 1) == 0 ? sw << 16 : sw & 0xFFFF0000u);
             } else if (FMT == 3) {
-                if ((q & 3) == 0) sw = p.s.v[sb + (b * 2 + q / 4) * 64];
+                if ((q & 3) == 0) sw = FENCE == 1 ? sg_[q / 4] : p.s.v[sb + (b * 2 + q / 4) * 64];
                 sc = uintBitsToFloat(((sw >> ((q & 3) * 8)) & 255u) << 23);
             }
             [[unroll]] for (uint t = 0; t < NT; t++) acc[t] = fma(part[t], sc, acc[t]);

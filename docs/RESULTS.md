@@ -1,58 +1,77 @@
 # Results
 
-Measured on 24 December 2026, on one machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, INT8 head. "Original" is the private Rust engine this project was ported from.
+Speeds and correctness measured on 25 December 2026, the rest on the 24th, on one machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, INT8 head. "Original" is the private Rust engine this project was ported from.
 
 ## Correctness
 
-| Point | Result against the original |
+| Point | Result |
 |---|---|
-| Generated tokens: 6 texts × 0 to 3 drafts × 200 | 4,800 out of 4,800 identical |
-| Logits, whole head, 1,200 positions | equal, bit for bit |
-| Accepted drafts | identical |
-| Bytes of the weights, 1,075 tensors | identical |
-| GPU commands, 4 layers | 1,863 lines identical |
-| Tokenizer and chat template | identical on the test texts and on 18 conversations |
+| Generated tokens against the original: 6 texts × 0 to 3 drafts × 200 | 4 texts out of 6 identical; the two others leave the original at tokens 72 and 101, where two words are nearly tied: the exact calculation agrees once with each version |
+| Same tokens with 0, 1, 2 or 3 drafts | always |
+| Best token against the exact calculation, done on the processor: 310 positions of 4 texts | 304 the same (98.1 %) |
+| The same with `--mode exact` | 308 (99.4 %) |
+| Tokenizer and chat template against the original | identical on the test texts and on 18 conversations |
 
-`halo-mistral truth` checks the probes against the engine on a short prompt.
+`--mode exact` keeps the dense matrices as they are in the file; the default mode, `q8`, holds them in 8 bits. `halo-mistral truth` checks the probes against the engine on a short prompt.
 
 ## Speed
 
-Tokens per second, median of 5 passes, original and C++ in turn (minimum to maximum). Nothing else ran on the GPU.
+Tokens per second, median of 5 passes (minimum to maximum), 100 tokens written. Nothing else ran on the GPU. The prompt is read in batches of 4,096 tokens (`--ub 4096`); with the default batches of 2,048, 4,096 tokens are read at 2,041.
 
-| Measure | Original (Rust) | Halo (C++) |
-|---|---|---|
-| Reading 512 tokens | 1,067 (1,029 to 1,113) | 1,066 (1,021 to 1,114) |
-| Reading 4,096 tokens | 1,401 (1,384 to 1,428) | 1,401 (1,392 to 1,417) |
-| Writing, short prompt, no draft | 39.43 (38.10 to 39.86) | 40.03 (39.50 to 40.19) |
-| Writing, short prompt, 1 draft | 53.80 (53.46 to 54.12) | 54.42 (53.89 to 54.48) |
-| Writing, short prompt, 2 drafts | 53.89 (53.49 to 54.15) | 54.15 (53.96 to 54.38) |
-| Writing, short prompt, 3 drafts | 47.80 (47.24 to 47.88) | 47.85 (47.62 to 48.03) |
-| Writing after 4,096 tokens, no draft | 38.04 (37.39 to 38.30) | 38.25 (37.94 to 38.64) |
-| Writing after 4,096 tokens, 2 drafts | 61.58 (59.46 to 62.12) | 62.25 (62.16 to 62.48) |
-| Writing after 4,096 tokens, 3 drafts | 62.26 (61.87 to 62.75) | 62.76 (62.73 to 63.33) |
+| Measure | 24 December | 25 December | Change |
+|---|---|---|---|
+| Reading 512 tokens | 1,066 (1,021 to 1,114) | 1,579 (1,559 to 1,635) | +48 % |
+| Reading 4,096 tokens | 1,401 (1,392 to 1,417) | 2,119 (2,039 to 2,164) | +51 % |
+| Writing, short prompt, no draft | 40.03 (39.50 to 40.19) | 40.82 (40.71 to 41.20) | +2 % |
+| Writing, short prompt, 1 draft | 54.42 (53.89 to 54.48) | 59.56 (58.19 to 60.10) | +9 % |
+| Writing, short prompt, 2 drafts | 54.15 (53.96 to 54.38) | 64.58 (63.75 to 65.21) | +19 % |
+| Writing, short prompt, up to 3 drafts | 47.85 (47.62 to 48.03) | 63.06 (61.27 to 63.26) | +32 % |
+| Writing after 4,096 tokens, no draft | 38.25 (37.94 to 38.64) | 39.28 (38.90 to 39.61) | +3 % |
+| Writing after 4,096 tokens, 2 drafts | 62.25 (62.16 to 62.48) | 58.04 (57.60 to 58.36) | -7 % |
+| Writing after 4,096 tokens, up to 3 drafts | 62.76 (62.73 to 63.33) | 73.89 (53.17 to 75.17) | +18 % |
 
-The gain of the drafts depends on the text: the more predictable it is, the more guesses are accepted. The long prompt is made of 4,096 random tokens, so what follows it is not ordinary text: its speeds with drafts do not predict those of a conversation. The short prompt asks why the sky is blue.
-
-The head is filtered: a cheap product finds the few rows that can win, and only these are computed exactly. 2.06 ms per token instead of 3.66 ms, same tokens (`halo-mistral head --n 60 --passes 5`).
+The gain of the drafts depends on the text: the more predictable it is, the more guesses are accepted. With `--mtp 3`, the engine chooses between 0 and 3 drafts as it writes. The long prompt is made of 4,096 random tokens, so what follows it is not ordinary text: its speeds with drafts do not predict those of a conversation. The short prompt asks why the sky is blue.
 
 ## Against llama.cpp
 
-`tools/compare_llama.py`, 24 December 2026. Same model file (MXFP4), same machine, nothing else on the GPU. llama.cpp is the official build of that day, b13681, in its two versions: Vulkan and ROCm 10.0. For each line, the figure kept for llama.cpp is its best one, over the two versions and the settings below. Tokens per second.
+`tools/compare_llama.py`, 25 December 2026. Same model file (MXFP4), same machine, nothing else on the GPU. llama.cpp is the official build of that day, b13710, in its two versions: Vulkan and ROCm 10.0. "The best" is the better of the two. Tokens per second.
 
 | Measure | llama.cpp, Vulkan | llama.cpp, ROCm | Halo | Halo against the best |
 |---|---|---|---|---|
-| Reading 512 tokens | 419 | 805 | 1,075 | 1.3× |
-| Reading 4,096 tokens | 597 | 935 | 1,401 | 1.5× |
-| Writing, short prompt, no draft | 21.1 | 19.6 | 40.1 | 1.9× |
-| Writing, short prompt, best number of drafts | 27.0 (1 draft) | 25.5 (2 drafts) | 54.4 (1 draft) | 2.0× |
-| Writing after 4,096 tokens, best number of drafts | 28.9 (2 drafts) | 27.4 (2 drafts) | 62.9 (3 drafts) | 2.2× |
+| Reading 512 tokens | 413 | 807 | 1,579 | 2.0× |
+| Reading 4,096 tokens | 599 | 934 | 2,119 | 2.3× |
+| Writing, short prompt, no draft | 21.2 | 19.7 | 40.8 | 1.9× |
+| Writing, short prompt, best number of drafts | 26.6 (1 draft) | 25.4 (2 drafts) | 64.6 (2 drafts) | 2.4× |
+| Writing after 4,096 tokens, best number of drafts | 30.6 (2 drafts) | 26.9 (2 drafts) | 73.9 (chosen by the engine) | 2.4× |
 
 - Reading, and writing with no draft: `llama-bench`, `-ngl 99 -fa on`, mean of 3 passes, batches of 4,096 tokens (and 2,048 for ROCm). Drafts: `llama-server`, `--spec-type draft-mtp`, 1 and 2 drafts, median of 3 passes, 100 tokens.
-- Halo: `halo-mistral parity`, median of 2 passes, 100 tokens, batches of 2,048 tokens.
+- Halo: `halo-mistral parity`, median of 5 passes, 100 tokens, batches of 4,096 tokens.
 - Same prompts for the lines with drafts. For reading, each engine reads its own random tokens. Given exactly the 4,096 tokens that Halo reads, `llama-server` reaches about 520 on Vulkan and 870 on ROCm, less than `llama-bench`: the table keeps the higher figure.
 - With no draft, llama.cpp is measured on 100 tokens that follow nothing, Halo on 100 tokens that follow the short prompt.
-- Three drafts were only tried on an earlier build of llama.cpp (b13465, 18 December, Vulkan): 18.5 on the short prompt, 30.0 after 4,096 tokens. That build was slower: 506 for 4,096 tokens read, 19.0 with no draft. llama.cpp moves fast, and these ratios will age.
+- Three drafts were not tried on this build of llama.cpp. llama.cpp moves fast, and these ratios will age.
 - llama.cpp runs hundreds of models on many machines. Halo runs one model, and was written for this chip.
+
+## Against Gufo
+
+`tools/compare_llama.py`, 25 December 2026, same machine, nothing else on the GPU. [Gufo](https://github.com/gufo-org/gufo) 0.44.0 does not open the file used above, so both engines read another build of the same model: `NemoChonk-Nano-95B-A7B-Uncensored-Gufo-Q8_0-MXFP4.gguf`, with its draft layer in a file of its own. Tokens per second, median (minimum to maximum).
+
+| Measure | Halo | Gufo | Halo against Gufo |
+|---|---|---|---|
+| Reading 512 tokens | 1,621 (1,612 to 1,632) | 1,792 (1,791 to 1,793) | -10 % |
+| Reading 4,096 tokens | 2,142 (2,132 to 2,145) | 2,208 (2,207 to 2,209) | -3 % |
+| Writing, no draft: why the sky is blue | 41.4 (41.2 to 41.5) | 39.3 (39.2 to 39.6) | +5 % |
+| Writing, no draft: a numbered list | 41.3 (41.2 to 41.3) | 39.3 (39.3 to 39.5) | +5 % |
+| Writing, no draft: a plain sentence | 41.0 (40.4 to 41.2) | 39.8 (39.8 to 39.9) | +3 % |
+| Writing, no draft: a C++ header | 41.3 (41.2 to 41.3) | 39.4 (39.3 to 39.4) | +5 % |
+| Writing, with drafts: why the sky is blue | 55.6 (55.3 to 55.7) | 52.8 (52.5 to 54.6) | +5 % |
+| Writing, with drafts: a numbered list | 62.3 (60.2 to 62.6) | 77.1 (77.0 to 80.3) | -19 % |
+| Writing, with drafts: a plain sentence | 61.0 (60.6 to 61.0) | 55.0 (54.8 to 55.3) | +11 % |
+| Writing, with drafts: a C++ header | 81.8 (80.5 to 81.9) | 85.1 (85.0 to 85.7) | -4 % |
+
+- Same prompts for the lines about writing, 100 tokens, 3 passes. Each engine is timed by its own clock. The plain sentence and the C++ header have one token less for Gufo, which does not add the mark that starts a text.
+- Reading: each engine reads its own random tokens. Gufo: `gufo bench`, two runs, each one a mean of 3 passes.
+- Drafts: 2 for Halo; Gufo with `--speculative mtp` and its own settings.
+- `gufo bench` shows 170 to 177 tokens per second with drafts, on a text of its own that was not compared.
 
 ## Cost of the probes
 

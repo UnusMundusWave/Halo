@@ -3,6 +3,7 @@
 // The places are rounded up to 16 (size of the cooperative blocks); `inv` gives that of each pair.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { U ids; U tiles; U sorted; U inv; U ind; uint n; } p;
+layout(constant_id = 0) const uint UP = 32;
 shared uint cnt[512], off[512], slot[512], next[512];
 void main() {
     uint l = LANE, a = 0, b = 0, s = 0;
@@ -18,5 +19,5 @@ void main() {
     }
     barrier();
     for (uint i = l; i < p.n; i += 64) { uint e = p.ids.v[i], k = atomicAdd(next[e], 1); p.sorted.v[off[e] + k] = i; p.inv.v[i] = slot[e] + k; }
-    if (l == 0) { p.ind.v[0] = 32; p.ind.v[1] = b; p.ind.v[2] = 1; p.ind.v[3] = 3; p.ind.v[4] = b; p.ind.v[5] = 1; }
+    if (l == 0) { p.ind.v[0] = UP; p.ind.v[1] = b; p.ind.v[2] = 1; p.ind.v[3] = 3; p.ind.v[4] = b; p.ind.v[5] = 1; }
 }

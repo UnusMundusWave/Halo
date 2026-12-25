@@ -1,6 +1,6 @@
 #version 460
 // Causal convolution (4 taps) + SiLU + L2 normalisation of q and k. One group = one q, k or v vector of a head, all tokens.
-// The raw history lives in a ring of 8 rows per layer: going back 4 tokens costs nothing.
+// The raw history lives in a ring of 8 rows per layer.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { F raw; F conv; F ring; F y; uint T, pos, rs; } p; // conv[c*4+i], i=3 : token courant
 const uint CH = 16896;

@@ -1,0 +1,84 @@
+#version 460
+// Experts for a batch of tokens.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#define TN 64
+#define KT 32
+#define LX 128
+#include "c.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
+layout(push_constant, scalar) uniform P { W4 w; U s; W4 x; F y; U tiles; U sorted; uint C, R; } p;
+const uint RB = 4, CB = TN / 16;
+shared uvec4 xt[2 * TN * KT / 8];
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define PAIR(a) unpackFloat2x16(((a) & 0x00070007u) << 9 | ((a) & 0x00080008u) << 12)
+float16_t scale(uint e) { return float16_t(uintBitsToFloat(((e & 255u) + 15) << 23)); }
+void main() {
+    const uint me = gl_LocalInvocationIndex, r0 = gl_WorkGroupID.x * 256, NK = p.C / KT, sg = gl_SubgroupID, lane = gl_SubgroupInvocationID, l = lane & 15;
+    const uint q3 = gl_WorkGroupID.y * 4, e = p.tiles.v[q3], first = p.tiles.v[q3 + 1], nt = p.tiles.v[q3 + 2], slot = p.tiles.v[q3 + 3], nb = (nt + 15) / 16;
+    ACC acc[RB * CB]; [[unroll]] for (uint i = 0; i < RB * CB; i++) acc[i] = ACC(0.0);
+    const uint half_ = me / TN, tn = me % TN;
+#ifdef DOWN
+    const bool on = tn / 16 < nb; const uint x0 = (((slot + tn) / 16) * (p.C / 16) + half_) * 32 + (tn & 15) * 2; const uint xs = 64;
+    const uint g = e * (p.R / 256) + r0 / 256, lv = sg * 16 + l, NW = 4, ow = (g * (p.C / 2)) * 64 + lv, os = (g * (p.C / 128) * 64 + lv) * 4;
+#else
+    const bool on = tn < nt; const uint x0 = on ? p.sorted.v[first + tn] / 10 * (p.C / 8) + half_ * 2 : 0; const uint xs = KT / 8;
+    const uint tl = e * (p.R / 64) + r0 / 64 + sg, NW = 4;
+#endif
+    uvec4 w[NW]; float16_t z[RB];
+    for (uint k = 0; k <= NK; k++) {
+        uvec4 xv[2] = {uvec4(0), uvec4(0)}; if (k < NK && on) { xv[0] = p.x.v[x0 + k * xs]; xv[1] = p.x.v[x0 + k * xs + 1]; }
+        uvec4 wn[NW]; float16_t zn[RB];
+        const uint kw = k;
+        if (kw < NK) {
+#ifdef DOWN
+            U pw = U(p.w); [[unroll]] for (uint i = 0; i < 16; i++) wn[i / 4][i % 4] = pw.v[ow + (kw * 16 + i) * 64];
+            const uint sc = p.s.v[os + kw / 4 * 256 + kw % 4]; [[unroll]] for (uint r = 0; r < RB; r++) zn[r] = scale(sc >> (8 * r));
+#else
+            [[unroll]] for (uint r = 0; r < RB; r++) { wn[r] = p.w.v[(tl * (p.C / 32) + kw) * 64 + r * 16 + l]; zn[r] = scale(p.s.v[(tl * (p.C / 128) + kw / 4) * 64 + r * 16 + l] >> (8 * (kw % 4))); }
+#endif
+        }
+        if (k > 0) {
+            const uint b = (k - 1) & 1;
+            [[unroll]] for (uint q = 0; q < 2; q++) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> m[RB];
+#ifdef DOWN
+                const f16vec2 z02 = f16vec2(z[0], z[2]), z13 = f16vec2(z[1], z[3]);
+                [[unroll]] for (uint j = 0; j < 8; j++) {
+                    const uint v = w[q * 2 + j / 4][j % 4]; const f16vec2 a = PAIR(v) * z02, c = PAIR(v >> 4) * z02, d = PAIR(v >> 8) * z13, f = PAIR(v >> 12) * z13;
+                    m[0][2 * j] = a.x; m[0][2 * j + 1] = c.x; m[1][2 * j] = d.x; m[1][2 * j + 1] = f.x; m[2][2 * j] = a.y; m[2][2 * j + 1] = c.y; m[3][2 * j] = d.y; m[3][2 * j + 1] = f.y;
+                }
+#else
+                [[unroll]] for (uint r = 0; r < RB; r++) [[unroll]] for (uint j = 0; j < 8; j++) { const f16vec2 a = PAIR(w[r][q * 2 + j / 4] >> (4 * (j % 4))) * z[r]; m[r][2 * j] = a.x; m[r][2 * j + 1] = a.y; }
+#endif
+                [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> x; coopMatLoad(x, xt, (b * 4 + q * 2) * TN + n * 32, 2, gl_CooperativeMatrixLayoutRowMajor);
+                    [[unroll]] for (uint r = 0; r < RB; r++) acc[r * CB + n] = coopMatMulAdd(x, m[r], acc[r * CB + n]);
+                }
+            }
+        }
+        w = wn; z = zn;
+        if (k < NK) [[unroll]] for (uint i = 0; i < 2; i++) {
+#ifndef DOWN
+            xv[i] = uvec4((xv[i].x & 0xFFFFu) | xv[i].z << 16, xv[i].x >> 16 | (xv[i].z & 0xFFFF0000u), (xv[i].y & 0xFFFFu) | xv[i].w << 16, xv[i].y >> 16 | (xv[i].w & 0xFFFF0000u));
+#endif
+            xt[(k & 1) * TN * 4 + me * 2 + i] = xv[i];
+        }
+        barrier();
+    }
+    [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
+#ifdef DOWN
+        VW o = VW(p.y); [[unroll]] for (uint i = 0; i < 8; i++) o.v[((slot + n * 16 + 2 * i + lane / 16) * p.R + r0 + lv * 4) / 4] = vec4(acc[n][i], acc[CB + n][i], acc[2 * CB + n][i], acc[3 * CB + n][i]);
+#else
+        [[unroll]] for (uint r = 0; r < RB; r++) {
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> h;
+            [[unroll]] for (uint i = 0; i < h.length(); i++) {
+                const float v = 16 * tanh(min(max(acc[r * CB + n][i], 0) * 0.0625, 20.0)); h[i] = float16_t(v * v);
+            }
+            coopMatStore(h, H(p.y).v, ((slot / 16 + n) * (p.R / 16) + r0 / 16 + sg * 4 + r) * 256, 16, gl_CooperativeMatrixLayoutRowMajor);
+        }
+#endif
+    }
+}

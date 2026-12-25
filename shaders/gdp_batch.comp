@@ -1,0 +1,69 @@
+#version 460
+// GDP of a batch of tokens.
+#define LX 32
+#include "c.glsl"
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_quad : require
+#ifndef NR
+#define NR 4
+#endif
+#define RAW V4
+#define RAW1 F
+layout(push_constant, scalar) uniform P { RAW raw; V4 conv; V4 ring; F db; F a; F dt; VW s; F o; uint T, pos, slot, rs, dbs; } p;
+const uint CH = 16896, SL = 24 * 64 * 128;
+float silu(float x) { return x / (1 + exp(-x)); }
+vec4 silu(vec4 x) { return x / (1 + exp(-x)); }
+#define STEP(a, b, bit, m) ((LANE & bit) != 0 ? (b) : (a)) + m((LANE & bit) != 0 ? (a) : (b))
+float x4(float v) { return subgroupShuffleXor(v, 4); }
+float gather(float x[NR]) {
+    float e[NR / 2]; [[unroll]] for (uint i = 0; i < NR / 2; i++) e[i] = STEP(x[2 * i], x[2 * i + 1], 1, subgroupQuadSwapHorizontal);
+#if NR == 8
+    const float f0 = STEP(e[0], e[1], 2, subgroupQuadSwapVertical), f1 = STEP(e[2], e[3], 2, subgroupQuadSwapVertical); float r = STEP(f0, f1, 4, x4);
+#elif NR == 4
+    float r = STEP(e[0], e[1], 2, subgroupQuadSwapVertical); r += x4(r);
+#else
+    float r = e[0]; r += subgroupQuadSwapVertical(r); r += x4(r);
+#endif
+    r += subgroupShuffleXor(r, 8); return r + subgroupShuffleXor(r, 16);
+}
+void sums(inout float x[NR]) {
+    const float r = gather(x);
+#if NR == 8
+    [[unroll]] for (uint i = 0; i < NR; i++) x[i] = subgroupBroadcast(r, i);
+#elif NR == 4
+    x[0] = subgroupQuadBroadcast(r, 0); x[1] = subgroupQuadBroadcast(r, 1); x[2] = subgroupQuadBroadcast(r, 2); x[3] = subgroupQuadBroadcast(r, 3);
+#else
+    const float q = subgroupQuadSwapHorizontal(r); const bool odd = (LANE & 1) != 0; x[0] = odd ? q : r; x[1] = odd ? r : q;
+#endif
+}
+struct In { vec4 d[4]; float v; vec4 g; };
+void main() {
+    const uint l = LANE, h = gl_WorkGroupID.x / (64 / NR), v0 = gl_WorkGroupID.x % (64 / NR) * NR, vj = l < 3 * NR ? l / NR : 0;
+    const uint cd[4] = {h * 32 + l, 768 + h * 32 + l, 768 + (24 + h) * 32 + l, 768 + (48 + h) * 32 + l}, cv = 12288 + (vj * 24 + h) * 64 + v0 + l % NR;
+    vec4 w[4][4], hi[3][4]; float hv[3]; const vec4 wv = p.conv.v[cv];
+    [[unroll]] for (uint i = 0; i < 4; i++) { const uint c = cd[i] * 4; const mat4 m = transpose(mat4(p.conv.v[c], p.conv.v[c + 1], p.conv.v[c + 2], p.conv.v[c + 3])); [[unroll]] for (uint k = 0; k < 4; k++) w[k][i] = m[k]; }
+    [[unroll]] for (uint k = 0; k < 3; k++) { const bool on = p.pos + k >= 3; const uint r = ((p.pos + k - 3) & 7) * (CH / 4); [[unroll]] for (uint i = 0; i < 4; i++) hi[k][i] = on ? p.ring.v[r + cd[i]] : vec4(0); hv[k] = on ? p.ring.v[r + cv / 4][cv & 3] : 0; }
+    vec4 s[NR]; const uint base = (h * 8192 + v0 * 128) / 4 + l; [[unroll]] for (uint i = 0; i < NR; i++) s[i] = p.s.v[p.slot * (SL / 4) + base + i * 32];
+    const float al = p.a.v[h], dt = p.dt.v[h];
+    In nx[2];
+#define READ(e, t) { const uint y_ = (t) * (p.rs / 4), q_ = (t) * p.dbs + h; [[unroll]] for (uint i = 0; i < 4; i++) e.d[i] = vec4(p.raw.v[y_ + cd[i]]); e.v = float(RAW1(p.raw).v[(t) * p.rs + cv]); e.g = vec4(p.db.v[q_], p.db.v[q_ + 24], p.db.v[q_ + 48], p.db.v[q_ + 72]); }
+    READ(nx[0], 0) READ(nx[1], 1)
+    for (uint t2 = 0; t2 < p.T; t2 += 2) {
+        const In cur[2] = nx; if (t2 + 2 < p.T) { READ(nx[0], t2 + 2) READ(nx[1], min(t2 + 3, p.T - 1)) }
+        [[unroll]] for (uint z2 = 0; z2 < 2; z2++) {
+            const uint t = t2 + z2; if (t >= p.T) break;
+            vec4 m[4]; float n[4];
+            [[unroll]] for (uint i = 0; i < 4; i++) { const vec4 x = cur[z2].d[i]; m[i] = silu(hi[0][i] * w[0][i] + hi[1][i] * w[1][i] + hi[2][i] * w[2][i] + x * w[3][i]); hi[0][i] = hi[1][i]; hi[1][i] = hi[2][i]; hi[2][i] = x; n[i] = dot(m[i], m[i]); }
+            const vec4 k2 = inversesqrt(subgroupAdd(vec4(n[0], n[1], n[2], n[3])) + 1e-6); [[unroll]] for (uint i = 0; i < 4; i++) m[i] *= k2[i];
+            const float v = silu(dot(vec4(hv[0], hv[1], hv[2], cur[z2].v), wv)); hv[0] = hv[1]; hv[1] = hv[2]; hv[2] = cur[z2].v;
+            const float z = cur[z2].g.x + dt, g = exp(al * (z > 20 ? z : log(1 + exp(z)))); [[unroll]] for (uint i = 0; i < NR; i++) s[i] *= g;
+            [[unroll]] for (uint j = 0; j < 3; j++) {
+                const vec4 k = m[1 + j]; float d[NR]; [[unroll]] for (uint i = 0; i < NR; i++) d[i] = dot(s[i], k) - (l == j * NR + i ? v : 0);
+                sums(d); const float b = -1 / (1 + exp(-cur[z2].g[1 + j])); [[unroll]] for (uint i = 0; i < NR; i++) s[i] += k * (b * d[i]);
+            }
+            float d[NR]; [[unroll]] for (uint i = 0; i < NR; i++) d[i] = dot(s[i], m[0]);
+            const float o = gather(d); if (l < NR) p.o.v[t * 1536 + h * 64 + v0 + l] = o * 0.08838834764831845;
+        }
+    }
+    const uint to = (p.slot + 1) % 5 * (SL / 4) + base; [[unroll]] for (uint i = 0; i < NR; i++) p.s.v[to + i * 32] = s[i];
+}

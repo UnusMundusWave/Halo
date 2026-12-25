@@ -1,13 +1,15 @@
 #version 460
-// Stores K and V (256) as half floats, and the indexer key (128) after LayerNorm.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
 #include "c.glsl"
-layout(push_constant, scalar) uniform P { F kv; F ik; F w; F b; U kc; U vc; U ic; uint pos, ks, is; } p;
+layout(buffer_reference, scalar, buffer_reference_align = 2) writeonly buffer H2 { float16_t v[]; };
+layout(push_constant, scalar) uniform P { F kv; F ik; F w; F b; U kc; U vc; U ic; H2 vt; uint pos, ks, is; } p;
 void main() {
-    uint t = gl_WorkGroupID.x, l = LANE, o = (p.pos + t) * 128;
+    uint t = gl_WorkGroupID.x, l = LANE, o = (p.pos + t) * 128, z = (p.pos + t) / 16 * 4096 + (p.pos + t) % 16;
     for (uint c = l; c < 128; c += 64) {
         uint i = t * p.ks + c * 2;
         p.kc.v[o + c] = packHalf2x16(vec2(p.kv.v[i], p.kv.v[i + 1]));
-        p.vc.v[o + c] = packHalf2x16(vec2(p.kv.v[i + 256], p.kv.v[i + 257]));
+        const vec2 v = vec2(p.kv.v[i + 256], p.kv.v[i + 257]); p.vc.v[o + c] = packHalf2x16(v); p.vt.v[z + c * 32] = float16_t(v.x); p.vt.v[z + c * 32 + 16] = float16_t(v.y);
     }
     vec2 x = vec2(p.ik.v[t * p.is + l * 2], p.ik.v[t * p.is + l * 2 + 1]);
     float m = subgroupAdd(x.x + x.y) / 128; x -= m;
