@@ -46,6 +46,11 @@ public:
     static Gguf open(const std::filesystem::path& path) {
         Gguf g; const auto files = parts(path);
         for (usize fi = 0; fi < files.size(); ++fi) g.header(files[fi], fi);
+        if (!std::ranges::any_of(g.tensors, [](const auto& x) { return x.first.contains(".nextn."); })) { // the layer that writes drafts may come in a file of its own, next to the model: mtp-*.gguf
+            std::vector<std::filesystem::path> side; std::error_code e; for (const auto& x : std::filesystem::directory_iterator(std::filesystem::absolute(path).parent_path(), e)) { const auto n = x.path().filename().string(); if (n.starts_with("mtp-") && n.ends_with(".gguf")) side.push_back(x.path()); }
+            if (side.size() == 1) { // its copies of the embeddings and of the head are ignored: the first file wins. Its number of draft layers is not that of the model
+                const bool own = g.meta.contains("nemochonk.nextn_predict_layers"); g.header(side[0], files.size()); if (!own) g.meta.erase("nemochonk.nextn_predict_layers"); }
+        }
         return g;
     }
     bool has(const std::string& n) const { return tensors.contains(n); }
@@ -124,12 +129,12 @@ private:
         for (u64 i = 0; i < nk; ++i) { auto k = r.str(); const u32 t = r.get<u32>(); meta.try_emplace(std::move(k), r.val(t)); }
         std::vector<Tensor> ts;
         for (u64 i = 0; i < nt; ++i) {
-            Tensor t; t.name = r.str(); const u32 nd = r.get<u32>(); for (u32 d = 0; d < nd; ++d) t.ne.push_back(r.get<u64>()); if (t.ne.size() == 1) t.ne.push_back(1);
+            Tensor t; t.name = r.str(); const u32 nd = r.get<u32>(); for (u32 d = 0; d < nd; ++d) t.ne.push_back(r.get<u64>()); while (t.ne.size() > 2 && t.ne.back() == 1) t.ne.pop_back(); /* some writers pad to four dimensions */ if (t.ne.size() == 1) t.ne.push_back(1);
             const u32 g = r.get<u32>(); switch (g) { case 0: t.ty = Ty::F32; break; case 1: t.ty = Ty::F16; break; case 8: t.ty = Ty::Q8_0; break; case 30: t.ty = Ty::Bf16; break; case 39: t.ty = Ty::Mxfp4; break; default: fail("{}: ggml format {} not supported", t.name, g); }
             t.off = r.get<u64>(); t.file = fi; ts.push_back(std::move(t));
         }
         const u64 al = maybe("general.alignment").value_or(32), start = roundUp(r.p, al);
-        for (auto& t : ts) { t.off += start; auto n = t.name; tensors.insert_or_assign(std::move(n), std::move(t)); }
+        for (auto& t : ts) { t.off += start; auto n = t.name; tensors.try_emplace(std::move(n), std::move(t)); }
     }
 };
 

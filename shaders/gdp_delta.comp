@@ -1,6 +1,6 @@
 #version 460
 // Delta rule: S = exp(g) S, then three times S += beta (v - S k) k^T, then the reading S q.
-// Each row (head, v) of S depends on itself only: it stays in registers for the whole batch of tokens.
+// Each row (head, v) of S depends on itself only.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { F x; F db; F a; F dt; F s; F o; uint T, slot, dbs; } p;
 const uint CH = 16896, SL = 24 * 64 * 128;

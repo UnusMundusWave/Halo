@@ -15,4 +15,5 @@ layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer W4
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer VW { vec4 v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer W2 { uvec2 v[]; };
 layout(buffer_reference, scalar, buffer_reference_align = 16) buffer W4O { uvec4 v[]; };
+vec4 i8(uint w) { return vec4(w & 255u, w >> 16 & 255u, w >> 8 & 255u, w >> 24) - 128; }
 #define LANE gl_SubgroupInvocationID

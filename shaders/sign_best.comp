@@ -1,0 +1,11 @@
+#version 460
+// Head of the drafts, last pass: the token with the highest score.
+#define LX 64
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F val; U l; U y; } p;
+void main() {
+    const uint l = LANE, n = p.l.v[0]; float bv = -1e30f; uint br = 0xFFFFFFFFu;
+    for (uint i = l; i < n; i += 64) { float v = p.val.v[i]; uint r = p.l.v[8 + i]; if (v > bv || (v == bv && r < br)) { bv = v; br = r; } }
+    float m = subgroupMax(bv); uint row = subgroupMin(m == bv ? br : 0xFFFFFFFFu);
+    if (l == 0) p.y.v[0] = row;
+}

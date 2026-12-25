@@ -5,8 +5,9 @@
 layout(constant_id = 0) const uint SP = 1; // partial sums of u1 (sparse product by columns)
 layout(push_constant, scalar) uniform P {
     VW st; V4 u1; V4 u2; V4 na; VW xa; V4 nb; VW xb;
-    vec3 keep, wr, ra, rb; uint flags; // 1 write, 2 second term, 4 read a, 8 read b
+    vec3 keep, wr, ra, rb; uint flags, ub;
 } p;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer H2 { uvec2 v[]; };
 const uint Q = 768, B = SP > 1 ? 2 : 4;
 void main() {
     uint t = gl_WorkGroupID.x, l = LANE, so = t * 3 * Q + l; vec4 a[12], b[12]; float sa = 0, sb = 0;
@@ -28,6 +29,14 @@ void main() {
             sa += dot(a[i0 + i], a[i0 + i]); sb += dot(b[i0 + i], b[i0 + i]);
         }
     }
-    if ((p.flags & 4) != 0) { float k = inversesqrt(subgroupAdd(sa) / 3072 + 1e-5); [[unroll]] for (uint i = 0; i < 12; i++) p.xa.v[t * Q + l + i * 64] = a[i] * k * p.na.v[l + i * 64]; }
-    if ((p.flags & 8) != 0) { float k = inversesqrt(subgroupAdd(sb) / 3072 + 1e-5); [[unroll]] for (uint i = 0; i < 12; i++) p.xb.v[t * Q + l + i * 64] = b[i] * k * p.nb.v[l + i * 64]; }
+    if ((p.flags & 4) != 0) {
+        const float k = inversesqrt(subgroupAdd(sa) / 3072 + 1e-5); [[unroll]] for (uint i = 0; i < 12; i++) a[i] = a[i] * k * p.na.v[l + i * 64];
+        if ((p.flags & 64) == 0) [[unroll]] for (uint i = 0; i < 12; i++) p.xa.v[t * Q + l + i * 64] = a[i];
+        if ((p.flags & 16) != 0) [[unroll]] for (uint i = 0; i < 12; i++) H2(p.xa).v[(p.ub * 2 + t) * Q + l + i * 64] = uvec2(packHalf2x16(a[i].xy), packHalf2x16(a[i].zw));
+    }
+    if ((p.flags & 8) != 0) {
+        const float k = inversesqrt(subgroupAdd(sb) / 3072 + 1e-5); [[unroll]] for (uint i = 0; i < 12; i++) b[i] = b[i] * k * p.nb.v[l + i * 64];
+        if ((p.flags & 128) == 0) [[unroll]] for (uint i = 0; i < 12; i++) p.xb.v[t * Q + l + i * 64] = b[i];
+        if ((p.flags & 32) != 0) [[unroll]] for (uint i = 0; i < 12; i++) H2(p.xb).v[(p.ub * 2 + t) * Q + l + i * 64] = uvec2(packHalf2x16(b[i].xy), packHalf2x16(b[i].zw));
+    }
 }

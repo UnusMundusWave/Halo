@@ -18,6 +18,7 @@ module;
 #include <vector>
 #include <format>
 export module halo.vk;
+import halo.spirv;
 import halo.util;
 
 #define HALO_INSTANCE_FN(X) X(vkDestroyInstance) X(vkEnumeratePhysicalDevices) X(vkGetPhysicalDeviceProperties) X(vkGetPhysicalDeviceQueueFamilyProperties) X(vkGetPhysicalDeviceMemoryProperties) X(vkGetPhysicalDeviceMemoryProperties2) X(vkCreateDevice) X(vkGetDeviceProcAddr)
@@ -71,7 +72,7 @@ public:
         ensure(qi != qs.end(), "no compute queue"); const auto qf = static_cast<u32>(qi - qs.begin()); const float prio = 1;
         VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; q.queueFamilyIndex = qf; q.queueCount = 1; q.pQueuePriorities = &prio;
         VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES}; f13.subgroupSizeControl = f13.computeFullSubgroups = f13.synchronization2 = f13.maintenance4 = VK_TRUE;
-        VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13}; f12.bufferDeviceAddress = f12.scalarBlockLayout = f12.hostQueryReset = f12.subgroupBroadcastDynamicId = f12.shaderFloat16 = f12.vulkanMemoryModel = f12.vulkanMemoryModelDeviceScope = VK_TRUE;
+        VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13}; f12.bufferDeviceAddress = f12.scalarBlockLayout = f12.hostQueryReset = f12.subgroupBroadcastDynamicId = f12.shaderFloat16 = f12.shaderInt8 = f12.storageBuffer8BitAccess = f12.vulkanMemoryModel = f12.vulkanMemoryModelDeviceScope = VK_TRUE;
         VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12}; f11.storageBuffer16BitAccess = VK_TRUE;
         VkPhysicalDeviceCooperativeMatrixFeaturesKHR fc{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, &f11}; fc.cooperativeMatrix = VK_TRUE;
         VkPhysicalDeviceFeatures f{}; f.shaderInt64 = VK_TRUE; const char* ext = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
@@ -102,7 +103,7 @@ public:
         return m;
     }
     Buf alloc(usize size, Kind kind) {
-        size = roundUp(std::max<usize>(size, 256), 256);
+        size = roundUp(std::max<usize>(size, 256), 256); ensure(size >> 32 == 0, "a buffer of 4 GiB or more cannot be read with 32-bit offsets");
         // HALO_RAM=1: everything in system memory, to try a few layers while another engine holds the VRAM
         if (hostOnly_) kind = Kind::Host;
         VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO}; bi.size = size; bi.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -118,13 +119,15 @@ public:
         if (!b.buf) return;
         vkDestroyBuffer(dev_, b.buf, nullptr); vkFreeMemory(dev_, b.mem, nullptr); live_.erase(b.buf); used -= b.size; for (auto i = traced_.rbegin(); i != traced_.rend(); ++i) if (i->addr == b.addr && i->live) { i->live = false; break; } b = {};
     }
+    bool flat = false;
     VkPipeline pipe(std::span<const u32> spv, std::initializer_list<u32> spec, u32 sg = 64) {
+        const std::span<const u32> written = spv; std::vector<u32> moved; if (flat) { moved = flatAddresses(spv); spv = moved; }
         VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO}; mi.codeSize = spv.size_bytes(); mi.pCode = spv.data(); VkShaderModule m; check(vkCreateShaderModule(dev_, &mi, nullptr, &m), "vkCreateShaderModule");
         std::vector<VkSpecializationMapEntry> ents; for (u32 i = 0; i < spec.size(); ++i) ents.push_back({i, i * 4, 4}); const VkSpecializationInfo si{static_cast<u32>(ents.size()), ents.data(), spec.size() * 4, spec.begin()};
         VkPipelineShaderStageRequiredSubgroupSizeCreateInfo sz{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO}; sz.requiredSubgroupSize = sg;
         VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO}; ci.layout = layout_; ci.stage = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, &sz, VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT, VK_SHADER_STAGE_COMPUTE_BIT, m, "main", &si};
         VkPipeline p; const auto r = vkCreateComputePipelines(dev_, VK_NULL_HANDLE, 1, &ci, nullptr, &p); vkDestroyShaderModule(dev_, m, nullptr); check(r, "pipeline"); pipes_.push_back(p);
-        std::string s; for (const u32 x : spec) s += (s.empty() ? "" : ", ") + std::to_string(x); names_[p] = std::format("P{}:{:016x}:[{}]:{}", pipes_.size() - 1, hash64(bytesOf(spv)), s, sg); return p;
+        std::string s; for (const u32 x : spec) s += (s.empty() ? "" : ", ") + std::to_string(x); names_[p] = std::format("P{}:{:016x}:[{}]:{}", pipes_.size() - 1, hash64(bytesOf(written)), s, sg); return p;
     }
 
     /// Runs the phases; the commands of one phase overlap. Gives the GPU time of each phase (µs) when `prof`.
@@ -141,7 +144,7 @@ public:
                 vkCmdPushConstants(cb_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, c.pc.n, c.pc.b);
                 if (c.indirect) vkCmdDispatchIndirect(cb_, c.indirect, c.offset); else vkCmdDispatch(cb_, c.x, c.y, 1);
             }
-            vkCmdPipelineBarrier2(cb_, &dep); if (prof) vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, queries_, ++i);
+            vkCmdPipelineBarrier2(cb_, &dep); if (prof) vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, queries_, ++i); // right after the wait of the barrier: at the compute stage the next phase, already started, is often counted in this one
         }
         VkMemoryBarrier2 hb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2}; hb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; hb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT; hb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT; hb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
         dep.pMemoryBarriers = &hb; vkCmdPipelineBarrier2(cb_, &dep); check(vkEndCommandBuffer(cb_), "vkEndCommandBuffer"); check(vkResetFences(dev_, 1, &fence_), "vkResetFences");

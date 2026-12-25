@@ -1,0 +1,9 @@
+#version 460
+// History of the convolution, after a batch.
+#include "c.glsl"
+#define RAW V4
+layout(push_constant, scalar) uniform P { RAW raw; VW ring; uint T, pos, rs; } p;
+void main() {
+    const uint n = min(p.T, 8), i = gl_WorkGroupID.y; if (i >= n) return; const uint t = p.T - n + i, c = gl_WorkGroupID.x * 64 + LANE;
+    p.ring.v[((p.pos + t) & 7) * 4224 + c] = vec4(p.raw.v[t * (p.rs / 4) + c]);
+}

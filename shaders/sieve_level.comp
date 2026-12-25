@@ -15,7 +15,7 @@ void main() {
     float e = 0, q = 0; const uint tile = a / 64, ln = a % 64;
     if (me < p.C / 16) { // 16 columns per lane, INT8 weights
         uvec4 w = p.w.v[(tile * (p.C / 16) + me) * 64 + ln]; uint h = p.s.v[(tile * (p.C / 64) + me / 4) * 64 + ln]; float sc = uintBitsToFloat((me & 2u) == 0 ? h << 16 : h & 0xFFFF0000u);
-        [[unroll]] for (uint c = 0; c < 4; c++) { vec4 x = p.x.v[xo + me * 4 + c]; int k = int(w[c]); q += dot(x, x); e += dot(x, vec4(bitfieldExtract(k, 0, 8), bitfieldExtract(k, 8, 8), bitfieldExtract(k, 16, 8), k >> 24)); } e *= sc;
+        [[unroll]] for (uint c = 0; c < 4; c++) { vec4 x = p.x.v[xo + me * 4 + c]; q += dot(x, x); e += dot(x, i8(w[c])); } e *= sc;
     }
     s = subgroupAdd(e); q = subgroupAdd(q); if (LANE == 0) { gm[gl_SubgroupID] = s; ga[gl_SubgroupID] = floatBitsToUint(q); } barrier();
     if (me == 0) {

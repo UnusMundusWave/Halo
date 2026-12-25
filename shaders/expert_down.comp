@@ -1,0 +1,53 @@
+#version 460
+// Experts, way down, for the tokens that chose one expert.
+#include "c.glsl"
+layout(constant_id = 1) const uint NT = 1;
+layout(constant_id = 2) const uint SPL = 1;
+layout(push_constant, scalar) uniform P {
+    U w; W4 s; F x; F y;
+    U tiles; U sorted;
+    uint C, R, T;
+} p;
+const uint PARTS = 4, GC = 128, IF = 8;
+#define UNP(a) unpackHalf2x16(((a) & 0x00070007u) << 9 | ((a) & 0x00080008u) << 12)
+void main() {
+    const uint g = gl_WorkGroupID.x / SPL, sp = gl_WorkGroupID.x % SPL, l = LANE, NC = p.C / GC;
+    uint xi[NT], wb = g * (p.C * 32), sb = g * NC * 64;
+    uint k = gl_WorkGroupID.y * 3, e = p.tiles.v[k], first = p.tiles.v[k + 1], n = p.tiles.v[k + 2];
+    wb += e * (p.R * p.C / 8); sb += e * (p.R * p.C / 512);
+    [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = p.sorted.v[first + min(t, n - 1)];
+    vec4 tot[NT]; [[unroll]] for (uint t = 0; t < NT; t++) tot[t] = vec4(0);
+    for (uint q = SPL == 1 ? 0 : sp; q < (SPL == 1 ? PARTS : sp + 1); q++) {
+        vec4 a[NT]; [[unroll]] for (uint t = 0; t < NT; t++) a[t] = vec4(0);
+        for (uint c = q * (NC / PARTS); c < (q + 1) * (NC / PARTS); c++) {
+            vec2 x[NT]; bool nz = false;
+            [[unroll]] for (uint t = 0; t < NT; t++) {
+                uint o = xi[t] * p.C + c * GC;
+                x[t] = vec2(p.x.v[o + l * 2], p.x.v[o + l * 2 + 1]);
+                nz = nz || x[t].x != 0 || x[t].y != 0;
+            }
+            uvec2 m = subgroupBallot(nz).xy; if ((m.x | m.y) == 0) continue;
+            uvec4 sc = p.s.v[sb + c * 64 + l]; uint prev = m.x != 0 ? findLSB(m.x) : 32 + findLSB(m.y);
+            while ((m.x | m.y) != 0) {
+                uint id[IF], w[IF]; float on[IF];
+                [[unroll]] for (uint i = 0; i < IF; i++) {
+                    on[i] = 1;
+                    if (m.x != 0) { prev = findLSB(m.x); m.x &= m.x - 1; } else if (m.y != 0) { prev = 32 + findLSB(m.y); m.y &= m.y - 1; } else on[i] = 0;
+                    id[i] = prev;
+                }
+                [[unroll]] for (uint i = 0; i < IF; i++) w[i] = p.w.v[wb + (c * 64 + id[i]) * 64 + l];
+                [[unroll]] for (uint i = 0; i < IF; i++) {
+                    uint k4 = sc[id[i] >> 4]; vec4 z = uintBitsToFloat((uvec4(k4, k4 >> 8, k4 >> 16, k4 >> 24) & 255u) << 23) * on[i] * 32768.0;
+                    vec2 e02 = UNP(w[i]), o02 = UNP(w[i] >> 4), e13 = UNP(w[i] >> 8), o13 = UNP(w[i] >> 12);
+                    vec4 v0 = vec4(e02.x, e13.x, e02.y, e13.y) * z, v1 = vec4(o02.x, o13.x, o02.y, o13.y) * z;
+                    [[unroll]] for (uint t = 0; t < NT; t++) { vec2 xv = subgroupBroadcast(x[t], id[i]); a[t] = fma(v0, vec4(xv.x), a[t]); a[t] = fma(v1, vec4(xv.y), a[t]); }
+                }
+            }
+        }
+        [[unroll]] for (uint t = 0; t < NT; t++) tot[t] += a[t];
+    }
+    [[unroll]] for (uint t = 0; t < NT; t++) if (t < n) {
+        uint o = (xi[t] * SPL + sp) * p.R + g * 256 + l * 4;
+        p.y.v[o] = tot[t].x; p.y.v[o + 1] = tot[t].y; p.y.v[o + 2] = tot[t].z; p.y.v[o + 3] = tot[t].w;
+    }
+}

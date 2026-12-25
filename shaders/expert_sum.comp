@@ -8,9 +8,7 @@ void main() {
     [[unroll]] for (uint k = 0; k < 10 * SP; k++) j[k] = SP == 1 ? p.inv.v[t * 10 + k] : t * 10 * SP + k;
     [[unroll]] for (uint k = 0; k < 10; k++) w[k] = p.w.v[t * 10 + k];
     [[unroll]] for (uint i = 0; i < 3; i++) {
-        vec4 v[10 * SP]; [[unroll]] for (uint k = 0; k < 10 * SP; k++) v[k] = p.d.v[j[k] * 192 + i * 64 + l];
-        a[i] = vec4(0);
-        [[unroll]] for (uint k = 0; k < 10; k++) { vec4 u = v[k * SP]; [[unroll]] for (uint q = 1; q < SP; q++) u += v[k * SP + q]; a[i] += w[k] * u; }
+        a[i] = vec4(0); [[unroll]] for (uint k = 0; k < 10; k++) { vec4 u = p.d.v[j[k * SP] * 192 + i * 64 + l]; [[unroll]] for (uint q = 1; q < SP; q++) u += p.d.v[j[k * SP + q] * 192 + i * 64 + l]; a[i] += w[k] * u; }
         s += dot(a[i], a[i]);
     }
     s = inversesqrt(subgroupAdd(s) / 768 + 1e-5);

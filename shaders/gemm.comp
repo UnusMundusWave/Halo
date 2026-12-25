@@ -27,7 +27,6 @@ const uint NSG = LX / SG, RB = TR / 16 / NSG, CB = TN / 16; // blocks of 16 rows
 const uint NW = (TR * KT / 16 + LX - 1) / LX, NX = TN * KT / 4 / LX;   // reads of weights and inputs per lane and per slice
 shared uvec4 ws[NBUF * TR * KT / 8]; shared uvec2 xt[NBUF * TN * KT / 4];     // [buffer][row or token][column]
 #define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
-vec4 i8(uint w) { return vec4(bitfieldExtract(int(w), 0, 8), bitfieldExtract(int(w), 8, 8), bitfieldExtract(int(w), 16, 8), int(w) >> 24); }
 void main() {
     const uint me = gl_LocalInvocationIndex, t0 = gl_WorkGroupID.x * TN, r0 = gl_WorkGroupID.y * TR, NK = p.C / KT, sg = gl_SubgroupID;
     const uint nt = min(TN, p.T - t0), nb = (nt + 15) / 16;

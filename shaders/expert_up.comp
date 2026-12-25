@@ -1,0 +1,59 @@
+#version 460
+// Experts, way up: y = W x for the tokens that chose one expert.
+#include "c.glsl"
+layout(constant_id = 1) const uint NT = 1;
+layout(constant_id = 2) const uint ACT = 0;
+layout(constant_id = 3) const uint AHEAD = 0;
+layout(push_constant, scalar) uniform P {
+    W4 w; U s; V4 x; F y;
+    U tiles; U sorted;
+    uint C, R, T, xs, ys;
+    uint xdiv;
+} p;
+
+#define UNP(a) unpackHalf2x16(((a) & 0x00070007u) << 9 | ((a) & 0x00080008u) << 12)
+
+void main() {
+    const uint tile = gl_WorkGroupID.x, lane = LANE;
+    uint base = tile;
+    const uint k = gl_WorkGroupID.y * 3, e = p.tiles.v[k], first = p.tiles.v[k + 1]; uint n = p.tiles.v[k + 2];
+    base += e * (p.R / 64);
+    uint xi[NT], yi[NT];
+    [[unroll]] for (uint t = 0; t < NT; t++) { uint a = p.sorted.v[first + min(t, n - 1)]; xi[t] = a / p.xdiv; yi[t] = a; }
+    const uint NG = 8, NB = p.C / 256;
+    const uint wb = base * (p.C / 32) * 64 + lane, sb = base * (p.C / 128) * 64 + lane;
+    float acc[NT]; [[unroll]] for (uint t = 0; t < NT; t++) acc[t] = 0;
+    uvec4 wc[NG], wn[NG];
+    if (AHEAD == 1) [[unroll]] for (uint i = 0; i < NG; i++) wn[i] = p.w.v[wb + i * 64];
+    for (uint b = 0; b < NB; b++) {
+        if (AHEAD == 1) { [[unroll]] for (uint i = 0; i < NG; i++) wc[i] = wn[i]; if (b + 1 < NB) [[unroll]] for (uint i = 0; i < NG; i++) wn[i] = p.w.v[wb + ((b + 1) * NG + i) * 64]; }
+        vec4 xb[NT];
+        [[unroll]] for (uint t = 0; t < NT; t++) xb[t] = p.x.v[xi[t] * (p.xs / 4) + b * 64 + LANE];
+        uint sw = 0;
+        [[unroll]] for (uint q = 0; q < 8; q++) {
+            float part[NT];
+            [[unroll]] for (uint t = 0; t < NT; t++) part[t] = 0;
+            uvec4 wv = AHEAD == 0 ? p.w.v[wb + (b * NG + q) * 64] : wc[q];
+            [[unroll]] for (uint j = 0; j < 4; j++) {
+                vec2 p0 = UNP(wv[j]), p1 = UNP(wv[j] >> 4), p2 = UNP(wv[j] >> 8), p3 = UNP(wv[j] >> 12);
+                vec4 d0 = vec4(p0.x, p1.x, p2.x, p3.x), d1 = vec4(p0.y, p1.y, p2.y, p3.y);
+                [[unroll]] for (uint t = 0; t < NT; t++) {
+                    vec4 xa = subgroupBroadcast(xb[t], q * 8 + 2 * j), xb2 = subgroupBroadcast(xb[t], q * 8 + 2 * j + 1);
+                    part[t] = fma(d0.x, xa.x, part[t]); part[t] = fma(d0.y, xa.y, part[t]);
+                    part[t] = fma(d0.z, xa.z, part[t]); part[t] = fma(d0.w, xa.w, part[t]);
+                    part[t] = fma(d1.x, xb2.x, part[t]); part[t] = fma(d1.y, xb2.y, part[t]);
+                    part[t] = fma(d1.z, xb2.z, part[t]); part[t] = fma(d1.w, xb2.w, part[t]);
+                }
+            }
+            if ((q & 3) == 0) sw = p.s.v[sb + (b * 2 + q / 4) * 64];
+            float sc = uintBitsToFloat(((sw >> ((q & 3) * 8)) & 255u) << 23) * 32768.0;
+            [[unroll]] for (uint t = 0; t < NT; t++) acc[t] = fma(part[t], sc, acc[t]);
+        }
+    }
+    const uint row = tile * 64 + lane;
+    if (row < p.R) [[unroll]] for (uint t = 0; t < NT; t++) if (t < n) {
+        float r = acc[t];
+        if (ACT == 1) { r = 16 * tanh(min(max(r, 0) * 0.0625, 20.0)); r *= r; }
+        p.y.v[yi[t] * p.ys + row] = r;
+    }
+}

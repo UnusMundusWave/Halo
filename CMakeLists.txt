@@ -18,16 +18,18 @@ option(HALO_UI "Build the WebFront interface" ON)
 
 add_library(halo_core STATIC)
 target_sources(halo_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src/core FILES
-    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Engine.cppm
+    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Engine.cppm
     src/core/Session.cppm src/core/Reference.cppm src/core/Parity.cppm src/core/Bench.cppm src/core/Host.cppm src/core/Server.cppm src/core/Pca.cppm src/core/Sense.cppm src/core/Galaxy.cppm src/core/Districts.cppm src/core/Study.cppm src/core/Source.cppm src/core/Demo.cppm src/core/Watch.cppm)
 target_include_directories(halo_core PRIVATE src/core "$ENV{VULKAN_SDK}/Include")
 target_compile_options(halo_core PUBLIC /utf-8 /arch:AVX2 /EHsc PRIVATE /W4 /wd4456 /wd4702 /wd4505 /O2)
 target_compile_definitions(halo_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)
 halo_add_shaders(halo_core
-    matmul|matmul matmul|expert|-DEXPERT stream|stream gdp_conv|gdp_conv gdp_delta|gdp_delta gdp_out|gdp_out route|route tiles|tiles expert_sum|expert_sum matmul|rows|-DROWS
-    sieve_level|sieve_level sieve_sort|sieve_sort mqa_batch|mqa_batch mqa_part|mqa_part mqa_comb|mqa_comb idx_score|idx_score colmul|colmul gemm|gemm gemm|gemm_low|-DLOW
-    moegemm|moe_up moegemm|moe_down|-DDOWN moetiles|moetiles tohalf|tohalf colmul|expert_col|-DEXPERT kv_write|kv_write layernorm|layernorm idx_topk|idx_topk
-    embed|embed argmax|argmax cat|cat mix|mix copy|copy
+    matmul|matmul expert_up|expert stream|stream gdp_conv|gdp_conv gdp_delta|gdp_delta gdp_out|gdp_out route|route tiles|tiles expert_sum|expert_sum matmul|rows|-DROWS
+    sieve_level|sieve_level sieve_sort|sieve_sort mqa_batch|mqa_batch mqa_part|mqa_part mqa_comb|mqa_comb idx_score|idx_score colmul|colmul
+    moetiles|moetiles tohalf|tohalf expert_down|expert_col kv_write|kv_write layernorm|layernorm idx_topk|idx_topk
+    gemmreg|gemm_reg gemmreg|gemm_real|-DREAL|-DRB=1 gdp_batch|gdp_batch gdp_ring|gdp_ring mqa_wave|mqa_wave layernorm|layernorm_h|-DYH=1
+    moereg|moe_up_reg moereg|moe_down_reg|-DDOWN
+    embed|embed argmax|argmax cat|cat mix|mix copy|copy sign_head|sign_head sign_best|sign_best
     probe/norm|probe_norm probe/units|probe_units probe/state|probe_state probe/best|probe_best probe/attention|probe_attention steer|steer)
 
 add_executable(halo-mistral src/Main.cpp src/utf8.manifest)

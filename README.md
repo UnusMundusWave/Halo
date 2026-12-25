@@ -87,22 +87,22 @@ What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.
 
 ## Speed
 
-Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md).
+Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
 
 | Tokens per second | Halo | llama.cpp, the better of Vulkan and ROCm |
 |---|---|---|
-| Reading a prompt of 4,096 tokens | 1,401 | 935 |
-| Writing, no draft | 40.0 | 21.1 |
-| Writing, 1 draft | 54.4 | 27.0 |
-| Writing, 2 drafts | 54.2 | 25.5 |
+| Reading a prompt of 4,096 tokens | 2,119 | 934 |
+| Writing, no draft | 40.8 | 21.2 |
+| Writing, 1 draft | 59.6 | 26.6 |
+| Writing, 2 drafts | 64.6 | 25.4 |
 
-Same model file, same machine; llama.cpp is the build of 24 December 2026 (b13681). llama.cpp runs hundreds of models, Halo runs one: [how it was measured](docs/RESULTS.md#against-llamacpp).
+Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs one: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 
 ## Is it right?
 
-Halo is the port of a Rust engine by the same author. The C++ gives the same tokens and the same logits, bit for bit, on 4,800 generated tokens. Every probe is checked against the engine, and the tokens are the same with the probes on or off. Decisions and their reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
+Halo is the port of a Rust engine by the same author. Its best token is that of the exact calculation, done on the processor, at 98 % of the 310 positions checked: [docs/RESULTS.md](docs/RESULTS.md#correctness). Every probe is checked against the engine, and the tokens are the same with the probes on or off. Decisions and their reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
 
 ## Limits
 
@@ -118,6 +118,8 @@ Everything stays on the machine. Hidden states can be turned back into text: the
 ## Thanks
 
 To [@ambroise-leclerc](https://github.com/ambroise-leclerc) and the contributors of [WebFront](https://github.com/BareNative/WebFront). It opens the window, carries the measurements from the C++ engine to the page, and runs the tests of the page.
+
+To the contributors of [Gufo](https://github.com/gufo-org/gufo) (MIT licence): their open code was a help and a point of comparison.
 
 ## Licence
 
