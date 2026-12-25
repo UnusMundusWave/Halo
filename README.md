@@ -1,5 +1,7 @@
 # Halo
 
+[![CI](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml)
+
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
 Halo is an inference engine written from scratch in C++23 and Vulkan compute. It runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, sixteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
