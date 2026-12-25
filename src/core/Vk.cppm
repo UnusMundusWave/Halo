@@ -5,7 +5,11 @@ module;
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <algorithm>
@@ -55,8 +59,13 @@ public:
     std::string name; usize used = 0; u64 submissions = 0;
 
     Gpu() {
+#ifdef _WIN32
         lib_ = LoadLibraryW(L"vulkan-1.dll"); ensure(lib_ != nullptr, "vulkan-1.dll not found");
         getInstance_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(GetProcAddress(lib_, "vkGetInstanceProcAddr"));
+#else
+        lib_ = dlopen("libvulkan.so.1", RTLD_LAZY | RTLD_LOCAL); ensure(lib_ != nullptr, "libvulkan.so.1 not found");
+        getInstance_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(lib_, "vkGetInstanceProcAddr"));
+#endif
         const auto createInstance = reinterpret_cast<PFN_vkCreateInstance>(getInstance_(nullptr, "vkCreateInstance"));
         VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO}; app.apiVersion = VK_API_VERSION_1_3; const char* layer = "VK_LAYER_KHRONOS_validation";
         VkInstanceCreateInfo ii{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO}; ii.pApplicationInfo = &app; if (hasEnv("HALO_VALIDATION")) { ii.enabledLayerCount = 1; ii.ppEnabledLayerNames = &layer; }
@@ -156,7 +165,12 @@ public:
 
 private:
     static constexpr u32 NQ = 2048;
-    HMODULE lib_ = nullptr; PFN_vkGetInstanceProcAddr getInstance_ = nullptr;
+#ifdef _WIN32
+    HMODULE lib_ = nullptr;
+#else
+    void* lib_ = nullptr;
+#endif
+    PFN_vkGetInstanceProcAddr getInstance_ = nullptr;
 #define X(f) PFN_##f f = nullptr;
     HALO_INSTANCE_FN(X) HALO_DEVICE_FN(X)
 #undef X
