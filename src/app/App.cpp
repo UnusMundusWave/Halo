@@ -89,6 +89,7 @@ int app::run(const Options& o) {
         Demo d(o.pace, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }); Feed f(d, [&](u32 i) { return std::pair{d.word(i), i < 2}; }, folder); feed = &f; return show(f.calls(), w, [&](const Pages& p) { f.open(p); }, [&] { f.close(); });
     }
     Live live(o, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }); Feed f(live, [&](u32 i) { return std::pair{std::string(live.tok.piece(i)), static_cast<bool>(live.tok.control[i])}; }, folder); feed = &f;
-    std::unique_ptr<Server> api; try { api = std::make_unique<Server>(live.host, live.tok, live.chat, o.port); std::println(stderr, "OpenAI API on http://127.0.0.1:{}/v1", api->port()); } catch (const std::exception& e) { std::println(stderr, "no OpenAI API: {}", e.what()); }
+    const Defaults d{.sampling = {o.temp, o.topP, o.minP, 0, o.topK}, .seed = o.seed, .think = o.think, .model = std::filesystem::path(o.model).filename().string()};
+    std::unique_ptr<Server> api; try { api = std::make_unique<Server>(live.host, live.tok, live.chat, o.port, d); std::println(stderr, "API on http://127.0.0.1:{}/v1", api->port()); } catch (const std::exception& e) { std::println(stderr, "no API: {}", e.what()); }
     const int code = show(f.calls(), w, [&](const Pages& p) { f.open(p); }, [&] { f.close(); }); api.reset(); return code;
 }

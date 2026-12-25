@@ -22,7 +22,7 @@ import halo.session;
 export namespace halo {
 
 struct Job {
-    std::vector<u32> prompt; usize max = 1 << 20; Sampling sampling; u32 eos = ~0u;
+    std::vector<u32> prompt; usize max = 1 << 20; Sampling sampling; u32 eos = ~0u; Thought thought;
     std::function<void()> started; std::function<bool(u32)> token; std::function<void(const Stats&, const std::string& error)> done; // on the engine thread: they must return at once
     std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false); bool fromPage = false;
     std::function<void(Engine&)> task; // instead of a generation: something else to do with the engine alone; the conversation is forgotten
@@ -68,7 +68,7 @@ private:
             probes(); if (!j) continue; if (const usize d = drafts_; d <= 3) s.drafts = std::min(d, drafts); Stats st; std::string error; const auto off = j->cancelled;
             if (j->task) { push(false); try { if (!*off) j->task(*engine_); } catch (const std::exception& e) { error = e.what(); } s.forget(); engine_->look(levels_); { const std::scoped_lock l(m_); running_.reset(); } j->done(st, error); continue; }
             push(j->fromPage); s.between = [&] { probes(); push(j->fromPage); return !*off; };
-            try { if (*off) st.stop = "abort"; else { if (begins_) begins_(*j); if (j->started) j->started(); st = s.run(j->prompt, j->max, j->sampling, j->eos, nullptr, [&](u32 t) { return j->token(t) && !*off; }); } } catch (const std::exception& e) { error = e.what(); s.forget(); }
+            try { if (*off) st.stop = "abort"; else { if (begins_) begins_(*j); if (j->started) j->started(); st = s.run(j->prompt, j->max, j->sampling, j->eos, nullptr, [&](u32 t) { return j->token(t) && !*off; }, j->thought); } } catch (const std::exception& e) { error = e.what(); s.forget(); }
             s.between = {}; { const std::scoped_lock l(m_); running_.reset(); } j->done(st, error);
         }
     }

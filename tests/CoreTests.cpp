@@ -15,6 +15,7 @@
 #include <optional>
 #include <source_location>
 #include <stdexcept>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -29,6 +30,7 @@ import halo.quant;
 import halo.engine;
 import halo.session;
 import halo.host;
+import halo.ask;
 import halo.source;
 import halo.sense;
 import halo.galaxy;
@@ -63,6 +65,62 @@ const Scenario utf8{"UTF-8 pieces", [] {
     given("a reasoning between its two control tokens", [&] {
         Pieces p; p.push(34, "[THINK]", true); const auto a = p.push(100, "hm", false); p.push(35, "[/THINK]", true); const auto b = p.push(101, "yes", false);
         then("the first piece is reasoning, the second is the answer", [&] { expect(a && a->kind == 1 && a->text == "hm", "reasoning"); expect(b && b->kind == 0 && b->text == "yes", "answer"); });
+    });
+}};
+
+const Scenario requests{"Requests to the API", [] {
+    const std::string hello = R"("messages":[{"role":"user","content":"Hello"}])"; const auto openai = [&](const std::string& more, const Defaults& d = {}) { return askOpenAi(parseJson("{" + hello + more + "}"), d); }; const auto anthropic = [&](const std::string& more, const Defaults& d = {}) { return askAnthropic(parseJson("{" + hello + more + "}"), d); };
+    given("requests that say how much to think", [&] {
+        then("no reasoning: an empty one is read before the answer", [&] {
+            for (const auto& a : {openai(R"(,"reasoning_effort":"none")"), openai(R"(,"reasoning_effort":"off")"), openai(R"(,"reasoning_budget":0)"), anthropic(R"(,"thinking":{"type":"disabled"})"), anthropic(R"(,"thinking":{"type":"disabled"},"output_config":{"effort":"max"})")}) { expect(!a.think && a.thought().lead == std::vector<u32>{THINK, THINK_END}, "an empty reasoning"); expect(*a.chat["reasoning_effort"].str() == "low", "a level the template knows"); }
+        });
+        then("a level becomes the closest one of the template", [&] {
+            for (const auto& [from, to] : {std::pair{"minimal", "low"}, {"low", "low"}, {"medium", "high"}, {"high", "high"}, {"xhigh", "max"}, {"max", "max"}}) { const auto a = openai(std::format(R"(,"reasoning_effort":"{}")", from)), b = anthropic(std::format(R"(,"output_config":{{"effort":"{}"}})", from)); expect(*a.chat["reasoning_effort"].str() == to && *b.chat["reasoning_effort"].str() == to && a.thought().lead.empty(), from); }
+            expect(throws([&] { openai(R"(,"reasoning_effort":"huge")"); }), "an unknown level is refused");
+        });
+        then("a budget is kept, and the reasoning is shown only to whom asks for it", [&] { const auto a = anthropic(R"(,"thinking":{"type":"enabled","budget_tokens":2000})"); expect(a.thought().budget == 2000 && a.shown && a.think, "Anthropic"); expect(openai(R"(,"reasoning_budget":300)").thought().budget == 300, "OpenAI"); expect(!openai(R"(,"reasoning_budget":-1)").budget, "no limit"); expect(!anthropic("").shown && anthropic(R"(,"thinking":{"type":"adaptive"})").shown, "shown"); });
+        then("the server decides for those that do not say", [&] { Defaults d; d.think = false; expect(openai("").think && !openai("", d).think && !anthropic("", d).think, "silent"); expect(openai(R"(,"reasoning_effort":"high")", d).think && openai(R"(,"reasoning_budget":50)", d).think && anthropic(R"(,"thinking":{"type":"enabled"})", d).think, "a request that says it wins"); });
+    });
+    given("requests that say how to choose the words", [&] {
+        then("each value is read, and the others come from the server", [&] {
+            Defaults d; d.sampling = {0.3f, 0.8f, 0.05f, 0, 40}; d.seed = 7; const auto a = openai(R"(,"top_k":5,"repeat_penalty":1.1,"presence_penalty":0.5,"frequency_penalty":0.25,"seed":9,"stop":"END","max_tokens":12)", d), b = anthropic(R"(,"temperature":1,"stop_sequences":["a","b"],"max_tokens":3)", d);
+            expect(a.sampling.topK == 5 && a.sampling.repeat == 1.1f && a.sampling.presence == 0.5f && a.sampling.frequency == 0.25f && a.seed == 9u && a.stops == std::vector<std::string>{"END"} && a.max == 12u, "OpenAI"); expect(a.sampling.temp == 0.3f && a.sampling.topP == 0.8f && a.sampling.minP == 0.05f, "defaults");
+            expect(b.sampling.temp == 1 && b.sampling.topK == 40 && b.seed == 7u && b.stops.size() == 2 && b.max == 3u, "Anthropic"); expect(openai(R"(,"top_k":-1)", d).sampling.topK == 0, "no limit");
+        });
+        then("a value out of reason is refused, and so is a request without a message", [&] { expect(throws([&] { openai(R"(,"top_p":2)"); }) && throws([&] { openai(R"(,"repeat_penalty":0)"); }) && throws([&] { openai(R"(,"stop":[1])"); }), "values"); expect(throws([] { askOpenAi(parseJson("{}"), {}); }) && throws([] { askAnthropic(parseJson(R"({"messages":[]})"), {}); }), "messages"); });
+    });
+    given("an Anthropic conversation with a tool", [&] {
+        const auto j = Json(fromAnthropic(parseJson(R"({"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"weather","description":"d","input_schema":{"type":"object"}}],
+            "messages":[{"role":"user","content":"Paris?"},{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":""},{"type":"text","text":"I look."},{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"12 C"}]},{"type":"text","text":"So?"}]}]})")));
+        then("the template receives the same one, without the old reasoning", [&] {
+            const auto& m = *j["messages"].array(); expect(m.size() == 5, "five messages"); expect(*m[0]["role"].str() == "system" && *m[0]["content"].str() == "Be brief.", "system"); expect(*m[2]["content"].str() == "I look." && *(*m[2]["tool_calls"].array())[0]["function"]["arguments"].str() == R"({"city":"Paris"})", "the call");
+            expect(*m[3]["role"].str() == "tool" && *m[3]["tool_call_id"].str() == "t1" && *m[3]["content"].str() == "12 C", "its result"); expect(*m[4]["role"].str() == "user" && *m[4]["content"].str() == "So?", "the question"); expect(*(*j["tools"].array())[0]["function"]["name"].str() == "weather", "the tool");
+        });
+    });
+}};
+
+const Scenario stops{"Texts that stop the answer", [] {
+    const auto told = [](std::vector<std::string> list, std::vector<std::string> pieces) { Stops s(std::move(list)); std::string out; for (auto& p : pieces) { out += s.push(std::move(p)); out += '|'; } out += s.rest(); return std::pair{out, s.hit()}; };
+    given("a stop text cut between several pieces", [&] {
+        then("nothing of it is sent, nor anything after it", [&] { const auto [out, hit] = told({"</end>"}, {"yes </", "en", "d> no", "more"}); expect(out == "yes ||||", out); expect(hit == "</end>", "which one"); });
+        then("the first one in the text wins", [&] { const auto [out, hit] = told({"two", "one"}, {"a one two"}); expect(out == "a |" && hit == "one", out); });
+    });
+    given("a text that only begins like it", [&] { then("everything is sent in the end", [&] { const auto [out, hit] = told({"</end>"}, {"a </e", "h", " </"}); expect(out == "a |</eh| |</", out); expect(!hit, "no stop"); }); });
+    given("no stop text", [&] { then("each piece goes through untouched", [&] { expect(told({""}, {"a", "b"}).first == "a|b|", "untouched"); }); });
+}};
+
+const Scenario choice{"Choice of the next token", [] {
+    given("five tokens with their scores", [&] {
+        const std::vector<float> l{1, 5, 4.9f, 4.8f, 0}; const auto seen = [&](const Sampling& s) { std::set<u32> all; Rng r(3); for (int i = 0; i < 400; ++i) all.insert(sample(l, s, r)); return all; };
+        then("top_k keeps the best ones only", [&] { expect(seen({1, 1, 0, 1, 1}) == std::set<u32>{1}, "one"); expect(seen({1, 1, 0, 1, 2}) == std::set<u32>{1, 2}, "two"); expect(seen({1, 1, 0, 1, 0}).size() >= 4, "no limit"); });
+        then("the penalties weigh on what was said, and on nothing else", [&] {
+            const auto after = [&](const Sampling& s, std::vector<u32> said) { Said c(s, {}); for (const u32 t : said) c.add(t); auto w = l; c.weigh(w); return w; }; const auto a = after({.repeat = 2}, {1, 1}), b = after({.presence = 1, .frequency = 0.5f}, {1, 1, 2});
+            expect(a[1] == 2.5f && a[2] == 4.9f, "repeat counts a token once"); expect(b[1] == 3 && std::abs(b[2] - 3.4f) < 1e-5f && b[3] == 4.8f, "presence and frequency"); std::vector<u32> far{1}; far.insert(far.end(), 64, 4); expect(after({.repeat = 2}, far)[1] == 5, "repeat forgets after 64 tokens");
+        });
+    });
+    given("a budget of three tokens of reasoning", [&] {
+        Said c({}, {{}, THINK, THINK_END, 3});
+        then("the end of the reasoning is imposed at the third one, and never outside of it", [&] { c.add(100); expect(!c.forced(), "not thinking yet"); c.add(THINK); for (int i = 0; i < 2; ++i) c.add(100); expect(!c.forced(), "two"); c.add(100); expect(c.forced() == THINK_END, "three"); c.add(THINK_END); for (int i = 0; i < 9; ++i) c.add(100); expect(!c.forced(), "the answer is free"); c.add(THINK); expect(c.forced() == THINK_END, "the budget is for the whole answer"); });
     });
 }};
 

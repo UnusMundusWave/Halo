@@ -43,7 +43,7 @@ Then:
 
     halo-mistral ui --model path\to\NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf
 
-The window opens. An API that speaks the OpenAI format answers on `http://127.0.0.1:8090/v1`. To avoid typing the path, set `HALO_MODEL`, or write the path in a file named `model.txt` in the current folder.
+The window opens. An API that speaks the OpenAI and Anthropic formats answers on `http://127.0.0.1:8090/v1`: [what it accepts](docs/API.md). To avoid typing the path, set `HALO_MODEL`, or write the path in a file named `model.txt` in the current folder.
 
 | Command | What it does |
 |---|---|
