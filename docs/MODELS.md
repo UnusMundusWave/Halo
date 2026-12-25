@@ -60,6 +60,10 @@ With experts, a tie can go either way: two experts have nearly the same score, a
     python tools/reference_gpt2.py path/to/gpt2 ref
     halo-mistral match --model gpt2.gguf --ref ref
 
+## What is proved
+
+**GPT-2**, against transformers in 32 bits, on 5 texts: same tokens, same ten likeliest words, 24 words out of 24 written alike for each text. The states after the 24 writes are within 0.000002 of the reference, relative to their size.
+
 ## What each model shows
 
 | | GPT-2 | Qwen3.8 | Nano |
@@ -74,7 +78,8 @@ A view that a model cannot fill is not offered.
 
 ## Known limits
 
-- **GPT-2** has no chat template: it continues the text it is given. It was not trained to answer questions.
+- **GPT-2** is computed on the processor, the two others on the GPU. It has no chat template: it continues the text it is given. It was not trained to answer questions.
+- **Qwen3.8** keeps the keys and values of its attention in half precision, where the published code keeps 32 bits. Compare it with `--loose 0.005`.
 - **Qwen3.8**, letters with accents typed as two characters (a letter, then its accent) are not joined before the text is cut into tokens, as the official code does. Most keyboards and files write a single character.
 - **Qwen3.8**, calls to tools come out as plain text; the API does not turn them into `tool_calls`.
 - **Qwen3.8**, in block 1, the first push shown by the views holds the write of the table and that of the memory. `match` compares the two apart.

@@ -106,7 +106,8 @@ public:
     /// Called between two steps on the engine thread; false stops the run. The interface changes its probes here.
     std::function<bool()> between;
 
-    Session(Model& model, usize nd) : e(model), drafts(std::min(nd, model.drafts())) {}
+    /// `nd`: drafts asked for; a model never gets more than it can write.
+    Session(Model& model, usize nd) : e(model), drafts(nd) {}
     /// Forgets the conversation and the saved prefixes.
     void forget() { hist_.clear(); snaps_ = {}; clock_ = 0; }
 
@@ -131,7 +132,7 @@ public:
         // `hist`: tokens read by the engine; `next` is chosen and sent out, but not read yet
         for (bool on = true; on;) {
             if (next == eos) { st.stop = "stop"; break; } ++st.gen; if (!cb(next) || !go()) { st.stop = "abort"; break; } if (st.gen >= max) break;
-            const usize nd = std::min(drafts == 3 ? pace_.best(3) : drafts, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) break;
+            const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 ? pace_.best(3) : most, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) break;
             if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng, said); pace_.add(0, 0, since(c0)); continue; }
             const auto d = e.spec(next, nd, prof); usize a = 0; u32 fresh = choose(0, s, rng, said); while (a < nd && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng, said); }
             pace_.add(nd, a, since(c0)); e.accept(d, a); hist.push_back(next); hist.insert(hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += nd; st.accepted += a;

@@ -8,6 +8,7 @@ module;
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 export module halo.models;
 export import halo.model;
 import halo.util;
@@ -32,6 +33,9 @@ inline std::unique_ptr<Model> openModel(Gguf g, const Wanted& w, const Progress&
 /// Width of the state and size of the vocabulary: known before anything is loaded.
 struct Size { usize width, words; };
 inline Size sizeOf(const Gguf& g) { const auto& t = g.t("token_embd.weight"); return {t.cols(), t.rows()}; }
+
+/// Row of the head: the direction of a word. A file without a head uses the words themselves for it.
+inline std::vector<float> wordOf(const Gguf& g, u32 id) { return g.rows(g.t(g.has("output.weight") ? "output.weight" : "token_embd.weight"), id, 1); }
 
 /// How the answers of the API name the model.
 inline std::string idOf(const Gguf& g) { const auto name = g.text("general.architecture"); return name == "gpt2" ? "gpt2" : name == "qwen4exp" ? "qwen3.8-flash-next" : "mistral-5-nano"; }

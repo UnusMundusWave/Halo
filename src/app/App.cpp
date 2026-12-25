@@ -47,7 +47,7 @@ public:
     }
     bool frame(Frame& f) override { const std::scoped_lock l(m_); auto* e = studying_ ? nullptr : host.engine(); return e && e->frame(f); }
     std::vector<u32> tokens(const std::string& s) override { return tok.encode(s, false); }
-    std::vector<float> wordVector(u32 i) override { return file_.rows(file_.t("output.weight"), i, 1); }
+    std::vector<float> wordVector(u32 i) override { return wordOf(file_, i); }
     void steer(usize block, std::vector<float> v) override { host.steer(block, std::move(v)); }
     /// The directions are carried back through the output projection here, off the engine thread, which only receives the result.
     void aim(usize block, std::vector<float> d) override { auto* e = dynamic_cast<Engine*>(host.engine()); if (!e) return; std::vector<float> o; for (usize a = 0; a < 3; ++a) { const auto x = e->fromValues(block, std::span(d).subspan(a * Engine::D, Engine::D)); o.insert(o.end(), x.begin(), x.end()); } host.soon([o = std::move(o)](Model& x) { if (auto* y = dynamic_cast<Engine*>(&x)) y->aim(o); }); }

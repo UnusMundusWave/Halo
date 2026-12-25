@@ -101,14 +101,14 @@ private:
     struct Thought { u32 run, pos; std::vector<float> state; std::vector<std::pair<float, usize>> nearest; };
     static constexpr usize TRAIL = 40; std::shared_ptr<const Galaxy> galaxy_; std::unique_ptr<Galaxy::View> view_; std::deque<Thought> thoughts_; std::vector<float> usual_; usize heard_ = 0; u32 heardRun_ = 0, watched_ = 0; bool thinking_ = false;
     app::Steps steps_; u32 number_ = 0, walks_ = 0; Clock::time_point refined_{};
-    std::shared_ptr<const Sense> sense_; bool studying_ = false, due_ = false; int aimed_ = -1; std::shared_ptr<const Pca> map_; std::string sky_; std::unordered_map<u32, Word> vectors_; std::unique_ptr<Pca> own_; app::Paths paths_; std::string said_; std::jthread thread_;
+    std::shared_ptr<const Sense> sense_; bool studying_ = false, due_ = false; int aimed_ = -1; std::shared_ptr<const Pca> map_; std::string sky_; std::unordered_map<u32, Word> vectors_; std::unique_ptr<Pca> own_; app::Paths paths_; std::string said_, trouble_; std::jthread thread_;
 
     template <typename F> static std::string guarded(F&& f) { try { return f(); } catch (const std::exception& e) { return std::string("error: ") + e.what(); } }
     static u32 u(usize x) { return static_cast<u32>(x); }
 
     std::string status() {
         const auto d = source_.describe(); JsonArray k, w; for (const u32 x : d.kinds) k.push_back(static_cast<u64>(x)); for (const u32 x : d.units) w.push_back(static_cast<u64>(x)); const std::scoped_lock l(m_, d_);
-        return dump(JsonObject{{"simulated", d.simulated}, {"ready", d.ready}, {"model", d.model}, {"device", d.device}, {"formats", d.formats}, {"error", d.error}, {"ctx", static_cast<u64>(d.ctx)}, {"drafts", static_cast<u64>(d.drafts)}, {"done", static_cast<u64>(d.done)}, {"total", static_cast<u64>(d.total)}, {"gib", d.gib}, {"kinds", std::move(k)}, {"width", static_cast<u64>(d.width)}, {"words", static_cast<u64>(d.words)}, {"experts", static_cast<u64>(d.experts)}, {"chosen", static_cast<u64>(d.chosen)}, {"heads", static_cast<u64>(d.heads)}, {"streams", static_cast<u64>(d.streams)}, {"probes", d.probes}, {"memory", d.memory}, {"units", std::move(w)}, {"meaning", d.meaning}, {"busy", current_ != nullptr}, {"recording", file_ != nullptr}, {"studied", sense_ != nullptr}, {"starry", galaxy_ != nullptr}});
+        return dump(JsonObject{{"simulated", d.simulated}, {"ready", d.ready}, {"model", d.model}, {"device", d.device}, {"formats", d.formats}, {"error", d.error.empty() ? trouble_ : d.error}, {"ctx", static_cast<u64>(d.ctx)}, {"drafts", static_cast<u64>(d.drafts)}, {"done", static_cast<u64>(d.done)}, {"total", static_cast<u64>(d.total)}, {"gib", d.gib}, {"kinds", std::move(k)}, {"width", static_cast<u64>(d.width)}, {"words", static_cast<u64>(d.words)}, {"experts", static_cast<u64>(d.experts)}, {"chosen", static_cast<u64>(d.chosen)}, {"heads", static_cast<u64>(d.heads)}, {"streams", static_cast<u64>(d.streams)}, {"probes", d.probes}, {"memory", d.memory}, {"units", std::move(w)}, {"meaning", d.meaning}, {"busy", current_ != nullptr}, {"recording", file_ != nullptr}, {"studied", sense_ != nullptr}, {"starry", galaxy_ != nullptr}});
     }
     /// `request`: an OpenAI conversation with its settings. The run number is the one its events carry.
     std::string send(const std::string& request) {
@@ -242,7 +242,8 @@ private:
     bool sendStatus() { auto s = status(); if (s == said_) return false; pages_.status(s); said_ = std::move(s); return true; }
     void loop(std::stop_token stop) {
         Frame f; usize turn = 0; auto next = Clock::now(); while (!stop.stop_requested()) {
-            aim(); for (int i = 0; i < 32 && source_.frame(f); ++i) take(f); bool sent = false; for (usize i = 0; i < 7 && !sent; ++i) { switch (turn++ % 7) { case 0: sent = sendText(); break; case 1: sent = sendSteps(); break; case 2: sent = sendCloud(); break; case 3: sent = sendEvent(); break; case 4: sent = sendPaths(); break; case 5: sent = sendThoughts(); break; default: sent = sendStatus(); } }
+            try { aim(); for (int i = 0; i < 32 && source_.frame(f); ++i) take(f); } catch (const std::exception& e) { paths_ = {}; const std::scoped_lock l(m_); trouble_ = e.what(); } // the answer goes on, and the page says why a view is empty
+            bool sent = false; for (usize i = 0; i < 7 && !sent; ++i) { switch (turn++ % 7) { case 0: sent = sendText(); break; case 1: sent = sendSteps(); break; case 2: sent = sendCloud(); break; case 3: sent = sendEvent(); break; case 4: sent = sendPaths(); break; case 5: sent = sendThoughts(); break; default: sent = sendStatus(); } }
             next = std::max(next + TICK, Clock::now()); std::this_thread::sleep_until(next);
         }
     }
