@@ -48,18 +48,18 @@ u64 now() { return static_cast<u64>(std::chrono::duration_cast<std::chrono::mill
 
 export namespace halo {
 
-/// Splits the tokens into reasoning, answer and tool calls, without ever cutting a UTF-8 character.
+/// Splits the tokens into reasoning, answer and tool calls, without ever cutting a UTF-8 character. `tools`: the request has some; otherwise a call the model makes up is only text.
 class Split {
 public:
-    std::string text, reason; std::vector<std::pair<std::string, std::string>> calls;
+    std::string text, reason; std::vector<std::pair<std::string, std::string>> calls; bool tools = true;
     struct Piece { bool reasoning; std::string text; };
     std::optional<Piece> push(const Tokenizer& t, u32 i) {
-        switch (i) { case THINK: think_ = true; return {}; case THINK_END: think_ = false; return {}; case 9: tool_ = 1; calls.emplace_back(); return {}; case 32: if (tool_ == 1) { tool_ = 2; return {}; } break; default: break; }
+        switch (i) { case THINK: think_ = true; return {}; case THINK_END: think_ = false; return {}; case 9: if (tools) { tool_ = 1; calls.emplace_back(); } return {}; case 32: if (tool_ == 1) { tool_ = 2; return {}; } break; default: break; }
         if (t.control[i]) return {}; buf_ += t.piece(i); usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok) { n = cut ? n : buf_.size(); break; } n += k; } if (n == 0) return {};
         auto s = utf8Lossy(std::string_view(buf_).substr(0, n)); buf_.erase(0, n); if (tool_ > 0) { auto& c = calls.back(); (tool_ == 1 ? c.first : c.second) += s; return {}; } (think_ ? reason : text) += s; return Piece{think_, std::move(s)};
     }
     std::string name(usize i) const { auto n = calls[i].first; n.erase(0, n.find_first_not_of(" \t\r\n")); n.erase(n.find_last_not_of(" \t\r\n") + 1); return n; }
-    Json tools() const { JsonArray a; for (usize i = 0; i < calls.size(); ++i) { a.push_back(JsonObject{{"index", static_cast<u64>(i)}, {"id", std::format("call_{}_{:x}", i, now())}, {"type", "function"}, {"function", JsonObject{{"name", name(i)}, {"arguments", calls[i].second}}}}); } return a; }
+    Json made() const { JsonArray a; for (usize i = 0; i < calls.size(); ++i) { a.push_back(JsonObject{{"index", static_cast<u64>(i)}, {"id", std::format("call_{}_{:x}", i, now())}, {"type", "function"}, {"function", JsonObject{{"name", name(i)}, {"arguments", calls[i].second}}}}); } return a; }
 private:
     bool think_ = false; int tool_ = 0; std::string buf_;
 };
@@ -160,7 +160,7 @@ private:
         auto& a = run.ask; auto& j = run.job; try { a = read(parseJson(r.body), defaults_); j.prompt = tok_.encode(chat_.render(a.chat), true); } catch (const Error& e) { return std::pair{400, std::string(e.what())}; }
         const auto* e = host_.engine(); if (!e) { const auto w = host_.failure(); return std::pair{500, w.empty() ? std::string("the model is loading") : w}; }
         j.thought = a.thought(); run.asked = j.prompt.size(); if (run.asked + j.thought.lead.size() + 5 >= e->o.ctx) return std::pair{400, std::format("prompt of {} tokens, context of {}", run.asked, e->o.ctx)};
-        j.sampling = a.sampling; j.sampling.seed = a.seed.value_or(now()); j.max = a.max.value_or(1 << 20); j.eos = tok_.eos; j.cancelled = c.cancel; run.stops = Stops(a.stops);
+        j.sampling = a.sampling; j.sampling.seed = a.seed.value_or(now()); j.max = a.max.value_or(1 << 20); j.eos = tok_.eos; j.cancelled = c.cancel; run.stops = Stops(a.stops); const auto* tools = a.chat["tools"].array(); run.split.tools = tools && !tools->empty();
         j.started = [m = meter_, n = run.asked] { m->starts(n); }; j.done = [m = meter_, box = run.box](const Stats& s, const std::string& w) { m->ends(s, w.empty()); box->finish(s, w); };
         return {};
     }
@@ -187,11 +187,11 @@ private:
         const auto message = [&](const char* object, const char* key, Json d, Json fin, std::optional<Json> u) { JsonObject v{{"id", id}, {"object", object}, {"created", now() / 1000}, {"model", "mistral-5-nano"}, {"choices", JsonArray{JsonObject{{"index", 0}, {key, std::move(d)}, {"finish_reason", std::move(fin)}}}}}; if (u) v.emplace_back("usage", std::move(*u)); return Json(std::move(v)); };
         if (!run.ask.live) {
             follow(run, [](bool, std::string) {}); if (!run.error.empty()) return reply(c.s, 500, problem(run.error)); JsonObject d{{"role", "assistant"}, {"content", run.text}};
-            if (!sl.reason.empty()) d.emplace_back("reasoning_content", sl.reason); if (!sl.calls.empty()) d.emplace_back("tool_calls", sl.tools()); return reply(c.s, 200, message("chat.completion", "message", std::move(d), why(), usage()));
+            if (!sl.reason.empty()) d.emplace_back("reasoning_content", sl.reason); if (!sl.calls.empty()) d.emplace_back("tool_calls", sl.made()); return reply(c.s, 200, message("chat.completion", "message", std::move(d), why(), usage()));
         }
         bool ok = send(c.s, LIVE); const auto chunk = [&](Json d, Json fin, std::optional<Json> u) { part(c, ok, "data: " + dump(message("chat.completion.chunk", "delta", std::move(d), std::move(fin), std::move(u))) + "\n\n"); };
         chunk(JsonObject{{"role", "assistant"}}, nullptr, {}); follow(run, [&](bool reasoning, std::string s) { chunk(JsonObject{{reasoning ? "reasoning_content" : "content", std::move(s)}}, nullptr, {}); });
-        if (run.error.empty()) { if (!sl.calls.empty()) chunk(JsonObject{{"tool_calls", sl.tools()}}, nullptr, {}); chunk(JsonObject{}, why(), usage()); } else part(c, ok, "data: " + dump(problem(run.error)) + "\n\n");
+        if (run.error.empty()) { if (!sl.calls.empty()) chunk(JsonObject{{"tool_calls", sl.made()}}, nullptr, {}); chunk(JsonObject{}, why(), usage()); } else part(c, ok, "data: " + dump(problem(run.error)) + "\n\n");
         part(c, ok, "data: [DONE]\n\n"); if (ok) ok = send(c.s, "0\r\n\r\n"); return ok;
     }
 

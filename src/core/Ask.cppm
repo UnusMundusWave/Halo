@@ -28,7 +28,7 @@ struct Ask {
     Json chat; Sampling sampling; std::optional<u64> seed; std::optional<usize> max; std::vector<std::string> stops; bool live = false;
     bool think = true; bool shown = true; ///< shown: the client receives the reasoning
     std::optional<usize> budget;          ///< tokens of reasoning, at most
-    Thought thought() const { Thought t{{}, THINK, THINK_END}; if (!think) t.lead = {THINK, THINK_END}; if (budget) t.budget = *budget; return t; }
+    Thought thought() const { Thought t{{}, THINK, THINK_END}; if (!think) { t.lead = {THINK, THINK_END}; t.budget = 0; } /* should it start again, it is closed at once */ else if (budget) t.budget = *budget; return t; }
 };
 
 /// The levels that clients know, as those the template knows. Nothing: no reasoning at all.
