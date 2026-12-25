@@ -88,6 +88,39 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  linux:
+    name: linux-clang
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 clang-tools-18 g++-14 libvulkan-dev glslc spirv-tools ninja-build python3-venv
+
+      - name: Install CMake 3.31
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cmake"
+          "$RUNNER_TEMP/cmake/bin/pip" install --quiet 'cmake>=3.31,<4'
+          echo "$RUNNER_TEMP/cmake/bin" >> "$GITHUB_PATH"
+
+      - name: Configure   # engine core and tests, without the interface
+        run: >-
+          cmake -S . -B build/linux -G Ninja -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_CXX_COMPILER=clang++-18 -DHALO_UI=OFF -DHALO_TESTS=ON
+          -DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=/usr/bin/clang-scan-deps-18
+
+      - name: Build
+        run: cmake --build build/linux
+
+      - name: Validate the shaders
+        run: python3 tools/check_shaders.py build/linux/spirv
+
+      - name: Test   # scenarios without the model: the page tests stay Windows-only
+        run: ctest --test-dir build/linux --output-on-failure
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: windows

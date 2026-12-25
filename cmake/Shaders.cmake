@@ -1,6 +1,6 @@
 # Author: UnusMundusWave
 # Compiles the GLSL kernels with the options of the Rust build (build.rs) and embeds the SPIR-V as C arrays.
-find_program(HALO_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" REQUIRED)
+find_program(HALO_GLSLC glslc HINTS "$ENV{VULKAN_SDK}/Bin" "$ENV{VULKAN_SDK}/bin" REQUIRED)
 
 function(halo_add_shaders target)
     set(out "${CMAKE_CURRENT_BINARY_DIR}/spirv")

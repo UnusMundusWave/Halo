@@ -2,7 +2,10 @@
 # Author: UnusMundusWave
 """Checks every compiled shader with spirv-val. check_shaders.py DIR : the .inc files written by the build (words of SPIR-V as C arrays)."""
 import glob, os, re, shutil, struct, subprocess, sys, tempfile
-val = shutil.which('spirv-val') or os.path.join(os.environ.get('VULKAN_SDK', ''), 'Bin', 'spirv-val.exe'); files = sorted(glob.glob(sys.argv[1] + '/*.inc')); bad = 0
+sdk = os.environ.get('VULKAN_SDK', '')
+val = shutil.which('spirv-val') or next((p for p in (os.path.join(sdk, 'Bin', 'spirv-val.exe'), os.path.join(sdk, 'bin', 'spirv-val')) if sdk and os.path.isfile(p)), None)
+if not val: sys.exit('spirv-val not found: install spirv-tools, or set VULKAN_SDK')
+files = sorted(glob.glob(sys.argv[1] + '/*.inc')); bad = 0
 if not files: sys.exit(f'no shader in {sys.argv[1]}')
 with tempfile.TemporaryDirectory(dir=sys.argv[1]) as d:
     out = os.path.relpath(os.path.join(d, 'shader.spv'))

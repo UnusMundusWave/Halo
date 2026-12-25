@@ -127,7 +127,13 @@ private:
     /// Only on demand: this is the only file the interface ever writes.
     std::string record(bool on) {
         const auto d = source_.describe(); ensure(d.ready, "the model is loading"); usize layers = 0; for (const u32 k : d.kinds) layers += k < 2; const std::scoped_lock l(d_); if (!on) { const auto n = file_ ? file_->count() : 0; file_.reset(); return std::format("{} lines written", n); }
-        std::filesystem::create_directories(folder_); const std::time_t t = std::time(nullptr); std::tm c{}; localtime_s(&c, &t); char s[32]; std::strftime(s, sizeof s, "%Y%m%d-%H%M%S", &c); const auto path = (std::filesystem::path(folder_) / std::format("routes-{}{}.jsonl", d.simulated ? "simulees-" : "", s)); file_ = std::make_unique<RouteRecording>(path.string(), layers); recording_ = Clock::now(); return std::filesystem::absolute(path).string();
+        std::filesystem::create_directories(folder_); const std::time_t t = std::time(nullptr); std::tm c{};
+#ifdef _WIN32
+        localtime_s(&c, &t);
+#else
+        localtime_r(&t, &c);
+#endif
+        char s[32]; std::strftime(s, sizeof s, "%Y%m%d-%H%M%S", &c); const auto path = (std::filesystem::path(folder_) / std::format("routes-{}{}.jsonl", d.simulated ? "simulees-" : "", s)); file_ = std::make_unique<RouteRecording>(path.string(), layers); recording_ = Clock::now(); return std::filesystem::absolute(path).string();
     }
 
     // --- directions that have a meaning --------------------------------------------------------------------------------------
