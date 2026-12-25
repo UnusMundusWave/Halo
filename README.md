@@ -4,7 +4,11 @@
 
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
-Halo is an inference engine written from scratch in C++23 and Vulkan compute. It runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, sixteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
+**The aim of Halo is to make the latent space of a language model visible.** That takes an engine that can be read from the inside, at any block and for any word, without changing the answer. So the engine was written from scratch, in C++23 and Vulkan compute, to carry probes. [WebFront](https://github.com/BareNative/WebFront) brings what they read to a page, live.
+
+The engine turned out to be very fast: on the machine it was written for, it reads and writes about twice as fast as llama.cpp ([speed](#speed)). A full profiling is still to be done, and there is more to gain: [issue #4](https://github.com/UnusMundusWave/Halo/issues/4) is open for that, and help is welcome.
+
+Halo runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, sixteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
 
 Every point, line and colour comes from values the model computed, for that answer or for the lists of words and texts it reads once.
 
