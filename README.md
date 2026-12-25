@@ -63,6 +63,8 @@ Visual Studio 2022 (MSVC 14.44), CMake 3.31 or later, Ninja and the Vulkan SDK.
 
 The program is `build\win\halo-mistral.exe`. The interface uses [WebFront](https://github.com/BareNative/WebFront), which is downloaded during the build. The tests need neither the model nor a GPU.
 
+The engine core and its tests also build on Linux with Clang and `HALO_UI=OFF` (no interface yet): see [docs/BUILD_LINUX.md](docs/BUILD_LINUX.md).
+
 ## The views
 
 **The meaning of the words**

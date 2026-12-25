@@ -9,8 +9,17 @@ module;
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <cerrno>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -30,6 +39,21 @@ module;
 #include <thread>
 #include <utility>
 #include <vector>
+#ifdef _WIN32
+using halo_socket = SOCKET;
+inline constexpr halo_socket halo_no_socket = INVALID_SOCKET;
+inline void halo_close_socket(halo_socket s) { closesocket(s); }
+inline void halo_shutdown_socket(halo_socket s) { shutdown(s, SD_BOTH); }
+inline int halo_socket_error() { return WSAGetLastError(); }
+inline constexpr int halo_send_flags = 0;
+#else
+using halo_socket = int;
+inline constexpr halo_socket halo_no_socket = -1;
+inline void halo_close_socket(halo_socket s) { ::close(s); }
+inline void halo_shutdown_socket(halo_socket s) { ::shutdown(s, SHUT_RDWR); }
+inline int halo_socket_error() { return errno; }
+inline constexpr int halo_send_flags = MSG_NOSIGNAL;
+#endif
 export module halo.server;
 export import halo.host;
 import halo.util;
@@ -76,30 +100,48 @@ class Server {
 public:
     /// Listens on 127.0.0.1 only. Throws if the port is taken.
     Server(Host& h, const Tokenizer& t, const Chat& c, u16 port) : host_(h), tok_(t), chat_(c) {
-        WSADATA w; ensure(WSAStartup(MAKEWORD(2, 2), &w) == 0, "WSAStartup"); listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); ensure(listen_ != INVALID_SOCKET, "socket"); const BOOL only = TRUE; setsockopt(listen_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&only), sizeof only);
-        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); if (bind(listen_, reinterpret_cast<const sockaddr*>(&a), sizeof a) != 0 || listen(listen_, 64) != 0) { const int e = WSAGetLastError(); closesocket(listen_); fail("port {}: error {}", port, e); }
-        int n = sizeof a; getsockname(listen_, reinterpret_cast<sockaddr*>(&a), &n); port_ = ntohs(a.sin_port); accept_ = std::jthread([this](std::stop_token s) { accept(s); });
+#ifdef _WIN32
+        WSADATA w; ensure(WSAStartup(MAKEWORD(2, 2), &w) == 0, "WSAStartup");
+        listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); ensure(listen_ != halo_no_socket, "socket"); const int only = 1; setsockopt(listen_, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&only), sizeof only);
+#else
+        listen_ = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); ensure(listen_ != halo_no_socket, "socket"); const int only = 1; setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, &only, sizeof only);
+#endif
+        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_port = htons(port); a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); if (bind(listen_, reinterpret_cast<const sockaddr*>(&a), sizeof a) != 0 || listen(listen_, 64) != 0) { const int e = halo_socket_error(); halo_close_socket(listen_); fail("port {}: error {}", port, e); }
+#ifdef _WIN32
+        int n = sizeof a;
+#else
+        socklen_t n = sizeof a;
+#endif
+        getsockname(listen_, reinterpret_cast<sockaddr*>(&a), &n); port_ = ntohs(a.sin_port); accept_ = std::jthread([this](std::stop_token s) { accept(s); });
     }
-    ~Server() { accept_.request_stop(); closesocket(listen_); accept_ = {}; { const std::scoped_lock l(m_); for (auto& c : live_) { *c.cancel = true; if (c.s != INVALID_SOCKET) shutdown(c.s, SD_BOTH); } } live_.clear(); WSACleanup(); }
+    ~Server() { accept_.request_stop();
+#ifndef _WIN32
+        halo_shutdown_socket(listen_);   // wakes accept() on POSIX; closing the descriptor alone does not
+#endif
+        halo_close_socket(listen_); accept_ = {}; { const std::scoped_lock l(m_); for (auto& c : live_) { *c.cancel = true; if (c.s != halo_no_socket) halo_shutdown_socket(c.s); } } live_.clear();
+#ifdef _WIN32
+        WSACleanup();
+#endif
+    }
     Server(const Server&) = delete; Server& operator=(const Server&) = delete;
     u16 port() const { return port_; }
     void wait() { accept_.join(); }
 
 private:
-    struct Live { SOCKET s; std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false); std::atomic<bool> over = false; std::jthread t; };
+    struct Live { halo_socket s; std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false); std::atomic<bool> over = false; std::jthread t; };
     struct Request { std::string method, path, body; std::vector<std::pair<std::string, std::string>> headers; bool keep = true; const std::string* header(std::string_view n) const { for (const auto& [k, v] : headers) if (std::ranges::equal(k, n, {}, [](char c) { return std::tolower(static_cast<u8>(c)); }, [](char c) { return std::tolower(static_cast<u8>(c)); })) return &v; return nullptr; } };
-    Host& host_; const Tokenizer& tok_; const Chat& chat_; SOCKET listen_ = INVALID_SOCKET; u16 port_ = 0; std::mutex m_; std::list<Live> live_; std::jthread accept_;
+    Host& host_; const Tokenizer& tok_; const Chat& chat_; halo_socket listen_ = halo_no_socket; u16 port_ = 0; std::mutex m_; std::list<Live> live_; std::jthread accept_;
     static constexpr usize BODY = 64ull << 20;
 
     void accept(std::stop_token stop) {
         while (!stop.stop_requested()) {
-            const SOCKET s = ::accept(listen_, nullptr, nullptr); if (s == INVALID_SOCKET) { if (stop.stop_requested()) return; std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue; } const BOOL on = TRUE; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof on);
-            const std::scoped_lock l(m_); std::erase_if(live_, [](const Live& c) { return c.over.load(); }); auto& c = live_.emplace_back(s); c.t = std::jthread([this, &c] { try { talk(c); } catch (const std::exception& e) { std::println(stderr, "connexion : {}", e.what()); } { const std::scoped_lock g(m_); closesocket(c.s); c.s = INVALID_SOCKET; } c.over = true; });
+            const halo_socket s = ::accept(listen_, nullptr, nullptr); if (s == halo_no_socket) { if (stop.stop_requested()) return; std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue; } const int on = 1; setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&on), sizeof on);
+            const std::scoped_lock l(m_); std::erase_if(live_, [](const Live& c) { return c.over.load(); }); auto& c = live_.emplace_back(s); c.t = std::jthread([this, &c] { try { talk(c); } catch (const std::exception& e) { std::println(stderr, "connexion : {}", e.what()); } { const std::scoped_lock g(m_); halo_close_socket(c.s); c.s = halo_no_socket; } c.over = true; });
         }
     }
-    static bool send(SOCKET s, std::string_view b) { while (!b.empty()) { const int n = ::send(s, b.data(), static_cast<int>(std::min<usize>(b.size(), 1 << 20)), 0); if (n <= 0) return false; b.remove_prefix(static_cast<usize>(n)); } return true; }
+    static bool send(halo_socket s, std::string_view b) { while (!b.empty()) { const int n = ::send(s, b.data(), static_cast<int>(std::min<usize>(b.size(), 1 << 20)), halo_send_flags); if (n <= 0) return false; b.remove_prefix(static_cast<usize>(n)); } return true; }
     /// False: the connection is over, or what came is not a request.
-    static bool read(SOCKET s, std::string& in, Request& r) {
+    static bool read(halo_socket s, std::string& in, Request& r) {
         const auto more = [&] { char b[16384]; const int n = recv(s, b, sizeof b, 0); if (n <= 0) return false; in.append(b, static_cast<usize>(n)); return true; }; usize e; while ((e = in.find("\r\n\r\n")) == in.npos) if (in.size() > 65536 || !more()) return false;
         std::string_view h = std::string_view(in).substr(0, e); const auto line = [&] { const auto n = h.find("\r\n"); const auto l = h.substr(0, n); h = n == h.npos ? "" : h.substr(n + 2); return l; }; const auto first = line(); const auto a = first.find(' '), b = first.rfind(' '); if (a == first.npos || b <= a) return false;
         r.method = first.substr(0, a); r.path = first.substr(a + 1, b - a - 1); r.keep = first.substr(b + 1) == "HTTP/1.1"; while (!h.empty()) { const auto l = line(); const auto c = l.find(':'); if (c == l.npos) return false; auto v = l.substr(c + 1); while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1); while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1); r.headers.emplace_back(l.substr(0, c), v); }
@@ -107,7 +149,7 @@ private:
         if (const auto* c = r.header("Transfer-Encoding"); c && c->contains("chunked")) for (;;) { usize n; while ((n = in.find("\r\n")) == in.npos) if (!more()) return false; usize k = 0; if (std::from_chars(in.data(), in.data() + n, k, 16).ec != std::errc{} || k > BODY || r.body.size() + k > BODY) return false; in.erase(0, n + 2); while (in.size() < k + 2) if (!more()) return false; r.body.append(in, 0, k); in.erase(0, k + 2); if (k == 0) return true; }
         if (const auto* c = r.header("Content-Length")) { usize k = 0; if (std::from_chars(c->data(), c->data() + c->size(), k).ec != std::errc{} || k > BODY) return false; while (in.size() < k) if (!more()) return false; r.body = in.substr(0, k); in.erase(0, k); } return true;
     }
-    static bool reply(SOCKET s, int code, const Json& j) { const auto b = dump(j); const char* n = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 503 ? "Service Unavailable" : "Internal Server Error"; return send(s, std::format("HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", code, n, b.size(), b)); }
+    static bool reply(halo_socket s, int code, const Json& j) { const auto b = dump(j); const char* n = code == 200 ? "OK" : code == 400 ? "Bad Request" : code == 403 ? "Forbidden" : code == 404 ? "Not Found" : code == 503 ? "Service Unavailable" : "Internal Server Error"; return send(s, std::format("HTTP/1.1 {} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}", code, n, b.size(), b)); }
     static Json problem(const std::string& m) { return JsonObject{{"error", JsonObject{{"message", m}}}}; }
     /// A web page must not be able to drive the engine.
     static bool allowed(const Request& r) { const auto* o = r.header("Origin"); if (!o) return true; for (const std::string_view p : {"http://localhost", "http://127.0.0.1"}) if (o->starts_with(p) && (o->size() == p.size() || (*o)[p.size()] == ':')) return true; return false; }

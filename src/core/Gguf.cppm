@@ -5,7 +5,16 @@ module;
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+#include <algorithm>
 #include <bit>
 #include <cstring>
 #include <filesystem>
@@ -60,8 +69,9 @@ public:
     std::optional<u64> maybe(const std::string& k) const { const auto* v = get(k); return v ? v->u() : std::nullopt; }
     std::string text(const std::string& k) const { const auto* v = get(k); return v && v->s() ? *v->s() : std::string{}; }
 
-    /// Positioned read, safe from any thread: the handle is asynchronous, each thread waits on an event of its own.
+    /// Positioned read, safe from any thread: on Windows the handle is asynchronous and each thread waits on an event of its own; on POSIX `pread` keeps no cursor.
     void readAt(const Tensor& t, u64 off, std::span<u8> b) const {
+#ifdef _WIN32
         thread_local struct Ev { HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr); ~Ev() { CloseHandle(h); } } ev;
         for (usize d = 0; d < b.size();) {
             const u64 at = t.off + off + d; OVERLAPPED o{}; o.Offset = static_cast<DWORD>(at); o.OffsetHigh = static_cast<DWORD>(at >> 32); o.hEvent = ev.h;
@@ -70,6 +80,16 @@ public:
             if (!GetOverlappedResult(files_[t.file]->h, &o, &n, TRUE) || n == 0) fail("{}: truncated file", t.name);
             d += n;
         }
+#else
+        for (usize d = 0; d < b.size();) {
+            const u64 at = t.off + off + d; const auto want = std::min<usize>(b.size() - d, 1u << 30);
+            const ssize_t n = ::pread(files_[t.file]->fd, b.data() + d, want, static_cast<off_t>(at));
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) fail("{}: reading refused ({})", t.name, errno);
+            if (n == 0) fail("{}: truncated file", t.name);
+            d += static_cast<usize>(n);
+        }
+#endif
     }
     /// Rows [r0, r0+n) as f32.
     std::vector<float> rows(const Tensor& t, usize r0, usize n) const {
@@ -93,7 +113,11 @@ public:
     std::vector<float> all(const std::string& n) const { const auto& x = t(n); return rows(x, 0, x.rows()); }
 
 private:
+#ifdef _WIN32
     struct File { HANDLE h; explicit File(HANDLE x) : h(x) {} ~File() { CloseHandle(h); } File(const File&) = delete; };
+#else
+    struct File { int fd; explicit File(int x) : fd(x) {} ~File() { ::close(fd); } File(const File&) = delete; };
+#endif
     std::vector<std::shared_ptr<File>> files_;
 
     /// Files of a GGUF, split (`-00001-of-0000N`) or not.
@@ -119,12 +143,19 @@ private:
         }
     };
     void header(const std::filesystem::path& path, usize fi) {
+#ifdef _WIN32
         const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr); ensure(h != INVALID_HANDLE_VALUE, "cannot read the file: {}", path.string());
-        files_.push_back(std::make_shared<File>(h)); LARGE_INTEGER size; GetFileSizeEx(h, &size);
+        files_.push_back(std::make_shared<File>(h)); LARGE_INTEGER size; GetFileSizeEx(h, &size); const u64 bytes = static_cast<u64>(size.QuadPart);
         const HANDLE m = CreateFileMappingW(h, nullptr, PAGE_READONLY, 0, 0, nullptr); ensure(m != nullptr, "mapping refused: {}", path.string()); const File mapping(m);
         const auto* base = static_cast<const u8*>(MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0)); ensure(base != nullptr, "mapping refused: {}", path.string());
         const struct View { const void* p; ~View() { UnmapViewOfFile(p); } } view{base};
-        Reader r{base, static_cast<usize>(size.QuadPart)}; ensure(std::memcmp(r.take(4), "GGUF", 4) == 0, "not a GGUF file: {}", path.string());
+#else
+        const int h = ::open(path.c_str(), O_RDONLY | O_CLOEXEC); ensure(h >= 0, "cannot read the file: {}", path.string());
+        files_.push_back(std::make_shared<File>(h)); struct stat st{}; ensure(::fstat(h, &st) == 0, "cannot read the file: {}", path.string()); const u64 bytes = static_cast<u64>(st.st_size);
+        const auto* base = static_cast<const u8*>(::mmap(nullptr, static_cast<usize>(bytes), PROT_READ, MAP_PRIVATE, h, 0)); ensure(base != MAP_FAILED, "mapping refused: {}", path.string());
+        const struct View { const void* p; usize n; ~View() { ::munmap(const_cast<void*>(p), n); } } view{base, static_cast<usize>(bytes)};
+#endif
+        Reader r{base, static_cast<usize>(bytes)}; ensure(std::memcmp(r.take(4), "GGUF", 4) == 0, "not a GGUF file: {}", path.string());
         r.get<u32>(); const u64 nt = r.get<u64>(), nk = r.get<u64>();
         for (u64 i = 0; i < nk; ++i) { auto k = r.str(); const u32 t = r.get<u32>(); meta.try_emplace(std::move(k), r.val(t)); }
         std::vector<Tensor> ts;

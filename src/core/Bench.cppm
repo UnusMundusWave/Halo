@@ -5,7 +5,9 @@ module;
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
+#endif
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 #include <algorithm>
@@ -77,9 +79,15 @@ inline void gemm(usize rows, usize cols) {
     constexpr usize T = 512; Gpu gpu; Noise n; std::vector<float> src(rows * cols), x(T * cols); for (auto& v : src) v = n() * 0.05f; for (auto& v : x) v = n() * 4.f; const auto [nw, ns] = sizes(rows, cols, Fmt::I8);
     const auto xb = gpu.alloc(T * cols * 4, Kind::Vram), y = gpu.alloc(T * rows * 4, Kind::Host), xh = gpu.alloc(T * cols * 2, Kind::Vram); xb.write(0, bytesOf(x)); const Phase half{go(gpu.pipe(haloSpirv("tohalf"), {}), Pc().p(xb.addr).p(xh.addr).u(u(T * cols / 4)), ceilDiv(T * cols / 4, 512), 1)}; std::println("conversion to f16: {:.0f} µs", gpu.run({&half, 1}, true)[0]);
     const auto t = pack(src, cols, 64, [&](std::span<const float> c) { auto k = packTile(c, cols, Fmt::I8).first; paired(k.w); return k; }); const auto w = gpu.alloc(nw, Kind::Vram), s = gpu.alloc(ns, Kind::Vram); w.write(0, t.w); s.write(0, t.s); std::println("{} x {} INT8, {} tokens", rows, cols, T);
-    struct Variant { std::string name; VkPipeline p; usize x, y; }; std::vector<Variant> v{{"8 tokens per group", gpu.pipe(haloSpirv("matmul"), {2, 8, 0, 0}), ceilDiv(rows, 64), T / 8}}; const auto glslc = env("VULKAN_SDK") + "/Bin/glslc.exe"; const auto tmp = (std::filesystem::temp_directory_path() / "halo-gemm-cpp.spv").string();
+    struct Variant { std::string name; VkPipeline p; usize x, y; }; std::vector<Variant> v{{"8 tokens per group", gpu.pipe(haloSpirv("matmul"), {2, 8, 0, 0}), ceilDiv(rows, 64), T / 8}};
+#ifdef _WIN32
+    const auto glslc = std::format("\"\"{}\"", env("VULKAN_SDK") + "/Bin/glslc.exe");
+#else
+    const auto sdk = env("VULKAN_SDK"); const auto glslc = std::format("\"{}\"", sdk.empty() ? std::string("glslc") : sdk + "/bin/glslc");
+#endif
+    const auto tmp = (std::filesystem::temp_directory_path() / "halo-gemm-cpp.spv").string();
     for (const auto& [sg, lx, tr, tn, kt, nb] : {std::array{32u, 256u, 256u, 128u, 16u, 2u}, {32, 128, 128, 128, 16, 2}, {32, 128, 128, 128, 32, 2}, {32, 256, 128, 128, 32, 2}, {32, 256, 256, 128, 32, 1}}) {
-        const auto cmd = std::format("\"\"{}\" --target-env=vulkan1.3 -O -I shaders shaders/gemm.comp -o \"{}\" -DSG={} -DLX={} -DTR={} -DTN={} -DKT={} -DNBUF={}\"", glslc, tmp, sg, lx, tr, tn, kt, nb); ensure(std::system(cmd.c_str()) == 0, "glslc"); std::ifstream f(tmp, std::ios::binary); const std::string b{std::istreambuf_iterator<char>(f), {}}; std::vector<u32> spv(b.size() / 4); std::memcpy(spv.data(), b.data(), spv.size() * 4);
+        const auto cmd = std::format("{} --target-env=vulkan1.3 -O -I shaders shaders/gemm.comp -o \"{}\" -DSG={} -DLX={} -DTR={} -DTN={} -DKT={} -DNBUF={}", glslc, tmp, sg, lx, tr, tn, kt, nb); ensure(std::system(cmd.c_str()) == 0, "glslc"); std::ifstream f(tmp, std::ios::binary); const std::string b{std::istreambuf_iterator<char>(f), {}}; std::vector<u32> spv(b.size() / 4); std::memcpy(spv.data(), b.data(), spv.size() * 4);
         v.push_back({std::format("v{} g{} {}x{}x{} tampons {}", sg, lx, tr, tn, kt, nb), gpu.pipe(spv, {0}, sg), ceilDiv(T, tn), ceilDiv(rows, tr)});
     }
     std::vector<float> ref; for (usize i = 0; i < v.size(); ++i) {
