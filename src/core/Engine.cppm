@@ -112,7 +112,7 @@ public:
         if (head_ && head_->fmt == Fmt::I8) loadSieve();
         if (o.mtp) loadMtp();
         progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE");
-        plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10, .probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"};
+        plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10, .memory = "GDP", .probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"};
         for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory, 2 * i}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense, 2 * i + 1}); plan_.units.push_back(!l.ffn ? 0 : l.ffn->moe ? 4096 : 21504); }
     }
     const Plan& plan() const override { return plan_; }

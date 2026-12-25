@@ -3,6 +3,7 @@
 // Halo — models: the architecture named in the file decides who computes it. A new model adds one line here; docs/MODELS.md tells the rest.
 module;
 #include <algorithm>
+#include <format>
 #include <functional>
 #include <memory>
 #include <string>
@@ -25,6 +26,7 @@ inline std::unique_ptr<Model> openModel(Gguf g, const Wanted& w, const Progress&
     const auto name = g.text("general.architecture");
     if (name == "gpt2") return std::make_unique<Gpt2>(g, w.context);
     if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, std::min<usize>(w.batch, 128), w.layers}, progress);
+    ensure(name == "nemochonk", "Halo has no code for the architecture “{}”: gpt2, nemochonk or qwen4exp expected", name);
     return std::make_unique<Engine>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts}, progress);
 }
 /// Width of the state and size of the vocabulary: known before anything is loaded.

@@ -21,3 +21,7 @@
 | 15 | The likeliest next words of each token go through the head with the states of the lens | One product instead of two when both are watched | new |
 | 16 | Districts: six kinds of text, two texts of each; the first places the experts, the second checks | A placement that is not checked on other texts proves nothing | new |
 | 17 | The galaxy shows three axes taken from the data, and says how much they keep | A picture in three dimensions of 3,072 always loses most of the information; the view must say so | new |
+| 18 | One interface for every architecture (`Model`), one place that chooses (`Models.cppm`) | The session, the API and the views must not know which model runs | new |
+| 19 | Points are counted by writes, not by blocks | A block writes once, twice or three times depending on the model | new |
+| 20 | A model enters when it agrees with the code published with its architecture, on the same weights | A reference written here would repeat the same mistakes | new |
+| 21 | At a tie between two experts, the reference follows Halo; every other disagreement is counted | Rounding decides a tie, and one other expert changes all that follows | new |

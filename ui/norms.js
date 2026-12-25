@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 // View 2. The size of the hidden state after each block: one curve per block along the tokens, or a map; beside it, the profile of one token through the blocks.
-import { choice, color, css, el, fit, font, heat, hover, kinds, kindsOf, legend, n3, shown } from "/base.js";
+import { choice, color, css, el, fit, font, heat, hover, kinds, kindsOf, legend, n3, shown, ticks } from "/base.js";
 import { STREAMS, CAP, NORMS, current, has, normsOf, oldest, seen, store, word } from "/store.js";
 import { clamp, keep, shade } from "/ink.js";
 
@@ -11,8 +11,7 @@ export function create(root, open) {
     main.append(canvas, el("div", { class: "controls" }, choice([["relief", "Curves"], ["map", "Map"]], mode, m => { mode = m; say(); })), empty); say();
     side.append(el("div", {}, title, about), profile, keys, el("p", { class: "note" }, "Root mean square of each residual stream after each block, log scale."), el("h2", {}, "How to read this view"), what, sorts); root.append(main, side); root.classList.add("with-side");
 
-    const ticks = () => { const n = store.blocks, step = n > 24 ? 10 : 4, v = []; for (let b = 0; b < n - step / 2; b += step) v.push(b); return [...v, n - 1]; };
-    const span = w => Math.max(60, Math.min(260, Math.floor(w / 4.5))), LEFT = 52, TOP = 62, BOTTOM = 26;
+    const span = w => Math.max(60, Math.min(260, Math.floor(w / 4.5))), LEFT = 62, TOP = 62, BOTTOM = 26;
     function columns() { const last = seen() - 1; let first = last; while (first > oldest() && last - first < CAP && has(first - 1, NORMS)) --first; return has(last, NORMS) ? [first, last] : null; }
     const level = (i, b) => Math.log2(Math.max(1e-9, normsOf(i)[b * (STREAMS + 1) + STREAMS]));
     function relief(g, w, h, from, to, n) {
@@ -38,7 +37,7 @@ export function create(root, open) {
     function side_(i) {
         const { g, w, h } = fit(profile); title.textContent = i >= 0 ? `Profile of “${shown(word(store.id[i % CAP]))}”` : "No token"; if (!has(i, NORMS)) { about.textContent = i >= 0 ? "The norms of this token were not measured." : ""; return; } about.textContent = `Position ${store.pos[i % CAP]}, across the ${store.blocks} blocks.`;
         const EDGE = 44, v = normsOf(i); let lo = 1e9, hi = -1e9; for (let b = 0; b < store.blocks; ++b) for (let f = 0; f < STREAMS; ++f) { const y = Math.log2(Math.max(1e-6, v[b * (STREAMS + 1) + f])); lo = Math.min(lo, y); hi = Math.max(hi, y); } lo = Math.floor(lo); hi = Math.ceil(hi + 0.01); const x = b => EDGE + b / (store.blocks - 1) * (w - EDGE - 8), y = z => 8 + (hi - z) / (hi - lo) * (h - 32), every = Math.max(1, Math.ceil((hi - lo) / 6));
-        g.font = font(11); for (let z = lo; z <= hi; z += every) { g.strokeStyle = color.line; g.lineWidth = 1; g.beginPath(); g.moveTo(EDGE, y(z)); g.lineTo(w, y(z)); g.stroke(); g.fillStyle = color.faint; g.textAlign = "right"; g.fillText(z < -3 ? `1/${2 ** -z}` : n3(2 ** z), EDGE - 6, y(z) + 4); } g.textAlign = "center"; for (const b of ticks()) if (b < store.blocks) g.fillText(b, x(b), h - 8); g.textAlign = "left";
+        g.font = font(11); for (let z = lo; z <= hi; z += every) { g.strokeStyle = color.line; g.lineWidth = 1; g.beginPath(); g.moveTo(EDGE, y(z)); g.lineTo(w, y(z)); g.stroke(); g.fillStyle = color.faint; g.textAlign = "right"; g.fillText(z < -3 ? `1/${2 ** -z}` : n3(2 ** z), EDGE - 6, y(z) + 4); } g.textAlign = "center"; for (const b of ticks(store.blocks)) if (b < store.blocks) g.fillText(b, x(b), h - 8); g.textAlign = "left";
         flows.forEach((f, k) => { g.beginPath(); for (let b = 0; b < store.blocks; ++b) { const p = [x(b), y(Math.log2(Math.max(1e-6, v[b * (STREAMS + 1) + k])))]; b ? g.lineTo(...p) : g.moveTo(...p); } g.strokeStyle = f.color; g.lineWidth = 2; g.lineJoin = "round"; g.stroke(); });
     }
     const find = (x, y) => { if (!place) return null; const i = Math.round(mode === "map" ? place.from + (x - place.x(place.from)) / place.step : place.to - (place.x(place.to) - x) / place.step), b = place.row(y); return i >= place.from && i <= place.to && b >= 0 && b < store.blocks ? { i, b } : null; };

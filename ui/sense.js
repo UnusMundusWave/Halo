@@ -9,6 +9,8 @@ export const light = h => rgb(h).map(x => x / 255);
 export const families = [color.blue, color.orange, color.aqua, color.yellow, color.magenta, color.other], hues = families.map(light), white = [0.91, 0.93, 0.95];
 /// Same order as the block kinds, and what follows the mixer.
 export const pushes = { gdp: { name: "GDP mixer", color: color.blue }, mqa: { name: "attention", color: color.orange }, experts: { name: "experts", color: color.aqua }, ffn: { name: "dense FFN", color: color.yellow } };
+/// Those this model has, in the same order.
+export const pushesOf = () => { const v = new Set(store.kinds.flatMap((k, b) => k === 3 || k === 5 ? [pushOf(b * 2)] : [pushOf(b * 2), pushOf(b * 2 + 1)])); return Object.values(pushes).filter(p => v.has(p)); };
 export const pushOf = k => { const kind = store.kinds[k >> 1]; return k & 1 ? (kind < 2 ? pushes.experts : pushes.ffn) : kind === 1 || kind > 3 ? pushes.mqa : pushes.gdp; };
 
 let bridge = null; const waiting = new Set(); export function join(b) { bridge = b; }
@@ -30,7 +32,7 @@ export const shot = (kind, i) => bridge.shot(kind, i);
 /// Panel shown over a view until the study is there, and the galaxy too when `stars` is true.
 export function gate(what, stars = false) {
     const bar = el("progress", { max: 1, value: 0 }), text = el("p", {}), go = el("button", { type: "button", class: "primary", onclick: () => sense.state === "done" ? wantStars() : wantStudy() }, "Run the study"), box = el("div", { class: "gate" }, el("h2", {}, "Study of meaning"), el("p", {}, what), text, bar, go);
-    return { box, draw() { const read = sense.state === "done", on = !read || (stars && sense.starry !== "done"); box.hidden = !on; if (!on) return false; if (stars && read && sense.starry === "none") wantStars(); const run = read ? sense.starry === "running" : sense.state === "running"; bar.hidden = !run; go.hidden = run; go.disabled = !store.kinds.length; bar.value = sense.total ? sense.done / sense.total : 0; text.textContent = run ? `${read ? "The engine reads the words of the galaxy" : "The engine reads the texts of the study, one by one"}: ${n0(sense.done)} out of ${n0(sense.total)}.` : sense.error ? `The study did not finish. ${sense.error}` : "The engine will read about 240 words and short sentences. The current conversation is then read again."; return true; } };
+    return { box, draw() { if (!store.meaning) { box.hidden = true; return false; } const read = sense.state === "done", on = !read || (stars && sense.starry !== "done"); box.hidden = !on; if (!on) return false; if (stars && read && sense.starry === "none") wantStars(); const run = read ? sense.starry === "running" : sense.state === "running"; bar.hidden = !run; go.hidden = run; go.disabled = !store.kinds.length; bar.value = sense.total ? sense.done / sense.total : 0; text.textContent = run ? `${read ? "The engine reads the words of the galaxy" : "The engine reads the texts of the study, one by one"}: ${n0(sense.done)} out of ${n0(sense.total)}.` : sense.error ? `The study did not finish. ${sense.error}` : "The engine will read about 240 words and short sentences. The current conversation is then read again."; return true; } };
 }
 /// Place of words in the common basis; undefined until it comes.
 const places = new Map(), asked = new Set(); let busy = false;

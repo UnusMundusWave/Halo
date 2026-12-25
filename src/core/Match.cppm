@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — match: is a model computed as its reference implementation does? tools/reference.py writes what the reference finds on a few texts; this reads it and compares.
+// Halo — match: is a model computed as its reference implementation does? The tools/reference_*.py write what the reference finds on a few texts; this reads it and compares.
 // A model enters Halo when this passes: tokens, likeliest words, state after every write, attention, and the words it writes without chance.
 module;
 #include <algorithm>

@@ -16,6 +16,10 @@ export const color = { blue: "#338ced", orange: "#e76624", aqua: "#00a888", yell
 export const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 /// Block kinds, in the fixed order of the palette.
 export const kinds = [{ name: "GDP + experts", color: color.blue }, { name: "attention + experts", color: color.orange }, { name: "GDP + FFN", color: color.aqua }, { name: "GDP only", color: color.yellow }, { name: "attention + FFN", color: color.magenta }, { name: "attention only", color: color.violet }];
+/// The blocks named on an axis, out of n.
+export const ticks = n => { const step = n > 24 ? 10 : 4, v = []; for (let b = 0; b < n - step / 2; b += step) v.push(b); return [...v, n - 1]; };
+/// What this model calls its recurrent part.
+export const nameMemory = name => { ["+ experts", null, "+ FFN", "only"].forEach((end, k) => { if (end) kinds[k].name = `${name} ${end}`; }); };
 /// Those a model has: the legends name no other.
 export const kindsOf = list => [...new Set(list)].sort().map(k => kinds[k]);
 function ramp(stops) { const t = new Uint8ClampedArray(256 * 3); for (let i = 0; i < 256; ++i) { const x = i / 255 * (stops.length - 1), k = Math.min(stops.length - 2, Math.floor(x)), f = x - k, a = rgb(stops[k]), b = rgb(stops[k + 1]); for (let c = 0; c < 3; ++c) t[i * 3 + c] = a[c] + (b[c] - a[c]) * f; } return t; }

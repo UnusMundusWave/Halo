@@ -5,7 +5,7 @@ import { guess, indexOf, seen, store } from "/store.js";
 
 const TONES = ["blue", "orange", "aqua", "yellow", "magenta", "green", "violet"].map(k => color[k]);
 /// The engine names its stages with short words without accents, as the Rust one did.
-const NAMES = { streams: "residual streams", ffn: "dense network", moe: "dense network and experts", mtp: "draft block", "gdp output": "GDP output", probes: "probes (views on)" };
+const NAMES = { streams: "residual streams", ffn: "dense network", moe: "dense network and experts", mtp: "draft block", "gdp output": "GDP output", probes: "probes (views on)", table: "table of word groups", copy: "copies" };
 
 export function create(root) {
     const main = el("div", { class: "plot" }), canvas = el("canvas"), empty = el("div", { class: "empty" }, "Send a message: one bar per cycle will show where the time goes."), side = el("aside", { class: "side" }), key = el("div"), notes = el("p", { class: "note" }, "Time measured by the GPU. The kernels of one stage can overlap: the bars then add up to more than the cycle lasts.");

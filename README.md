@@ -10,6 +10,8 @@ The engine turned out to be very fast: on the machine it was written for, it rea
 
 Halo runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, sixteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
 
+Halo also computes GPT-2 and Qwen3.8 Flash Next, with a probe after every write in the state: [how a model enters](docs/MODELS.md).
+
 Every point, line and colour comes from values the model computed, for that answer or for the lists of words and texts it reads once.
 
 The text and the picture tell the same story. In every view, each word of the answer, and each word of the live ribbon under it, takes the colour of what the view measured for it. A thread joins the word to its place in the picture, and both appear at the same moment.
@@ -32,6 +34,8 @@ The interface runs on simulated data, without the model and without a GPU. The p
 
     halo-mistral ui --demo 1
 
+`--demo gpt2` and `--demo qwen4exp` take the shape of the two other models.
+
 ## Run the model
 
 You need:
@@ -52,6 +56,8 @@ The window opens. An API that speaks the OpenAI and Anthropic formats answers on
 | `halo-mistral gen --text "Hello"` | an answer in the terminal |
 | `halo-mistral bench --prompt 512 --n 128` | speeds |
 | `halo-mistral truth` | do the probes agree with the engine? |
+| `halo-mistral plan` | what each block writes, and where the probes read |
+| `halo-mistral match --ref file` | does Halo compute the model as its published code does? |
 | `halo-mistral galaxy`, `districts`, `meaning` | the figures behind the views |
 
 ## Build
@@ -100,7 +106,7 @@ Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [d
 | Writing, 1 draft | 59.6 | 26.6 |
 | Writing, 2 drafts | 64.6 | 25.4 |
 
-Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs one: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
+Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 
@@ -110,7 +116,7 @@ Halo is the port of a Rust engine by the same author. Its best token is that of 
 
 ## Limits
 
-- One model, one machine, Windows only.
+- Three architectures, one machine, Windows only. Some views only exist for NemoChonk Nano.
 - Text only, one generation at a time.
 - Projections lose most of the information. Each view says how much it keeps.
 - The lists of words and texts behind the axes, the styles and the kinds of text are short, and were written for this project.

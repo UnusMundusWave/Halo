@@ -4,7 +4,7 @@ export const CAP = 8192, LENS = 10, THREADS = 8;
 /// The shape of the model, given by C++ when it is ready. STREAMS: its residual streams; HEADS: those of its attention.
 export let PER = 10, EXPERTS = 512, VOCABULARY = 262144, STREAMS = 3, HEADS = 16;
 export const store = {
-    layers: 28, blocks: 40, kinds: [], units_: [], probes: new Set(), count: 0, visible: 0, chosen: -1, missed: 0, lost: 0, last: 0,
+    layers: 28, blocks: 40, kinds: [], units_: [], probes: new Set(), meaning: true, count: 0, visible: 0, chosen: -1, missed: 0, lost: 0, last: 0,
     run: new Uint32Array(CAP), pos: new Uint32Array(CAP), id: new Uint32Array(CAP), measured: new Uint8Array(CAP), steered: new Uint8Array(CAP), steering: false, experts: null, weights: null, norms: null,
     runs: new Map(), lens: new Map(), steps: [], units: null, expertUnits: null, gdp: null, kept: null, rain: [], cloud: null, where: new Map(), paths: new Map(), threads: new Map(), choices: new Map(), cycles: [], walked: -1,
 };
@@ -30,7 +30,7 @@ export function word(id) { const w = words.get(id); if (w !== undefined) return 
 
 /// `d`: the state of the program, once the model is loaded.
 export function shape(d) {
-    const kinds = d.kinds; PER = d.chosen; EXPERTS = d.experts; VOCABULARY = d.words; STREAMS = d.streams; HEADS = d.heads; store.units_ = d.units; store.probes = new Set(d.probes.split(",")); words.clear(); wanted.clear();
+    const kinds = d.kinds; PER = d.chosen; EXPERTS = d.experts; VOCABULARY = d.words; STREAMS = d.streams; HEADS = d.heads; store.units_ = d.units; store.probes = new Set(d.probes.split(",")); store.meaning = d.meaning; words.clear(); wanted.clear();
     store.kinds = kinds; store.blocks = kinds.length; store.moe = kinds.flatMap((k, i) => k < 2 ? [i] : []); store.layers = store.moe.length;
     store.experts = new Uint16Array(CAP * store.layers * PER).fill(0xffff); store.weights = new Float32Array(CAP * store.layers * PER); store.norms = new Float32Array(CAP * store.blocks * (STREAMS + 1)); forget();
 }

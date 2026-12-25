@@ -43,7 +43,7 @@ public:
              [this](const Job& j) { begins_(j, host.engine()->published()); }) {}
     Description describe() override {
         Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk"}; d.error = host.failure();
-        if (auto* e = host.engine()) { const auto& p = e->plan(); d.ready = true; d.ctx = e->context(); d.drafts = std::min(d.drafts, e->drafts()); d.device = e->device(); d.formats = e->formats(); d.gib = e->gib(); d.experts = p.experts; d.chosen = p.chosen; d.heads = p.heads; d.streams = p.streams; d.probes = p.probes; d.units = p.units; for (usize i = 0; i < p.blocks; ++i) d.kinds.push_back(p.kind(i)); } return d;
+        if (auto* e = host.engine()) { const auto& p = e->plan(); d.ready = true; d.ctx = e->context(); d.drafts = std::min(d.drafts, e->drafts()); d.device = e->device(); d.formats = e->formats(); d.gib = e->gib(); d.experts = p.experts; d.chosen = p.chosen; d.heads = p.heads; d.streams = p.streams; d.probes = p.probes; d.memory = p.memory; d.units = p.units; for (usize i = 0; i < p.blocks; ++i) d.kinds.push_back(p.kind(i)); } return d;
     }
     bool frame(Frame& f) override { const std::scoped_lock l(m_); auto* e = studying_ ? nullptr : host.engine(); return e && e->frame(f); }
     std::vector<u32> tokens(const std::string& s) override { return tok.encode(s, false); }
@@ -88,7 +88,7 @@ public:
 int app::run(const Options& o) {
     Feed* feed = nullptr; const WindowOptions w{.window = o.window, .port = o.uiPort, .root = o.root}; const std::string folder = "recordings";
     if (o.demo) {
-        Demo d(o.pace, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }); Feed f(d, [&](u32 i) { return std::pair{d.word(i), i < 2}; }, folder); feed = &f; return show(f.calls(), w, [&](const Pages& p) { f.open(p); }, [&] { f.close(); });
+        Demo d(o.pace, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }, o.shape); Feed f(d, [&](u32 i) { return std::pair{d.word(i), i < 2}; }, folder); feed = &f; return show(f.calls(), w, [&](const Pages& p) { f.open(p); }, [&] { f.close(); });
     }
     Live live(o, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }); Feed f(live, [&](u32 i) { return std::pair{std::string(live.tok.piece(i)), static_cast<bool>(live.tok.control[i])}; }, folder); feed = &f;
     const Defaults d{.sampling = {o.temp, o.topP, o.minP, 0, o.topK}, .seed = o.seed, .think = o.think, .model = std::filesystem::path(o.model).filename().string(), .id = live.id()};

@@ -12,6 +12,8 @@ A probe copies what the model already computes. It changes no computation: same 
 
 ## Levels
 
+The sizes below are those of NemoChonk Nano. Another model has its own: [docs/MODELS.md](MODELS.md) says where its probes go and which views it can fill.
+
 | Name (`--probes`) | View | Content, per token | Work added on the GPU | Cost per token |
 |---|---|---|---|---|
 | `routes` | Routes, Districts | 28 layers × 10 experts and their weights | two copies per layer | within the noise |

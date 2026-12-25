@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 // Joins the page to C++, the tabs, the ribbon of tokens, and one drawing loop: only the view on screen is drawn, and only its probes run.
-import { $, el, hint, n0, n1, pct, shown } from "/base.js";
+import { $, el, hint, n0, n1, nameMemory, pct, shown } from "/base.js";
 import { CAP, current, forget, indexOf, known, learnAll, oldest, onCloud, onPaths, onSteps, play, seen, shape, store, word, wordsFrom } from "/store.js";
 import * as routes from "/routes.js";
 import * as norms from "/norms.js";
@@ -18,7 +18,7 @@ import * as duel from "/duel.js";
 import * as forks from "/forks.js";
 import * as districts from "/districts.js";
 import * as drafts from "/drafts.js";
-import { join, onDomains, onStars, onStudy, sense, wantSky, wantStudy } from "/sense.js";
+import { join, onDomains, onStars, onStudy, pushes, sense, wantSky, wantStudy } from "/sense.js";
 import * as chat from "/chat.js";
 import * as ink from "/ink.js";
 
@@ -38,7 +38,7 @@ const MODULES = [routes, norms, activations, latent, engine, comet, compass, ste
 MODULES.forEach((m, k) => { const root = el("div", { class: "view", role: "tabpanel", hidden: true }); $("views").append(root); const v = m.create(root, open, look, bridge); v.root = root; v.attach?.(); views.push(v); tabs.push(el("button", { type: "button", role: "tab", onclick: () => show(k) }, v.name)); });
 ORDER.forEach((group, g) => group.forEach((k, i) => { if (g && !i) tabs[k].classList.add("apart"); $("tabs").append(tabs[k]); }));
 /// What each view needs from the probes of the model. The study of the directions, the drafts and the domains are asked apart.
-const NEEDS = [["routes"], ["norms"], ["units"], ["latent", "words"], [], ["path", "words"], ["path"], ["path"], ["choices"], ["attention"], ["path"], ["words"], ["choices"], ["routes"], [], ["path", "words", "choices"]], STUDIED = [6, 7, 10, 13], DRAFTS = 14;
+const NEEDS = [["routes"], ["norms"], ["units"], ["latent", "words"], [], ["path", "words"], ["path"], ["path"], ["words"], ["attention"], ["path"], ["words"], ["choices"], ["routes"], [], ["path", "words", "choices"]], STUDIED = [6, 7, 10, 13], DRAFTS = 14;
 const fits = k => NEEDS[k].every(n => store.probes.has(n)) && (status.meaning || !STUDIED.includes(k)) && (status.drafts > 0 || k !== DRAFTS);
 function fit() { tabs.forEach((t, k) => { t.hidden = !fits(k); }); if (!fits(active)) show(ORDER.flat().find(fits)); }
 function show(k) { active = k; views.forEach((v, i) => { v.root.hidden = i !== k; tabs[i].setAttribute("aria-selected", i === k); tabs[i].tabIndex = i === k ? 0 : -1; }); hint(); look(); paper(true); }
@@ -63,7 +63,7 @@ function paint() {
     const s = $("state"), d = status; let text = "connecting…", wrong = false; if (!linked) { wrong = !!d; text = d ? "disconnected" : "connecting…"; } else if (d) { if (d.error) { text = d.error; wrong = true; } else if (!d.ready) text = d.total ? `loading ${d.done}/${d.total}` : "opening the model…"; else if (bad) { text = bad; wrong = true; } else text = d.busy ? "computing" : "ready"; } s.textContent = text; s.className = wrong ? "bad" : "";
     if (!d) return; $("model").textContent = d.ready && !d.simulated ? `${d.model} · ${d.device} · ${n1(d.gib)} GiB` : d.model; $("simulated").hidden = !d.simulated; talk.ready(linked && d.ready); const limit = [...$("drafts").options]; for (const o of limit) o.disabled = +o.value > d.drafts;
 }
-function onStatus(json) { status = JSON.parse(json); const k = [status.model, ...status.kinds].join(); if (status.ready && k !== kinds) { kinds = k; shape(status); for (const v of views) v.reset(); fit(); asked = ""; look(); wantSky(); learnAll(); } paint(); }
+function onStatus(json) { status = JSON.parse(json); const k = [status.model, ...status.kinds].join(); if (status.ready && k !== kinds) { kinds = k; shape(status); nameMemory(status.memory); pushes.gdp.name = status.memory === "GDP" ? "GDP mixer" : status.memory; for (const v of views) v.reset(); fit(); asked = ""; look(); wantSky(); learnAll(); } paint(); }
 let headAt = 0; function head(now) { if (now - headAt < 250) return; headAt = now; const r = views[4].speed(); $("rate").textContent = r ? `${n1(r)} t/s` : "–"; const v = store.steps.slice(-80).filter(s => s.speculative), p = v.reduce((a, s) => a + s.read - 1, 0); $("accepted").textContent = p ? pct(v.reduce((a, s) => a + s.kept - 1, 0) / p) : "–"; const i = seen() - 1; $("context").textContent = i >= 0 ? `${n0(store.pos[i % CAP] + 1)} / ${n0(status?.ctx ?? 0)}` : "–"; const lost = []; if (store.lost) lost.push(`${n0(store.lost)} steps not read`); if (store.missed) lost.push(`${n0(store.missed)} updates skipped`); $("losses").textContent = lost.join(", "); }
 
 let before = performance.now(); function loop(now) { const dt = Math.min(100, now - before); before = now; try { play(dt); const on = store.kinds.length > 0; if (on) views[active].draw(dt, now); talk.bare(now); ribbon(); if (on) { const focus = views[active].focus?.() ?? null; talk.trace(focus); talk.fork(views[active].fork?.() ?? null); for (const [i, b] of chips) { b.classList.toggle("read", !!focus && i === focus[0]); b.classList.toggle("written", !!focus && i === (focus[1] ?? -1)); } links.draw(views[active], dt, now); } head(now); paper(); } catch (e) { console.error(e); problem(`view: ${e.message}`); } requestAnimationFrame(loop); }

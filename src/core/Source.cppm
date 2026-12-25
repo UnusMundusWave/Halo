@@ -28,7 +28,7 @@ export namespace halo {
 struct Description {
     bool simulated = false, ready = false; std::string model, device, formats, error; usize ctx = 0, drafts = 0, done = 0, total = 0; double gib = 0;
     std::vector<u32> kinds; // of each block: see Plan::kind
-    usize width = 3072, words = 262144, experts = 512, chosen = 10, heads = 16, streams = 3; Signs signs; std::string probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"; std::vector<u32> units; bool meaning = true; // `meaning`: its directions can be studied and steered
+    usize width = 3072, words = 262144, experts = 512, chosen = 10, heads = 16, streams = 3; Signs signs; std::string memory = "GDP"; std::string probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"; std::vector<u32> units; bool meaning = true; // `meaning`: its directions can be studied and steered
 };
 
 class Source {

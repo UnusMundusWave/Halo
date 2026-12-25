@@ -26,6 +26,7 @@ struct Write { usize block; Part part; usize row; };
 /// The shape of a model, read in its file. Nothing in the views may assume another one.
 struct Plan {
     std::string architecture, title; usize width = 0, words = 0, blocks = 0, context = 0, heads = 0, streams = 1, experts = 0, chosen = 0; std::vector<Write> writes;
+    std::string memory = "memory"; // what its recurrent part is called
     std::string probes;       // the levels its probes can give, as `look` names them: a view that needs another one is not shown
     std::vector<u32> units;   // of each block: hidden units of its dense network, none if it has no such network
     /// Points to read: the entry, then one after every write.
