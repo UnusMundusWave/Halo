@@ -15,7 +15,9 @@ export const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
 export const color = { blue: "#338ced", orange: "#e76624", aqua: "#00a888", yellow: "#d28e05", magenta: "#e24d8b", green: "#0aac23", violet: "#9887ef", red: "#eb6263", other: "#5b6778", back: "#070a10", panel: "#0c1119", line: "#1d2736", text: "#e9edf3", soft: "#98a5b6", faint: "#6d7a8c" };
 export const rgb = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
 /// Block kinds, in the fixed order of the palette.
-export const kinds = [{ name: "GDP + experts", color: color.blue }, { name: "attention + experts", color: color.orange }, { name: "GDP + FFN", color: color.aqua }, { name: "GDP only", color: color.yellow }];
+export const kinds = [{ name: "GDP + experts", color: color.blue }, { name: "attention + experts", color: color.orange }, { name: "GDP + FFN", color: color.aqua }, { name: "GDP only", color: color.yellow }, { name: "attention + FFN", color: color.magenta }, { name: "attention only", color: color.violet }];
+/// Those a model has: the legends name no other.
+export const kindsOf = list => [...new Set(list)].sort().map(k => kinds[k]);
 function ramp(stops) { const t = new Uint8ClampedArray(256 * 3); for (let i = 0; i < 256; ++i) { const x = i / 255 * (stops.length - 1), k = Math.min(stops.length - 2, Math.floor(x)), f = x - k, a = rgb(stops[k]), b = rgb(stops[k + 1]); for (let c = 0; c < 3; ++c) t[i * 3 + c] = a[c] + (b[c] - a[c]) * f; } return t; }
 /// Magnitudes: one hue, from the surface to the light.
 export const heat = ramp(["#0b1420", "#0e3d7e", "#1b64be", "#338ced", "#84b9f3", "#e4f0fe"]);

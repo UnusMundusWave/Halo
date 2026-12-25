@@ -3,7 +3,7 @@
 // The position is the gap between the two scores if the model stopped there, so the pushes add up exactly to the final gap.
 import { calm, color, el, fit, hover, n1, pct, shown } from "/base.js";
 import { Camera, Scene, start } from "/gl.js";
-import { CAP, LENS, followed, indexOf, known, learned, measured, store, word } from "/store.js";
+import { VOCABULARY, CAP, LENS, followed, indexOf, known, learned, measured, store, word } from "/store.js";
 import { free, label, light, pushOf, pushes, white } from "/sense.js";
 import { before, clamp, keep, mix, spot } from "/ink.js";
 
@@ -12,7 +12,7 @@ export function create(root) {
     const main = el("div", { class: "plot" }), canvas = el("canvas"), over = el("canvas", { class: "over" }), empty = el("div", { class: "empty" }, "Send a message: at each token, the two best words will fight for the next place."), title = el("h2"), about = el("p", { class: "note" }), rivals = el("div", { class: "row" }), bars = el("div", { class: "axes" }), list = el("ol", { class: "words" }), again = el("button", { type: "button", onclick: () => { clock = 0; } }, "Play again"), side = el("aside", { class: "side" });
     main.append(canvas, over, empty); side.append(el("div", {}, title, about), rivals, el("h2", {}, "Who pushed"), bars, el("h2", {}, "Hardest pushes"), list, again, el("h2", {}, "How to read this view"), el("p", { class: "note" }, "The ball crosses the 80 half blocks. Each beam is one of them, in the colour of its kind of computation; its length is the strength of the push. On the pink side, the word of the model leads; on the grey side, its rival. The pushes add up exactly to the final gap. In the first blocks the state is not yet written in the language of the words: a push there says little about the choice. This is an account of the computation, not a proof of cause."));
     root.append(main, side); root.classList.add("with-side"); const camera = new Camera(-0.5, 0.52, 5.9); camera.attach(main); const gl = start(canvas), scene = gl && new Scene(gl); let clock = 0, token = -1, rival = 1, duel = null, spots = [], tag = "", rolling = null;
-    const next = i => i >= 0 && known(i) ? indexOf(store.run[i % CAP], store.pos[i % CAP] + 1) : -1, full = map => ({ has: i => map.has(i) && map.get(i).goals[0] < 262144 && map.get(i).pulls.length > 0 });
+    const next = i => i >= 0 && known(i) ? indexOf(store.run[i % CAP], store.pos[i % CAP] + 1) : -1, full = map => ({ has: i => map.has(i) && map.get(i).goals[0] < VOCABULARY && map.get(i).pulls.length > 0 });
     /// Gap after each half block, and what each one added.
     function build(i, against) {
         const p = store.paths.get(i), n = p.blocks * 2, gap = Array.from({ length: n }, (_, k) => p.pulls[k] - p.pulls[against * n + k]), push = gap.map((g, k) => k ? g - gap[k - 1] : g); let since = n - 1; while (since > 0 && gap[since - 1] > 0) --since;

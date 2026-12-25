@@ -1,5 +1,5 @@
 // Author: UnusMundusWave
-// View 1. Every point is an expert: 28 layers of 512. Those the router chooses light up and fade; the path of a token joins its experts from layer to layer.
+// View 1. Every point is an expert, layer after layer. Those the router chooses light up and fade; the path of a token joins its experts from layer to layer.
 import { calm, choice, color, el, figure, fit, font, hover, kinds, legend, n0, pct, shown } from "/base.js";
 import { Camera, buffer, layout, program, project, refill, resize, start } from "/gl.js";
 import { CAP, EXPERTS, PER, ROUTES, current, expertsOf, has, known, oldest, seen, store, weightsOf, word } from "/store.js";
@@ -30,7 +30,7 @@ export function create(root, open, changed, bridge) {
     // --- side panel ---
     const touched = figure("experts chosen so far"), half = figure("experts for half of the choices"), shared = figure("experts shared with the previous token"), title = el("h2"), about = el("p", { class: "note" }), bars = el("canvas", { style: "height:92px" }), layerPick = el("select", { onchange: () => { layer = +layerPick.value; } }), who = el("div", { style: "display:grid;gap:8px" }), a = el("select", { onchange: () => { compare[0] = +a.value; } }), b = el("select", { onchange: () => { compare[1] = +b.value; } });
     let recording = false; const saved = el("p", { class: "note" }, "Writes a localmind.routes file: the experts and the positions, no text and no weights."), record = el("button", { type: "button", onclick: async () => { const r = await bridge.record(!recording); if (r.startsWith("error")) { saved.textContent = r; return; } recording = !recording; record.textContent = recording ? "Stop recording" : "Record the routes"; saved.textContent = recording ? `Recording to ${r}` : `Recording done: ${r}.`; } }, "Record the routes");
-    let layer = -1; side.append(el("div", {}, title, about), el("div", { class: "figures" }, touched, half, shared), el("div", { style: "display:grid;gap:7px" }, el("h2", {}, "Use of the 512 experts"), layerPick, bars), who, el("div", { style: "display:grid;gap:7px" }, el("h2", {}, "Compare two requests"), a, b, legend([{ name: "mostly the first", color: color.blue }, { name: "mostly the second", color: color.red }])), el("div", { style: "display:grid;gap:7px" }, el("h2", {}, "Keep the routes"), record, saved));
+    let layer = -1; side.append(el("div", {}, title, about), el("div", { class: "figures" }, touched, half, shared), el("div", { style: "display:grid;gap:7px" }, el("h2", {}, "Use of the experts"), layerPick, bars), who, el("div", { style: "display:grid;gap:7px" }, el("h2", {}, "Compare two requests"), a, b, legend([{ name: "mostly the first", color: color.blue }, { name: "mostly the second", color: color.red }])), el("div", { style: "display:grid;gap:7px" }, el("h2", {}, "Keep the routes"), record, saved));
 
     let energy, usage, tower, plan, gpu, done = 0, wasRuns = "", drawnPath = -2, pathCount = 0, matrix = null, box = { w: 1, h: 1 };
     function build() {
@@ -57,7 +57,7 @@ export function create(root, open, changed, bridge) {
         histogram(of);
     }
     function histogram(of) {
-        const { g, w, h } = fit(bars), sums = layer < 0 ? new Uint32Array(EXPERTS) : of; if (layer < 0) for (let k = 0; k < of.length; ++k) sums[k % EXPERTS] += of[k]; const groups = 128, v = new Float32Array(groups); for (let e = 0; e < EXPERTS; ++e) v[e >> 2] += sums[e]; const top = Math.max(1, ...v), step = w / groups;
+        const { g, w, h } = fit(bars), sums = layer < 0 ? new Uint32Array(EXPERTS) : of; if (layer < 0) for (let k = 0; k < of.length; ++k) sums[k % EXPERTS] += of[k]; const groups = Math.min(128, EXPERTS), v = new Float32Array(groups); for (let e = 0; e < EXPERTS; ++e) v[Math.floor(e * groups / EXPERTS)] += sums[e]; const top = Math.max(1, ...v), step = w / groups;
         for (let k = 0; k < groups; ++k) { const y = v[k] / top * (h - 18); g.fillStyle = color.blue; g.fillRect(k * step, h - 16 - y, Math.max(1, step - 0.7), y); } g.fillStyle = color.faint; g.font = font(11); g.fillText("0", 0, h - 3); g.textAlign = "right"; g.fillText("expert 511", w, h - 3); g.textAlign = "left";
     }
     function nearest(x, y) { if (!matrix) return null; let best = 13 * 13, found = null; const p = flat > 0.5 ? plan : tower; for (let k = 0; k < energy.length; ++k) { const [u, v, q] = project(matrix, p[k * 3], p[k * 3 + 1], p[k * 3 + 2], box.w, box.h); if (q <= 0) continue; const d = (u - x) ** 2 + (v - y) ** 2 - (energy[k] > 0.2 ? 30 : 0); if (d < best) { best = d; found = k; } } return found; }
@@ -71,7 +71,7 @@ export function create(root, open, changed, bridge) {
     function labels() {
         const { g, w, h } = fit(over); if (!matrix || !store.count) return; g.font = font(11.5); g.textBaseline = "middle";
         if (flat > 0.6) { g.globalAlpha = (flat - 0.6) / 0.4; for (let l = 0; l < store.layers; ++l) { const o = l * EXPERTS * 3, [x, y] = project(matrix, plan[o], plan[o + 1] + 0.085, 0, w, h); g.fillStyle = color.soft; g.fillText(`Layer ${l}`, x + 1, y); g.fillStyle = kinds[store.kinds[store.moe[l]]].color; g.fillRect(x - 8, y - 4, 4, 8); } }
-        else if (flat < 0.4) { g.globalAlpha = 1 - flat / 0.4; g.textAlign = "right"; let edge = -1e9; for (let l = 0; l < store.layers; l += 3) { let x = 1e9, y = 0; for (const e of [0, 31, 480, 511]) { const o = (l * EXPERTS + e) * 3, q = project(matrix, tower[o], tower[o + 1], tower[o + 2], w, h); if (q[0] < x) [x, y] = q; } if (Math.abs(y - edge) < 13) continue; edge = y; g.fillStyle = color.soft; g.fillText(`layer ${l}`, x - 12, y); } g.textAlign = "left"; }
+        else if (flat < 0.4) { g.globalAlpha = 1 - flat / 0.4; g.textAlign = "right"; let edge = -1e9; for (let l = 0; l < store.layers; l += 3) { let x = 1e9, y = 0; for (const e of [0, 31, EXPERTS - 32, EXPERTS - 1]) { const o = (l * EXPERTS + e) * 3, q = project(matrix, tower[o], tower[o + 1], tower[o + 2], w, h); if (q[0] < x) [x, y] = q; } if (Math.abs(y - edge) < 13) continue; edge = y; g.fillStyle = color.soft; g.fillText(`layer ${l}`, x - 12, y); } g.textAlign = "left"; }
         g.globalAlpha = 1; if (picked !== null) { const p = flat > 0.5 ? plan : tower, [x, y] = project(matrix, p[picked * 3], p[picked * 3 + 1], p[picked * 3 + 2], w, h); g.strokeStyle = color.text; g.lineWidth = 1.5; g.beginPath(); g.arc(x, y, 8, 0, 7); g.stroke(); }
     }
     // --- the words that take the same way as the current one ---

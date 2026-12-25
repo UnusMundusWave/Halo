@@ -9,7 +9,7 @@ export const light = h => rgb(h).map(x => x / 255);
 export const families = [color.blue, color.orange, color.aqua, color.yellow, color.magenta, color.other], hues = families.map(light), white = [0.91, 0.93, 0.95];
 /// Same order as the block kinds, and what follows the mixer.
 export const pushes = { gdp: { name: "GDP mixer", color: color.blue }, mqa: { name: "attention", color: color.orange }, experts: { name: "experts", color: color.aqua }, ffn: { name: "dense FFN", color: color.yellow } };
-export const pushOf = k => { const kind = store.kinds[k >> 1]; return k & 1 ? (kind < 2 ? pushes.experts : pushes.ffn) : kind === 1 ? pushes.mqa : pushes.gdp; };
+export const pushOf = k => { const kind = store.kinds[k >> 1]; return k & 1 ? (kind < 2 ? pushes.experts : pushes.ffn) : kind === 1 || kind > 3 ? pushes.mqa : pushes.gdp; };
 
 let bridge = null; const waiting = new Set(); export function join(b) { bridge = b; }
 export async function wantSky() { if (sense.sky || !store.kinds.length) return; sense.sky = { ids: [], words: [], groups: [], points: [] }; const t = await bridge.sky(); if (t.startsWith("error")) { sense.sky = null; return; } sense.sky = JSON.parse(t); }
