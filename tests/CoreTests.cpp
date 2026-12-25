@@ -112,6 +112,7 @@ const Scenario stops{"Texts that stop the answer", [] {
 const Scenario choice{"Choice of the next token", [] {
     given("five tokens with their scores", [&] {
         const std::vector<float> l{1, 5, 4.9f, 4.8f, 0}; const auto seen = [&](const Sampling& s) { std::set<u32> all; Rng r(3); for (int i = 0; i < 400; ++i) all.insert(sample(l, s, r)); return all; };
+        then("a seed gives the same draws each time, and its neighbour others", [&] { const auto draws = [&](u64 seed) { std::vector<u32> v; Rng r(seed); for (int i = 0; i < 40; ++i) v.push_back(sample(l, {1}, r)); return v; }; std::set<std::vector<u32>> all; for (u64 s = 0; s < 16; ++s) { all.insert(draws(s)); expect(draws(s) == draws(s), "the same"); } expect(all.size() == 16, std::to_string(all.size()) + " sequences for 16 seeds"); });
         then("top_k keeps the best ones only", [&] { expect(seen({1, 1, 0, 1, 1}) == std::set<u32>{1}, "one"); expect(seen({1, 1, 0, 1, 2}) == std::set<u32>{1, 2}, "two"); expect(seen({1, 1, 0, 1, 0}).size() >= 4, "no limit"); });
         then("the penalties weigh on what was said, and on nothing else", [&] {
             const auto after = [&](const Sampling& s, std::vector<u32> said) { Said c(s, {}); for (const u32 t : said) c.add(t); auto w = l; c.weigh(w); return w; }; const auto a = after({.repeat = 2}, {1, 1}), b = after({.presence = 1, .frequency = 0.5f}, {1, 1, 2});

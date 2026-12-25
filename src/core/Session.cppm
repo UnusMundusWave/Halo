@@ -47,7 +47,8 @@ private:
 };
 class Rng {
 public:
-    explicit Rng(u64 s) : s_((s ^ 0x9E3779B97F4A7C15ull) | 1) {}
+    /// Every bit of the seed counts: two neighbours give two unrelated sequences.
+    explicit Rng(u64 s) { s += 0x9E3779B97F4A7C15ull; s = (s ^ (s >> 30)) * 0xBF58476D1CE4E5B9ull; s = (s ^ (s >> 27)) * 0x94D049BB133111EBull; s ^= s >> 31; s_ = s ? s : 1; }
     float next() { s_ ^= s_ << 13; s_ ^= s_ >> 7; s_ ^= s_ << 17; return static_cast<float>(s_ >> 40) / static_cast<float>(1ull << 24); }
 private:
     u64 s_;
