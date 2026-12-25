@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// Adds the convolution over the tokens 0, 3, 6 and 9 places back.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 conv; V4 past; VW o; uint pos, rows, ch; } p;
+void main() {
+    const uint t = gl_WorkGroupID.y, c = gl_WorkGroupID.x * 64 + LANE, n = p.pos + t; if (c >= p.ch / 4) return; vec4 v = vec4(0); mat4 w; [[unroll]] for (uint i = 0; i < 4; i++) w[i] = p.conv.v[c * 4 + i];
+    [[unroll]] for (uint i = 0; i < 4; i++) { const uint back = (3 - i) * 3; if (n >= back) v += vec4(w[0][i], w[1][i], w[2][i], w[3][i]) * p.past.v[(n - back) % p.rows * (p.ch / 4) + c]; }
+    p.o.v[t * (p.ch / 4) + c] += v / (1 + exp(-v));
+}

@@ -25,12 +25,12 @@ export namespace halo {
 
 /// `topK`: 0 for no limit. The penalties look at what the answer has said, not at the prompt: `repeat` at its last 64 tokens, the two others at all of them.
 struct Sampling { float temp = 0, topP = 1, minP = 0; u64 seed = 1; usize topK = 0; float repeat = 1, presence = 0, frequency = 0; bool weighs() const { return repeat != 1 || presence != 0 || frequency != 0; } };
-/// The reasoning before the answer. `lead` is read after the prompt and never told; past `budget` tokens of reasoning, `close` comes next whatever the model wanted.
-struct Thought { std::vector<u32> lead; u32 open = ~0u, close = ~0u; usize budget = ~usize{0}; };
+/// The reasoning before the answer. `lead` is read after the prompt and never told; `begun`: the prompt already opened it. Past `budget` tokens of reasoning, `close` comes next whatever the model wanted.
+struct Thought { std::vector<u32> lead; u32 open = ~0u, close = ~0u; usize budget = ~usize{0}; bool begun = false; };
 /// What the answer has said so far. Every chosen token goes through it, in the order of the text.
 class Said {
 public:
-    Said(const Sampling& s, const Thought& t) : s_(s), open_(t.open), close_(t.close), budget_(t.budget) {}
+    Said(const Sampling& s, const Thought& t) : s_(s), open_(t.open), close_(t.close), budget_(t.budget), thinking_(t.begun) {}
     /// The token that must come next, when the model has no choice.
     std::optional<u32> forced() const { return thinking_ && thought_ >= budget_ ? std::optional(close_) : std::nullopt; }
     void add(u32 t) {
@@ -43,7 +43,7 @@ public:
     }
 private:
     static constexpr usize LAST = 64;
-    Sampling s_; u32 open_, close_; usize budget_, thought_ = 0; bool thinking_ = false; std::map<u32, u32> count_; std::deque<u32> last_;
+    Sampling s_; u32 open_, close_; usize budget_, thought_ = 0; bool thinking_; std::map<u32, u32> count_; std::deque<u32> last_;
 };
 class Rng {
 public:

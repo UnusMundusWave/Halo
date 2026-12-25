@@ -18,7 +18,7 @@ option(HALO_UI "Build the WebFront interface" ON)
 
 add_library(halo_core STATIC)
 target_sources(halo_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src/core FILES
-    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Model.cppm src/core/Gpt2.cppm src/core/Engine.cppm
+    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Model.cppm src/core/Gpt2.cppm src/core/Qwen.cppm src/core/Engine.cppm src/core/Models.cppm
     src/core/Session.cppm src/core/Match.cppm src/core/Reference.cppm src/core/Parity.cppm src/core/Bench.cppm src/core/Host.cppm src/core/Ask.cppm src/core/Server.cppm src/core/Pca.cppm src/core/Sense.cppm src/core/Galaxy.cppm src/core/Districts.cppm src/core/Study.cppm src/core/Source.cppm src/core/Demo.cppm src/core/Watch.cppm)
 target_include_directories(halo_core PRIVATE src/core "$ENV{VULKAN_SDK}/Include")
 target_compile_options(halo_core PUBLIC /utf-8 /arch:AVX2 /EHsc PRIVATE /W4 /wd4456 /wd4702 /wd4505 /O2)
@@ -30,7 +30,9 @@ halo_add_shaders(halo_core
     gemmreg|gemm_reg gemmreg|gemm_real|-DREAL|-DRB=1 gdp_batch|gdp_batch gdp_ring|gdp_ring mqa_wave|mqa_wave layernorm|layernorm_h|-DYH=1
     moereg|moe_up_reg moereg|moe_down_reg|-DDOWN
     embed|embed argmax|argmax cat|cat mix|mix copy|copy sign_head|sign_head sign_best|sign_best
-    probe/norm|probe_norm probe/units|probe_units probe/state|probe_state probe/best|probe_best probe/attention|probe_attention steer|steer)
+    probe/norm|probe_norm probe/units|probe_units probe/state|probe_state probe/best|probe_best probe/attention|probe_attention steer|steer
+    qwen/mat|mat1 qwen/mat|mat4|-DNT=4 qwen/expert_up|expert_up qwen/expert_down|expert_down qwen/expert_sum|experts_sum qwen/glu|glu qwen/route|qwen_route qwen/start|start qwen/streams|streams qwen/read|read
+    qwen/memory_in|memory_in qwen/memory|memory qwen/memory_out|memory_out qwen/attention_in|attention_in qwen/attention|attention qwen/index_in|index_in qwen/index_key|index_key qwen/index_pick|index_pick qwen/table|table qwen/table_conv|table_conv)
 
 add_executable(halo-mistral src/Main.cpp src/utf8.manifest)
 target_link_libraries(halo-mistral PRIVATE halo_core ws2_32)

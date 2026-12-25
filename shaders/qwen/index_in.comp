@@ -1,0 +1,12 @@
+#version 460
+// Author: UnusMundusWave
+// Indexer: its four queries at unit size, turned by their position; its raw key goes to the cache.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F y; F qn; F turn; F q; F raw; uint pos, ys; } p;
+float unit(uint b, uint i, float n) { return p.y.v[b + i] * n * p.qn.v[i]; }
+void main() {
+    const uint g = gl_WorkGroupID.x, t = gl_WorkGroupID.y, l = LANE, b = t * p.ys + g * 128; const vec2 v = vec2(p.y.v[b + l], p.y.v[b + 64 + l]);
+    if (g == 4) { p.raw.v[(p.pos + t) * 128 + l] = v.x; p.raw.v[(p.pos + t) * 128 + 64 + l] = v.y; return; }
+    const float n = inversesqrt(subgroupAdd(dot(v, v)) / 128 + 1e-6), c = p.turn.v[(p.pos + t) * 64 + l % 32], s = p.turn.v[(p.pos + t) * 64 + 32 + l % 32], a = unit(b, l, n), o = unit(b, l ^ 32, n);
+    p.q.v[(t * 4 + g) * 128 + l] = l < 32 ? a * c - o * s : a * c + o * s; p.q.v[(t * 4 + g) * 128 + 64 + l] = unit(b, 64 + l, n);
+}

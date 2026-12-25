@@ -1,0 +1,12 @@
+#version 460
+// Author: UnusMundusWave
+// y = W x.
+#include "c.glsl"
+#include "w.glsl"
+layout(constant_id = 2) const uint ACT = 0; // 1: silu(y / 4)
+layout(push_constant, scalar) uniform P { W4 w; V4 x; F y; uint R, T, xs, ys; } p;
+void main() {
+    const uint tile = gl_WorkGroupID.x, t0 = gl_WorkGroupID.y * NT, row = tile * 64 + LANE; uint xi[NT]; [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = min(t0 + t, p.T - 1) * p.xs / 4;
+    float r[NT]; r = product(p.w, tile * 64 * ROW + LANE, p.x, xi);
+    if (row < p.R) [[unroll]] for (uint t = 0; t < NT; t++) if (t0 + t < p.T) { float v = r[t]; if (ACT == 1) { v *= 0.25; v = v / (1 + exp(-v)); } p.y.v[(t0 + t) * p.ys + row] = v; }
+}

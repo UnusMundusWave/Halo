@@ -1,0 +1,14 @@
+#version 460
+// Author: UnusMundusWave
+// The ten best experts of a token, and their shares: softmax over the ten.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F g; U ids; F share; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, l = LANE; float s[8], w[10], sum = 0, top = 0; [[unroll]] for (uint i = 0; i < 8; i++) s[i] = p.g.v[t * 512 + i * 64 + l];
+    for (uint r = 0; r < 10; r++) {
+        float m = -1e38; uint k = 0; [[unroll]] for (uint i = 0; i < 8; i++) if (s[i] > m) { m = s[i]; k = i; }
+        const float best = subgroupMax(m); const uint e = subgroupMin(m == best ? k * 64 + l : 0xFFFFu); if ((e & 63) == l) s[e / 64] = -1e38;
+        if (r == 0) top = best; w[r] = exp(best - top); sum += w[r]; if (l == 0) p.ids.v[t * 10 + r] = e;
+    }
+    if (l < 10) p.share.v[t * 10 + l] = w[l] / sum;
+}

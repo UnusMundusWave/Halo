@@ -46,13 +46,13 @@ struct Thread { u32 pos; float weight; std::array<float, 3> along; };
 /// One step, as the reader receives it. Rows of tokens are in order; those from `accepted` on are drafts that the engine refused.
 struct Frame {
     static constexpr usize UNITS = 32, EXPERT_UNITS = 8, LENS = 10, HEADS = 16, THREADS = 8;
-    u64 seq = 0; usize pos = 0, t = 0, accepted = 0, layers = 0, blocks = 0, width = 3072, heads = HEADS; bool speculative = false; ProbeLevels levels; StepInfo info; std::vector<u32> tokens;
+    u64 seq = 0; usize pos = 0, t = 0, accepted = 0, layers = 0, blocks = 0, width = 3072, heads = HEADS, streams = 3; bool speculative = false; ProbeLevels levels; StepInfo info; std::vector<u32> tokens;
     std::vector<u32> experts; std::vector<float> weights; // [MoE layer][token][10]
-    std::vector<float> norms;                             // [block][token][RMS of the three flows, L2 norm]
+    std::vector<float> norms;                             // [block][token][RMS of each stream, then the L2 norm]
     std::vector<Unit> units, expertUnits;                 // [row][32] ; [row][rank][8]
     std::vector<float> gdp;                               // [row][24 heads][64 lines]
     std::vector<u32> kept;                                // [row][2048] positions kept by the indexer; empty when it keeps everything
-    std::vector<float> latent;                            // [token][3072], normalised as the head reads it
+    std::vector<float> latent; usize latentFrom = 0;      // [token from `latentFrom`][width], normalised as the head reads it
     std::vector<Unit> lens; usize lensToken = 0;          // [block][10] words and their log-probability
     std::vector<Unit> choices; usize choiceFrom = 0;      // [token from `choiceFrom`][10] the likeliest words to follow it and their log-probability
     std::vector<float> path;                              // of `lensToken`: [block][after the mixer, after the block][3072], normalised as the head reads them

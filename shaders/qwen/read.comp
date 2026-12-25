@@ -1,0 +1,15 @@
+#version 460
+// Author: UnusMundusWave
+// What a part of the model reads: the mean of the four streams, each value through its gate. With `inject`: how strongly the part will write into each stream.
+#include "c.glsl"
+layout(constant_id = 0) const uint D = 2560;
+layout(push_constant, scalar) uniform P { V4 n; V4 u; V4 inject; VW x; F strength; uint flags; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, Q = D / 4; vec4 a = vec4(0);
+    for (uint i = LANE; i < Q; i += 64) {
+        vec4 m = vec4(0);
+        [[unroll]] for (uint s = 0; s < 4; s++) { const uint b = (t * 4 + s) * Q + i; const vec4 v = p.n.v[b]; m += v / (1 + exp(-p.u.v[b])); if (p.flags != 0) [[unroll]] for (uint r = 0; r < 4; r++) a[r] += dot(v, p.inject.v[(r * 4 + s) * Q + i]); }
+        p.x.v[t * Q + i] = m * 0.25;
+    }
+    if (p.flags != 0) { a = subgroupAdd(a); if (LANE < 4) p.strength.v[t * 4 + LANE] = 2 / (1 + exp(-0.25 * a[LANE])); }
+}

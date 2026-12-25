@@ -15,6 +15,7 @@ module;
 #include <vector>
 export module halo.source;
 import halo.util;
+import halo.tokenizer;
 import halo.json;
 import halo.engine;
 import halo.host;
@@ -26,7 +27,8 @@ export namespace halo {
 
 struct Description {
     bool simulated = false, ready = false; std::string model, device, formats, error; usize ctx = 0, drafts = 0, done = 0, total = 0; double gib = 0;
-    std::vector<u32> kinds; // of each block: 0 GDP+MoE, 1 attention+MoE, 2 GDP+FFN, 3 GDP alone
+    std::vector<u32> kinds; // of each block: see Plan::kind
+    usize width = 3072, words = 262144, experts = 512, chosen = 10, heads = 16, streams = 3; Signs signs; std::string probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"; std::vector<u32> units; bool meaning = true; // `meaning`: its directions can be studied and steered
 };
 
 class Source {

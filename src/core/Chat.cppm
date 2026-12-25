@@ -2,6 +2,7 @@
 //
 // Halo — chat: a request of the OpenAI interface turned into the prompt of the model.
 module;
+#include <optional>
 #include <string>
 export module halo.chat;
 import halo.util;
@@ -14,10 +15,15 @@ export namespace halo {
 
 class Chat {
 public:
-    Chat(const Gguf& g, const Tokenizer& t) : template_(g.text("tokenizer.chat_template")), bos_(t.text({{t.bos}})), eos_(t.text({{t.eos}})) {}
-    std::string render(const Json& b) const { return template_.render(JsonObject{{"messages", b["messages"]}, {"tools", b["tools"]}, {"reasoning_effort", b["reasoning_effort"]}, {"bos_token", bos_}, {"eos_token", eos_}}); }
+    /// A model without a template only continues a text.
+    Chat(const Gguf& g, const Tokenizer& t) : bos_(t.text({{t.bos}})), eos_(t.text({{t.eos}})) { if (g.get("tokenizer.chat_template")) { const auto s = g.text("tokenizer.chat_template"); max_ = s.contains("'max'") || s.contains("\"max\""); template_.emplace(s); } }
+    std::string render(const Json& b) const {
+        if (!template_) { std::string s; if (const auto* a = b["messages"].array()) for (const auto& m : *a) if (const auto* x = m["content"].str()) { if (!s.empty()) s += '\n'; s += *x; } return s; }
+        JsonObject v{{"messages", b["messages"]}, {"tools", b["tools"]}, {"bos_token", bos_}, {"eos_token", eos_}, {"add_generation_prompt", true}}; const auto* effort = b["reasoning_effort"].str(); if (effort) v.emplace_back("reasoning_effort", !max_ && *effort == "max" ? std::string("xhigh") : *effort); else if (max_) v.emplace_back("reasoning_effort", b["reasoning_effort"]);
+        if (const auto* think = b["enable_thinking"].boolean()) v.emplace_back("enable_thinking", *think); return template_->render(v);
+    }
 private:
-    Template template_; std::string bos_, eos_;
+    std::optional<Template> template_; std::string bos_, eos_; bool max_ = false; // the template knows the level “max”
 };
 
 } // namespace halo

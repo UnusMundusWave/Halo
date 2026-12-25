@@ -13,7 +13,7 @@ function(halo_add_shaders target)
         set(spv "${out}/${name}.inc")
         add_custom_command(OUTPUT "${spv}"
             COMMAND "${HALO_GLSLC}" --target-env=vulkan1.3 -O -fshader-stage=compute -I "${CMAKE_CURRENT_SOURCE_DIR}/shaders" ${parts} -mfmt=c "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" -o "${spv}"
-            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/c.glsl" VERBATIM)
+            DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/shaders/${source}.comp" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/c.glsl" "${CMAKE_CURRENT_SOURCE_DIR}/shaders/qwen/w.glsl" VERBATIM)
         list(APPEND files "${spv}")
         string(APPEND table "    static constexpr std::uint32_t ${name}_[] =\n#include \"spirv/${name}.inc\"\n    ;\n    if (n == \"${name}\") return ${name}_;\n")
     endforeach()

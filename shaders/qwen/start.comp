@@ -1,0 +1,7 @@
+#version 460
+// Author: UnusMundusWave
+// Every stream starts from the embedding.
+#include "c.glsl"
+layout(constant_id = 0) const uint D = 2560;
+layout(push_constant, scalar) uniform P { V4 e; VW st; } p;
+void main() { const uint t = gl_WorkGroupID.x; for (uint i = LANE; i < D / 4; i += 64) { const vec4 v = p.e.v[t * D / 4 + i]; [[unroll]] for (uint s = 0; s < 4; s++) p.st.v[(t * 4 + s) * D / 4 + i] = v; } }

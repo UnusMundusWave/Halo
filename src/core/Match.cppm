@@ -7,6 +7,7 @@ module;
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -29,25 +30,42 @@ export namespace halo {
 inline void planCommand(const Plan& p) {
     std::println("{} ({}): {} blocks, a state of {} values, {} words, {} stream{}, {} heads", p.title, p.architecture, p.blocks, p.width, p.words, p.streams, p.streams > 1 ? "s" : "", p.heads);
     if (p.experts) std::println("{} experts per layer, {} at work for a token", p.experts, p.chosen); std::println("{}", p.letters());
-    std::string l; for (const Part k : {Part::Attention, Part::Memory, Part::Dense, Part::Experts}) if (const usize n = p.count(k)) l += std::format("{}{} {}", l.empty() ? "" : ", ", n, name(k)); std::println("{} writes ({}), so {} points to read", p.writes.size(), l, p.points());
+    std::string l; for (const Part k : {Part::Table, Part::Attention, Part::Memory, Part::Dense, Part::Experts}) if (const usize n = p.count(k)) l += std::format("{}{} {}", l.empty() ? "" : ", ", n, name(k)); std::println("{} writes ({}), so {} points to read", p.writes.size(), l, p.points());
+}
+
+/// Writes the experts chosen for every token of the texts: [text][block][token][experts at work]. The reference reads them, to follow the same way at a tie.
+inline void choicesCommand(Model& m, const std::string& texts, const std::string& out) {
+    const auto b = readFile(texts); const auto all = parseJson(std::string(b.begin(), b.end())); ensure(all.array() != nullptr, "{}: a list expected", texts); const usize ten = m.plan().chosen; ensure(ten > 0, "this model has no experts"); JsonArray o; ProbeLevels v; v.routes = true; m.look(v);
+    for (const auto& x : *all.array()) {
+        std::vector<u32> ids; for (const auto& i : *x["ids"].array()) ids.push_back(static_cast<u32>(*i.natural())); m.reset(); std::vector<JsonArray> blocks; Frame f;
+        for (usize i = 0; i < ids.size(); i += m.batch()) { m.step(std::span(ids).subspan(i, std::min(m.batch(), ids.size() - i)), 0); while (m.frame(f)) { blocks.resize(f.layers); for (usize l = 0; l < f.layers; ++l) for (usize n = 0; n < f.t; ++n) { JsonArray e; for (usize k = 0; k < ten; ++k) e.push_back(static_cast<u64>(f.experts[(l * f.t + n) * ten + k])); blocks[l].push_back(std::move(e)); } } }
+        JsonArray w; for (auto& l : blocks) w.push_back(std::move(l)); o.push_back(std::move(w));
+    }
+    m.look({}); const auto s = dump(Json(std::move(o))); std::ofstream(out, std::ios::binary) << s; std::println("{}: the experts of {} texts", out, all.array()->size());
 }
 
 /// Throws when one of the figures leaves its bound. `loose`: largest gap allowed on a log-probability; on a state, relative to its size.
-inline void matchCommand(Model& m, const Tokenizer& t, const std::string& ref, double loose) {
-    const auto b = readFile(ref + ".json"); const auto all = parseJson(std::string(b.begin(), b.end())); ensure(all.array() != nullptr, "{}.json: a list expected", ref); const auto raw = readFile(ref + ".f32"); const auto& p = m.plan(); const usize D = p.width, points = p.writes.size();
-    std::vector<float> want(raw.size() / 4); std::memcpy(want.data(), raw.data(), raw.size()); ensure(want.size() == all.array()->size() * points * D, "{}.f32: {} values, {} expected", ref, want.size(), all.array()->size() * points * D); usize bad = 0, k = 0; const auto natural = [](const Json& j) { std::vector<u32> v; for (const auto& x : *j.array()) v.push_back(static_cast<u32>(*x.natural())); return v; };
+/// The reference gives the tokens, the ten likeliest words, the state after every write, and what is chosen without chance: a text (`greedy`), or the word after each token (`next`, with its `lead` over the second).
+/// With the first blocks only, the states after their writes are compared. `detail`: the gap after each write: the first large one names the part to look at.
+inline void matchCommand(Model& m, const Tokenizer& t, const std::string& ref, double loose, bool detail = false) {
+    const auto b = readFile(ref + ".json"); const auto all = parseJson(std::string(b.begin(), b.end())); ensure(all.array() != nullptr, "{}.json: a list expected", ref); const auto raw = readFile(ref + ".f32"); const auto& p = m.plan(); const usize D = p.width, points = p.writes.size(), texts = all.array()->size();
+    std::vector<float> want(raw.size() / 4); std::memcpy(want.data(), raw.data(), raw.size()); const usize held = want.size() / texts / D; ensure(texts > 0 && want.size() == texts * held * D && held >= points, "{}.f32: {} values for {} texts and {} writes", ref, want.size(), texts, points); const bool whole = held == points; usize bad = 0, k = 0;
+    const auto natural = [](const Json& j) { std::vector<u32> v; if (j.array()) for (const auto& x : *j.array()) v.push_back(static_cast<u32>(*x.natural())); return v; }; const auto real = [](const Json& j) { std::vector<double> v; if (j.array()) for (const auto& x : *j.array()) v.push_back(*x.number()); return v; };
+    const auto layer = std::ranges::find(p.writes, Part::Attention, &Write::part)->block; const auto best = [](std::span<const float> y) { return static_cast<u32>(std::ranges::max_element(y) - y.begin()); };
     for (const auto& x : *all.array()) {
-        const auto ids = natural(x["ids"]), top = natural(x["top"]), greedy = natural(x["greedy"]); const auto& log = *x["log"].array(); const bool cut = t.encode(*x["text"].str(), false) == ids;
-        ProbeLevels v; v.path = v.lens = v.choices = v.norms = true; v.threads = 5; m.look(v); m.reset(); const auto l = m.step(ids, 1); const std::vector<float> y(l.begin(), l.end()); Frame f; ensure(m.frame(f), "the probe returned nothing");
-        const float best = std::ranges::max(y); double z = 0; for (const float a : y) z += std::exp(static_cast<double>(a) - best); double words = 0; for (usize i = 0; i < top.size(); ++i) words = std::max(words, std::abs(y[top[i]] - best - std::log(z) - *log[i].number())); const bool first = std::ranges::max_element(y) - y.begin() == top[0];
-        double state = 0; usize worst = 0; for (usize w = 0; w < points; ++w) { const auto& at = p.writes[w]; const usize half = w > 0 && p.writes[w - 1].block == at.block ? 1 : w + 1 < points && p.writes[w + 1].block == at.block ? 0 : 1; const float *a = &f.path[(at.block * 2 + half) * D], *r = &want[(k * points + w) * D]; double d = 0, n = 0; for (usize i = 0; i < D; ++i) { d += (a[i] - r[i]) * (a[i] - r[i]); n += r[i] * r[i]; } if (const double g = std::sqrt(d / n); g > state) { state = g; worst = w; } }
-        double eye = 0; if (const auto* heads = x["attention"].array(); heads && !f.threads.empty()) for (usize h = 0; h < p.heads; ++h) for (usize i = 0; i < std::min(Frame::THREADS, ids.size()); ++i) { const auto& w = f.threads[h * Frame::THREADS + i]; eye = std::max(eye, std::abs(w.weight - *(*(*heads)[h].array())[w.pos].number())); }
+        const auto ids = natural(x["ids"]), top = natural(x["top"]), greedy = natural(x["greedy"]), next = natural(x["next"]); const auto log = real(x["log"]), lead = real(x["lead"]); const bool cut = t.encode(*x["text"].str(), x["special"].boolean() && *x["special"].boolean()) == ids; const usize step = m.batch();
+        const usize watched = p.architecture == "gpt2" ? 5 : layer; ProbeLevels v; v.path = v.lens = v.choices = v.norms = v.routes = true; v.threads = static_cast<int>(watched); m.look(v); m.reset(); std::vector<float> y; for (usize i = 0; i < ids.size(); i += step) { const auto l = m.step(std::span(ids).subspan(i, std::min(step, ids.size() - i)), 1); y.assign(l.begin(), l.end()); } Frame f; bool got = false; while (m.frame(f)) got = true; ensure(got, "the probe returned nothing");
+        const float high = std::ranges::max(y); double z = 0; for (const float a : y) z += std::exp(static_cast<double>(a) - high); double words = 0; if (whole) for (usize i = 0; i < top.size(); ++i) words = std::max(words, std::abs(y[top[i]] - high - std::log(z) - log[i])); const bool first = !whole || best(y) == top[0];
+        double state = 0; usize worst = 0; std::string gaps; for (usize w = 0; w < points; ++w) { const float *a = &f.path[p.writes[w].row * D], *r = &want[(k * held + w) * D]; double d = 0, n = 0; for (usize i = 0; i < D; ++i) { d += (a[i] - r[i]) * (a[i] - r[i]); n += r[i] * r[i]; } const double g = std::sqrt(d / n); if (!(g <= state)) { state = g; worst = w; } if (detail) gaps += std::format(" {}{}:{:.1g}", name(p.writes[w].part)[0], p.writes[w].block, g); }
+        double eye = 0; if (const auto* heads = x["attention"].array(); heads && !heads->empty() && !f.threads.empty()) for (usize h = 0; h < p.heads; ++h) for (usize i = 0; i < std::min(Frame::THREADS, ids.size()); ++i) { const auto& w = f.threads[h * Frame::THREADS + i]; eye = std::max(eye, std::abs(w.weight - *(*(*heads)[h].array())[w.pos].number())); }
         // the last word of the lens and the choices are read by the probes: they must be the engine's own
-        const bool lens = f.lens[(p.blocks - 1) * Frame::LENS].index == top[0] && f.choices[(ids.size() - 1 - f.choiceFrom) * Frame::LENS].index == top[0]; m.look({}); std::vector<u32> said; Session s(m, 0); s.run(ids, greedy.size(), {}, ~0u, nullptr, [&](u32 i) { said.push_back(i); return true; }); const usize same = static_cast<usize>(std::ranges::mismatch(said, greedy).in1 - said.begin());
-        const bool ok = cut && first && lens && words < loose && state < loose && eye < loose && same == greedy.size(); bad += !ok;
-        std::println("{} {:<34} tokens {}; ten first words within {:.1g}; states within {:.1g} (worst after write {}); attention within {:.1g}; {} of {} words written alike", ok ? "right" : "WRONG", "“" + t.text(std::span(ids).first(std::min<usize>(ids.size(), 7))) + "”", cut ? "alike" : "DIFFERENT", words, state, worst + 1, eye, same, greedy.size()); ++k;
+        const bool lens = f.lens[(p.blocks - 1) * Frame::LENS].index == best(y) && f.choices[(f.choices.size() / Frame::LENS - 1) * Frame::LENS].index == best(y); m.look({}); usize same = 0, asked = 0;
+        if (whole && !greedy.empty()) { std::vector<u32> said; Session s(m, 0); s.run(ids, greedy.size(), {}, ~0u, nullptr, [&](u32 i) { said.push_back(i); return true; }); same = static_cast<usize>(std::ranges::mismatch(said, greedy).in1 - said.begin()); asked = greedy.size(); }
+        if (whole && !next.empty()) { m.reset(); const usize from = ids.size() > 256 ? ids.size() - 64 : 0; for (usize i = 0; i < from; i += step) m.step(std::span(ids).subspan(i, std::min(step, from - i)), 0); for (usize i = from; i < ids.size(); ++i) { const auto l = m.step(std::span(ids).subspan(i, 1), 1); if (lead[i] > loose * 4) { ++asked; same += best(l) == next[i]; } } } // one token at a time, as when it writes; a tie is nobody's mistake
+        const bool ok = cut && first && lens && words < loose && state < loose && eye < loose && same == asked && real(x["apart"]).empty(); bad += !ok;
+        std::println("{} {:<34} tokens {}; ten first words within {:.1g}; states within {:.1g} (worst after write {}); attention within {:.1g}; {} of {} words alike", ok ? "right" : "WRONG", "“" + t.text(std::span(ids).first(std::min<usize>(ids.size(), 7))) + "”", cut ? "alike" : "DIFFERENT", words, state, worst + 1, eye, same, asked); ++k; if (const auto even = real(x["ties"]), off = real(x["apart"]); !even.empty() || !off.empty()) std::println("    experts: {} ties of {} choices, {:.1g} apart at most; {} other disagreements", even.size(), p.count(Part::Experts) * ids.size(), even.empty() ? 0. : std::ranges::max(even), off.size()); if (detail) std::println("   {}", gaps);
     }
-    ensure(bad == 0, "{} text(s) differ from the reference", bad); std::println("the model is computed as its reference does");
+    ensure(bad == 0, "{} text(s) differ from the reference", bad); std::println("{} writes in {} blocks, on {} texts: computed as in the reference", points, p.blocks, texts);
 }
 
 } // namespace halo

@@ -30,7 +30,7 @@ export module halo.feed;
 import halo.util;
 import halo.json;
 import halo.tokenizer;
-import halo.engine;
+import halo.model;
 import halo.session;
 import halo.host;
 import halo.server;
@@ -45,23 +45,24 @@ export namespace halo {
 /// Cuts tokens into pieces of answer or reasoning that never split a character; the page shows them as they come.
 class Pieces {
 public:
+    explicit Pieces(const Signs& s = {}, bool thinking = false) : thinking_(thinking), signs_(s) {}
     struct Piece { u8 kind; std::string text; };
     /// `bytes`: what the token is worth; `control`: it is not text.
     std::optional<Piece> push(u32 id, std::string_view bytes, bool control) {
-        if (id == 34) { thinking_ = true; return {}; } if (id == 35) { thinking_ = false; return {}; } if (control) return {}; buf_ += bytes; usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok && cut) break; n += k; }
+        if (id == signs_.think || id == signs_.thinkEnd) { thinking_ = id == signs_.think; return {}; } if (control) return {}; buf_ += bytes; usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok && cut) break; n += k; }
         if (n == 0) return {}; Piece p{static_cast<u8>(thinking_), utf8Lossy(std::string_view(buf_).substr(0, n))}; buf_.erase(0, n); return p;
     }
 private:
-    bool thinking_ = false; std::string buf_;
+    bool thinking_; Signs signs_; std::string buf_;
 };
 
 class Feed {
 public:
-    static constexpr usize KEEP = 1024, D = Probe::D;
+    static constexpr usize KEEP = 1024;
     static constexpr auto TICK = std::chrono::milliseconds(34), REFINE = std::chrono::milliseconds(400);
     using Control = std::function<std::pair<std::string, bool>(u32)>; // bytes of a token, and whether it is a control token
 
-    Feed(Source& s, Control bytes, std::string folder) : source_(s), bytes_(std::move(bytes)), folder_(std::move(folder)), pca_(D, KEEP) {}
+    Feed(Source& s, Control bytes, std::string folder) : source_(s), bytes_(std::move(bytes)), folder_(std::move(folder)), shape_(s.describe()), D(shape_.width), pca_(D, KEEP) {}
     ~Feed() { close(); }
 
     void open(app::Pages p) { pages_ = std::move(p); thread_ = std::jthread([this](std::stop_token s) { loop(s); }); }
@@ -76,7 +77,7 @@ public:
         return {.status = [this] { return status(); }, .send = [this](const std::string& r) { return guarded([&] { return send(r); }); }, .stop = [this] { const std::scoped_lock l(m_); if (current_) *current_ = true; },
                 .look = [this](const std::string& s) { return guarded([&] { const auto v = levelsOf(s); source_.look(v); const std::scoped_lock l(d_); if (v.threads != aimed_) { aimed_ = v.threads; due_ = true; } if (v.latent != block_) { block_ = v.latent; pca_.clear(); points_.clear(); moved_ = true; } return std::string{}; }); },
                 .drafts = [this](u32 n) { source_.drafts(n); }, .freeze = [this](bool on) { const std::scoped_lock l(d_); pca_.freeze(on); moved_ = true; },
-                .words = [this](const std::vector<u32>& ids) { std::vector<std::string> o; for (const u32 i : ids) o.push_back(i < Probe::VOCAB ? source_.word(i) : std::string("?")); return o; },
+                .words = [this](const std::vector<u32>& ids) { std::vector<std::string> o; for (const u32 i : ids) o.push_back(i < shape_.words ? source_.word(i) : std::string("?")); return o; },
                 .study = [this] { return guarded([&] { return study(); }); }, .sense = [this] { const std::scoped_lock l(d_); return sense_ ? sense_->describe() : std::string{}; }, .sky = [this] { return guarded([&] { return sky(); }); },
                 .places = [this](const std::vector<u32>& ids) { std::vector<float> o; const auto map = common(); for (const u32 i : ids) { const auto p = map ? map->place(direction(i)->data()) : std::array<float, 3>{}; o.insert(o.end(), p.begin(), p.end()); } return o; },
                 .stars = [this](u32 b) { return guarded([&] { return stars(b); }); },
@@ -93,9 +94,9 @@ private:
     struct Word { Vector direction; float length = 0; };
     using Clock = std::chrono::steady_clock;
     struct Notice { std::string json; bool last; }; // something to announce to the page; `last`: only once the whole text is sent
-    Source& source_; Control bytes_; std::string folder_; app::Pages pages_; std::mutex m_, d_, w_; std::shared_ptr<std::atomic<bool>> current_; std::deque<Start> starts_; u32 runs_ = 0, asked_ = 0; std::deque<Notice> events_; app::Text text_; Pieces pieces_; Pca pca_; std::deque<Point> points_; int block_ = -1; bool moved_ = false, stale_ = false; std::unique_ptr<RouteRecording> file_; Clock::time_point recording_;
+    Source& source_; Control bytes_; std::string folder_; const Description shape_; const usize D; app::Pages pages_; std::mutex m_, d_, w_; std::shared_ptr<std::atomic<bool>> current_; std::deque<Start> starts_; u32 runs_ = 0, asked_ = 0; std::deque<Notice> events_; app::Text text_; Pieces pieces_; Pca pca_; std::deque<Point> points_; int block_ = -1; bool moved_ = false, stale_ = false; std::unique_ptr<RouteRecording> file_; Clock::time_point recording_;
     /// Tokens of the last answers asked by the page, so that a branch can start from any of them. Memory only.
-    struct Told { u32 run = 0; usize prompt = 0; Sampling sampling; std::vector<u32> ids; Pieces pieces(usize upTo, const Control& c) const { Pieces p; for (usize i = prompt; i < upTo && i < ids.size(); ++i) { const auto [b, k] = c(ids[i]); p.push(ids[i], b, k); } return p; } };
+    struct Told { u32 run = 0; usize prompt = 0; Sampling sampling; std::vector<u32> ids; Pieces pieces(usize upTo, const Control& c, const Signs& s) const { Pieces p(s, tailOf(std::span(ids).first(prompt), s) == Tail::Open); for (usize i = prompt; i < upTo && i < ids.size(); ++i) { const auto [b, k] = c(ids[i]); p.push(ids[i], b, k); } return p; } };
     std::deque<Told> told_; u32 branches_ = 0; std::shared_ptr<const Districts> districts_; bool sorting_ = false;
     struct Thought { u32 run, pos; std::vector<float> state; std::vector<std::pair<float, usize>> nearest; };
     static constexpr usize TRAIL = 40; std::shared_ptr<const Galaxy> galaxy_; std::unique_ptr<Galaxy::View> view_; std::deque<Thought> thoughts_; std::vector<float> usual_; usize heard_ = 0; u32 heardRun_ = 0, watched_ = 0; bool thinking_ = false;
@@ -106,14 +107,14 @@ private:
     static u32 u(usize x) { return static_cast<u32>(x); }
 
     std::string status() {
-        const auto d = source_.describe(); JsonArray k; for (const u32 x : d.kinds) k.push_back(static_cast<u64>(x)); const std::scoped_lock l(m_, d_);
-        return dump(JsonObject{{"simulated", d.simulated}, {"ready", d.ready}, {"model", d.model}, {"device", d.device}, {"formats", d.formats}, {"error", d.error}, {"ctx", static_cast<u64>(d.ctx)}, {"drafts", static_cast<u64>(d.drafts)}, {"done", static_cast<u64>(d.done)}, {"total", static_cast<u64>(d.total)}, {"gib", d.gib}, {"kinds", std::move(k)}, {"busy", current_ != nullptr}, {"recording", file_ != nullptr}, {"studied", sense_ != nullptr}, {"starry", galaxy_ != nullptr}});
+        const auto d = source_.describe(); JsonArray k, w; for (const u32 x : d.kinds) k.push_back(static_cast<u64>(x)); for (const u32 x : d.units) w.push_back(static_cast<u64>(x)); const std::scoped_lock l(m_, d_);
+        return dump(JsonObject{{"simulated", d.simulated}, {"ready", d.ready}, {"model", d.model}, {"device", d.device}, {"formats", d.formats}, {"error", d.error}, {"ctx", static_cast<u64>(d.ctx)}, {"drafts", static_cast<u64>(d.drafts)}, {"done", static_cast<u64>(d.done)}, {"total", static_cast<u64>(d.total)}, {"gib", d.gib}, {"kinds", std::move(k)}, {"width", static_cast<u64>(d.width)}, {"words", static_cast<u64>(d.words)}, {"experts", static_cast<u64>(d.experts)}, {"chosen", static_cast<u64>(d.chosen)}, {"heads", static_cast<u64>(d.heads)}, {"streams", static_cast<u64>(d.streams)}, {"probes", d.probes}, {"units", std::move(w)}, {"meaning", d.meaning}, {"busy", current_ != nullptr}, {"recording", file_ != nullptr}, {"studied", sense_ != nullptr}, {"starry", galaxy_ != nullptr}});
     }
     /// `request`: an OpenAI conversation with its settings. The run number is the one its events carry.
     std::string send(const std::string& request) {
         const auto b = parseJson(request); const auto d = source_.describe(); ensure(d.ready, "{}", d.error.empty() ? "the model is loading" : d.error); Job j; j.fromPage = true; j.prompt = source_.encode(b); ensure(j.prompt.size() + 5 < d.ctx, "conversation of {} tokens, context of {}", j.prompt.size(), d.ctx);
         const auto f = [&](const char* k, double x) { return static_cast<float>(b[k].number().value_or(x)); }; j.sampling = {f("temperature", 0), f("top_p", 1), f("min_p", 0), b["seed"].natural().value_or(1)}; j.max = b["max_tokens"].natural().value_or(1 << 20); j.eos = source_.eos();
-        const std::scoped_lock l(m_); ensure(!current_, "an answer is already in progress"); current_ = j.cancelled; const u32 n = ++asked_; const usize prompt = j.prompt.size(); told_.push_back({0, prompt, j.sampling, j.prompt}); if (told_.size() > 6) told_.pop_front(); pieces_ = {}; text_ = {}; text_.run = n; auto count = std::make_shared<usize>(prompt);
+        const std::scoped_lock l(m_); ensure(!current_, "an answer is already in progress"); current_ = j.cancelled; const u32 n = ++asked_; const usize prompt = j.prompt.size(); told_.push_back({0, prompt, j.sampling, j.prompt}); if (told_.size() > 6) told_.pop_front(); pieces_ = Pieces(shape_.signs, tailOf(j.prompt, shape_.signs) == Tail::Open); text_ = {}; text_.run = n; auto count = std::make_shared<usize>(prompt);
         j.started = [this, n, prompt] { { const std::scoped_lock g(m_); told_.back().run = runs_; } event(JsonObject{{"kind", "start"}, {"ask", static_cast<u64>(n)}, {"run", static_cast<u64>(lastRun())}, {"prompt", static_cast<u64>(prompt)}}); };
         j.token = [this, count](u32 t) { const auto [bytes, control] = bytes_(t); const std::scoped_lock g(m_); told_.back().ids.push_back(t); const usize p = (*count)++; if (auto x = pieces_.push(t, bytes, control)) { text_.positions.push_back(u(p)); text_.kinds.push_back(x->kind); text_.pieces.push_back(std::move(x->text)); } return true; };
         j.done = [this, n](const Stats& s, const std::string& e) {
@@ -132,7 +133,7 @@ private:
 
     // --- directions that have a meaning --------------------------------------------------------------------------------------
     std::string study() {
-        ensure(source_.describe().ready, "the model is loading"); { const std::scoped_lock l(d_); if (sense_ || studying_) return {}; studying_ = true; }
+        ensure(source_.describe().ready, "the model is loading"); ensure(shape_.meaning, "this study is not available for this model"); { const std::scoped_lock l(d_); if (sense_ || studying_) return {}; studying_ = true; }
         source_.study([this](usize i, usize n) { if (i % 8 == 0) event(JsonObject{{"kind", "study"}, {"done", static_cast<u64>(i)}, {"total", static_cast<u64>(n)}, {"over", false}, {"error", ""}}); },
                       [this](std::shared_ptr<const Sense> s, const std::string& e) { { const std::scoped_lock l(d_); studying_ = false; sense_ = std::move(s); due_ = true; } event(JsonObject{{"kind", "study"}, {"done", 1}, {"total", 1}, {"over", true}, {"error", e}}); });
         return {};
@@ -144,8 +145,8 @@ private:
     }
     /// What the model would have written with another word at this place: same beginning, this word, then its own choices.
     std::string branch(u32 run, u32 pos, u32 id, u32 count) {
-        ensure(id < Probe::VOCAB && count >= 1 && count <= 400, "branch of {} tokens", count); Job j; j.fromPage = true; j.max = count; j.eos = source_.eos(); const std::scoped_lock l(m_); ensure(!current_, "an answer is already in progress"); const auto i = std::ranges::find(told_, run, &Told::run); ensure(i != told_.end() && pos < i->ids.size() && pos + 1 >= i->prompt, "this answer is no longer in memory");
-        j.prompt.assign(i->ids.begin(), i->ids.begin() + pos + 1); j.prompt.push_back(id); j.sampling = i->sampling; current_ = j.cancelled; const u32 n = ++branches_; auto pieces = std::make_shared<Pieces>(i->pieces(pos + 1, bytes_)); auto text = std::make_shared<std::string>(); auto sent = std::make_shared<Clock::time_point>();
+        ensure(id < shape_.words && count >= 1 && count <= 400, "branch of {} tokens", count); Job j; j.fromPage = true; j.max = count; j.eos = source_.eos(); const std::scoped_lock l(m_); ensure(!current_, "an answer is already in progress"); const auto i = std::ranges::find(told_, run, &Told::run); ensure(i != told_.end() && pos < i->ids.size() && pos + 1 >= i->prompt, "this answer is no longer in memory");
+        j.prompt.assign(i->ids.begin(), i->ids.begin() + pos + 1); j.prompt.push_back(id); j.sampling = i->sampling; current_ = j.cancelled; const u32 n = ++branches_; auto pieces = std::make_shared<Pieces>(i->pieces(pos + 1, bytes_, shape_.signs)); auto text = std::make_shared<std::string>(); auto sent = std::make_shared<Clock::time_point>();
         const auto say = [this, n, text](bool over, const std::string& e) { const u32 r = lastRun(); event(JsonObject{{"kind", "branch"}, {"branch", static_cast<u64>(n)}, {"run", static_cast<u64>(r)}, {"text", std::exchange(*text, {})}, {"over", over}, {"error", e}}); }; if (const auto [b, c] = bytes_(id); auto x = pieces->push(id, b, c)) *text += x->text;
         j.token = [this, pieces, text, sent, say](u32 t) { const auto [b, c] = bytes_(t); if (auto x = pieces->push(t, b, c)) *text += x->text; if (const auto now = Clock::now(); now - *sent > TICK * 2) { *sent = now; say(false, {}); } return true; }; j.done = [this, say](const Stats&, const std::string& e) { say(true, e); const std::scoped_lock g(m_); current_.reset(); };
         source_.submit(std::move(j)); return std::to_string(n);
@@ -178,7 +179,7 @@ private:
     /// Row of the output head of a word: its direction, of length 1, and its length.
     Vector direction(u32 id) { return row(id).direction; }
     Word row(u32 id) {
-        { const std::scoped_lock l(w_); if (const auto i = vectors_.find(id); i != vectors_.end()) return i->second; } std::vector<float> v(D); if (id < Probe::VOCAB) v = source_.wordVector(id); double n = 0; for (const float x : v) n += static_cast<double>(x) * x; if (n > 0) for (auto& x : v) x = static_cast<float>(x / std::sqrt(n));
+        { const std::scoped_lock l(w_); if (const auto i = vectors_.find(id); i != vectors_.end()) return i->second; } std::vector<float> v(D); if (id < shape_.words) v = source_.wordVector(id); double n = 0; for (const float x : v) n += static_cast<double>(x) * x; if (n > 0) for (auto& x : v) x = static_cast<float>(x / std::sqrt(n));
         const std::scoped_lock l(w_); if (vectors_.size() >= 3000) vectors_.clear(); return vectors_.insert_or_assign(id, Word{std::make_shared<const std::vector<float>>(std::move(v)), static_cast<float>(std::sqrt(n))}).first->second;
     }
     std::shared_ptr<const Pca> common() { const std::scoped_lock l(d_); return map_; }
@@ -200,7 +201,7 @@ private:
         if (f.lens.size() == f.blocks * Frame::LENS) { // the likeliest words, at the length of the last state
             double s = 0; for (usize i = 0; i < D; ++i) s += static_cast<double>(state(n - 1)[i]) * state(n - 1)[i]; const auto length = static_cast<float>(std::sqrt(s)); std::vector<float> v(D); for (usize k = 0; k < Frame::LENS; ++k) { const u32 id = f.lens[(f.blocks - 1) * Frame::LENS + k].index; const auto w = direction(id); for (usize i = 0; i < D; ++i) v[i] = (*w)[i] * length; const auto x = own_->place(v.data()); p.goals.push_back(id); p.places.insert(p.places.end(), x.begin(), x.end());
                 const auto r = row(id); for (usize h = 0; h < n; ++h) { double z = 0; for (usize i = 0; i < D; ++i) z += static_cast<double>((*r.direction)[i]) * state(h)[i]; p.pulls.push_back(static_cast<float>(z * r.length)); } }
-        } else { p.goals.resize(p.goals.size() + Frame::LENS, Probe::VOCAB); p.places.resize(p.places.size() + Frame::LENS * 3); p.pulls.resize(p.pulls.size() + Frame::LENS * n); }
+        } else { p.goals.resize(p.goals.size() + Frame::LENS, u(shape_.words)); p.places.resize(p.places.size() + Frame::LENS * 3); p.pulls.resize(p.pulls.size() + Frame::LENS * n); }
         if (sense) for (usize b = 0; b < f.blocks; ++b) { const auto a = sense->needle(b, state(b * 2 + 1)); p.needles.insert(p.needles.end(), a.begin(), a.end()); const auto w = sense->onField(state(b * 2 + 1)); p.field.insert(p.field.end(), w.begin(), w.end()); }
     }
 
@@ -214,10 +215,10 @@ private:
         for (usize k = 0; k < n; ++k) { s.tokens.push_back(run); s.tokens.push_back(u(f.pos + k)); s.tokens.push_back(f.tokens[k]); }
         const double at = file_ ? std::chrono::duration<double>(Clock::now() - recording_).count() : 0;
         for (usize k = 0; k < n; ++k) for (usize b = 0; b < f.layers; ++b) { // decreasing weight, as the router ranks them
-            std::array<std::pair<float, u32>, 10> e; const bool on = !f.experts.empty(); for (usize i = 0; i < 10; ++i) { const usize x = (b * f.t + k) * 10 + i; e[i] = on ? std::pair{f.weights[x], f.experts[x]} : std::pair{0.f, 0xFFFFu}; } if (on) std::ranges::stable_sort(e, std::greater{}, &std::pair<float, u32>::first);
-            for (const auto& [w, i] : e) { s.experts.push_back(static_cast<std::uint16_t>(i)); s.weights.push_back(w); } if (file_ && on) { std::array<u32, 10> x; std::array<float, 10> w; for (usize i = 0; i < 10; ++i) { w[i] = e[i].first; x[i] = e[i].second; } file_->lookup(at, f.pos + k, b, x, w); }
+            const usize c = shape_.chosen; std::vector<std::pair<float, u32>> e(c); const bool on = !f.experts.empty(); for (usize i = 0; i < c; ++i) { const usize x = (b * f.t + k) * c + i; e[i] = on ? std::pair{f.weights[x], f.experts[x]} : std::pair{0.f, 0xFFFFu}; } if (on) std::ranges::stable_sort(e, std::greater{}, &std::pair<float, u32>::first);
+            for (const auto& [w, i] : e) { s.experts.push_back(static_cast<std::uint16_t>(i)); s.weights.push_back(w); } if (file_ && on) { std::vector<u32> x(c); std::vector<float> w(c); for (usize i = 0; i < c; ++i) { w[i] = e[i].first; x[i] = e[i].second; } file_->lookup(at, f.pos + k, b, x, w); }
         }
-        for (usize k = 0; k < n; ++k) for (usize b = 0; b < f.blocks; ++b) for (usize i = 0; i < 4; ++i) s.norms.push_back(f.norms.empty() ? 0.f : f.norms[(b * f.t + k) * 4 + i]);
+        for (usize k = 0; k < n; ++k) for (usize b = 0; b < f.blocks; ++b) for (usize i = 0; i <= f.streams; ++i) s.norms.push_back(f.norms.empty() ? 0.f : f.norms[(b * f.t + k) * (f.streams + 1) + i]);
         const usize had = s.stages.size(), rows = s.head[5] - 1; for (const auto& [k, us] : f.info.stages) if (std::ranges::find(s.stages, k) == s.stages.end()) s.stages.emplace_back(k);
         if (const usize w = s.stages.size(); w != had) { std::vector<float> t(rows * w); for (usize r = 0; r < rows; ++r) std::copy_n(s.times.begin() + static_cast<std::ptrdiff_t>(r * had), had, t.begin() + static_cast<std::ptrdiff_t>(r * w)); s.times = std::move(t); } const usize w = s.stages.size(), base = s.times.size(); s.times.resize(base + w); for (const auto& [k, us] : f.info.stages) s.times[base + static_cast<usize>(std::ranges::find(s.stages, k) - s.stages.begin())] = us / 1000;
         const auto units = [](const std::vector<Unit>& v, usize from, usize count, std::vector<u32>& ids, std::vector<float>& x) { if (v.size() < from + count) return; ids.clear(); x.clear(); for (usize i = 0; i < count; ++i) { ids.push_back(v[from + i].index); x.push_back(v[from + i].value); } };
@@ -226,7 +227,7 @@ private:
         if (!f.choices.empty()) for (usize k = f.choiceFrom; k < n; ++k) { s.choiceTokens.push_back(run); s.choiceTokens.push_back(u(f.pos + k)); for (usize w = 0; w < Frame::LENS; ++w) { const auto& x = f.choices[(k - f.choiceFrom) * Frame::LENS + w]; s.choiceIds.push_back(x.index); s.choiceValues.push_back(x.value); } }
         if (f.speculative) for (usize k = n; k < f.t; ++k) for (const u32 x : {u(rows), u(k), f.tokens[k]}) s.refused.push_back(x);
         if (!f.lens.empty()) { s.lensTokens.push_back(run); s.lensTokens.push_back(u(f.pos + f.lensToken)); for (const auto& x : f.lens) { s.lensIds.push_back(x.index); s.lensValues.push_back(x.value); } }
-        if (f.levels.latent == block_ && f.latent.size() >= n * Probe::D) for (usize k = n > KEEP ? n - KEEP : 0; k < n; ++k) { pca_.add(std::span(f.latent).subspan(k * Probe::D, Probe::D)); points_.push_back({run, u(f.pos + k), f.tokens[k]}); if (points_.size() > KEEP) points_.pop_front(); moved_ = true; }
+        if (const usize from = f.latentFrom; f.levels.latent == block_ && from < n && f.latent.size() >= (n - from) * D) for (usize k = std::max(from, n > KEEP ? n - KEEP : 0); k < n; ++k) { pca_.add(std::span(f.latent).subspan((k - from) * D, D)); points_.push_back({run, u(f.pos + k), f.tokens[k]}); if (points_.size() > KEEP) points_.pop_front(); moved_ = true; }
     }
 
     // --- one message per tick, each kind in turn -------------------------------------------------------------------------------

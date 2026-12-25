@@ -1,0 +1,16 @@
+#version 460
+// Author: UnusMundusWave
+// What the table of n-grams brings to each stream: its value, through a gate that compares its key with the stream. `past`: the same at unit size, by position.
+#include "c.glsl"
+layout(constant_id = 0) const uint D = 2560;
+layout(push_constant, scalar) uniform P { V4 y; V4 st; V4 kn; V4 qn; V4 cn; VW o; VW past; uint pos, rows; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, Q = D / 4, b = t * 5 * Q; // keys of the four streams, then the value
+    [[unroll]] for (uint s = 0; s < 4; s++) {
+        float k2 = 0, q2 = 0, kq = 0, n = 0; vec4 v[D / 256];
+        [[unroll]] for (uint i = 0; i < D / 256; i++) { const uint c = s * Q + i * 64 + LANE; const vec4 k = p.y.v[b + c], q = p.st.v[t * 4 * Q + c]; k2 += dot(k, k); q2 += dot(q, q); kq += dot(k * p.kn.v[c], q * p.qn.v[c]); }
+        float g = subgroupAdd(kq) * inversesqrt(subgroupAdd(k2) / D + 1e-6) * inversesqrt(subgroupAdd(q2) / D + 1e-6) / sqrt(float(D)); g = sign(g) * sqrt(max(abs(g), 1e-6)); g = 1 / (1 + exp(-g));
+        [[unroll]] for (uint i = 0; i < D / 256; i++) { const uint c = i * 64 + LANE; v[i] = g * p.y.v[b + 4 * Q + c]; n += dot(v[i], v[i]); p.o.v[(t * 4 + s) * Q + c] = v[i]; }
+        n = inversesqrt(subgroupAdd(n) / D + 1e-6); [[unroll]] for (uint i = 0; i < D / 256; i++) { const uint c = s * Q + i * 64 + LANE; p.past.v[(p.pos + t) % p.rows * 4 * Q + c] = v[i] * n * p.cn.v[c]; }
+    }
+}

@@ -1,0 +1,6 @@
+#version 460
+// Author: UnusMundusWave
+// Hidden units of the shared expert: silu(first half) * second half.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F a; F h; uint n; } p;
+void main() { const uint t = gl_WorkGroupID.y, i = gl_WorkGroupID.x * 64 + LANE; const float g = p.a.v[t * 2 * p.n + i]; p.h.v[t * p.n + i] = g / (1 + exp(-g)) * p.a.v[(t * 2 + 1) * p.n + i]; }

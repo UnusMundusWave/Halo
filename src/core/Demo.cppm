@@ -43,7 +43,7 @@ public:
     }
     ~Demo() override { thread_.request_stop(); wake_.notify_all(); }
 
-    Description describe() override { return {.simulated = true, .ready = true, .model = "Demonstration without a model", .device = "no GPU used", .formats = "simulated data", .ctx = 32768, .drafts = 3, .kinds = kinds_}; }
+    Description describe() override { Description d{.simulated = true, .ready = true, .model = "Demonstration without a model", .device = "no GPU used", .formats = "simulated data", .ctx = 32768, .drafts = 3, .kinds = kinds_, .signs = {34, 35, Signs::NONE, Signs::NONE}}; for (const u32 k : kinds_) d.units.push_back(k < 2 ? 4096 : k == 2 ? 21504 : 0); return d; }
     bool frame(Frame& f) override { const std::scoped_lock l(m_); if (ready_.empty()) return false; f = std::move(ready_.front()); ready_.pop_front(); return true; }
     u64 lost() override { return lost_; }
     void look(const ProbeLevels& v) override { const std::scoped_lock l(m_); levels_ = v; }

@@ -112,8 +112,8 @@ public:
         if (head_ && head_->fmt == Fmt::I8) loadSieve();
         if (o.mtp) loadMtp();
         progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE");
-        plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10};
-        for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense}); }
+        plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10, .probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"};
+        for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory, 2 * i}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense, 2 * i + 1}); plan_.units.push_back(!l.ffn ? 0 : l.ffn->moe ? 4096 : 21504); }
     }
     const Plan& plan() const override { return plan_; }
     usize context() const override { return o.ctx; }
@@ -186,7 +186,9 @@ public:
         std::string r; const std::tuple<const char*, const Buf*, usize> all[] = {{"xa", &tmp_.xa, D}, {"xm", &tmp_.xm, D}, {"y", &tmp_.y, 4608}, {"sm", &tmp_.sm, 132}, {"on", &tmp_.on, 4096}, {"ua", &tmp_.ua, D}, {"xf", &tmp_.xf, D}, {"h", &tmp_.h, 4096}, {"us", &tmp_.us, D}, {"g", &tmp_.g, 512}, {"lat", &tmp_.lat, 768}, {"w", &tmp_.w, 10}, {"eh", &tmp_.eh, 40960}, {"ed", &tmp_.ed, 7680}, {"lo", &tmp_.lo, 768}, {"ur", &tmp_.ur, D}};
         for (const auto& [n, b, k] : all) { usize bad = 0; float m = 0; for (const float x : b->floats(k * t)) if (std::isfinite(x)) m = std::max(m, std::fabs(x)); else ++bad; r += std::format("  {:<4} nan {:<6} max {:.3e}\n", n, bad, m); } return r;
     }
-    std::string formats() const {
+    std::string device() const override { return gpu.name; }
+    double gib() const override { return static_cast<double>(gpu.used) / (1ull << 30); }
+    std::string formats() const override {
         std::map<std::string, usize> c; const auto a = [&](const Mat& m) { const auto [w, s] = sizes(m.rows, m.cols, m.fmt); c[name(m.fmt)] += w + s; };
         for (const auto& l : layers_) { a(l.qkv); a(l.small); a(l.wo); if (l.mqa) a(l.mqa->qb); if (l.ffn) { a(l.ffn->up); a(l.ffn->down); if (l.ffn->moe) { a(l.ffn->moe->gate); a(l.ffn->moe->down); a(l.ffn->moe->up); } } } if (head_) a(*head_);
         std::string r; for (const auto& [k, v] : c) r += std::format("{}{} {:.2f} GiB", r.empty() ? "" : ", ", k, static_cast<double>(v) / (1ull << 30)); return r;
@@ -200,9 +202,9 @@ public:
         std::vector<u8> moe, gdp, mqa; for (const auto& x : layers_) { moe.push_back(x.ffn && x.ffn->moe); gdp.push_back(x.gdp.has_value()); mqa.push_back(x.mqa.has_value()); } probe->configure(v, moe, gdp, mqa); if (!aims_.empty()) probe->axes(aims_);
     }
     /// Steering: adds `strength` times `v` ([flow][3072]) to the residual stream after a block, for every token of the next steps. Between two steps.
-    void steer(usize block, std::span<const float> v, float strength) { ensure(block + 1 < layers_.size() && v.size() == 3 * D, "steering: block {}, {} values", block, v.size()); if (!push_.buf) push_ = gpu.alloc(3 * D * 4, Kind::Host); push_.write(0, bytesOf(v)); steered_ = block; strength_ = strength; signature_ = mix64(hash64(bytesOf(v)), std::bit_cast<u32>(strength) * 64ull + block + 1); }
+    void steer(usize block, std::span<const float> v, float strength) override { ensure(block + 1 < layers_.size() && v.size() == 3 * D, "steering: block {}, {} values", block, v.size()); if (!push_.buf) push_ = gpu.alloc(3 * D * 4, Kind::Host); push_.write(0, bytesOf(v)); steered_ = block; strength_ = strength; signature_ = mix64(hash64(bytesOf(v)), std::bit_cast<u32>(strength) * 64ull + block + 1); }
     void strength(float s) { if (steered_) { signature_ = mix64(signature_, std::bit_cast<u32>(s)); strength_ = s; } }
-    void straight() { steered_.reset(); signature_ = 0; }
+    void straight() override { steered_.reset(); signature_ = 0; }
     /// Same value: the same tokens leave the same state. 0: no steering.
     u64 steering() const override { return steered_ && strength_ != 0 ? signature_ : 0; }
     /// What the output projection of an attention block makes of a direction of the stream, seen from the values: [head][256].
@@ -223,8 +225,8 @@ public:
     /// The oldest step not yet read, from any one thread. Never makes the engine wait during a step.
     bool frame(Frame& f) override { const std::scoped_lock l(reading_); return probe && probe->next(f); }
     /// Number of the last step shown to the reader; engine thread only.
-    u64 published() const { return probe ? probe->published() : published_; }
-    u64 lostFrames() { const std::scoped_lock l(reading_); return probe ? probe->lost() : 0; }
+    u64 published() const override { return probe ? probe->published() : published_; }
+    u64 lostFrames() override { const std::scoped_lock l(reading_); return probe ? probe->lost() : 0; }
 
 private:
     Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_;

@@ -30,13 +30,13 @@ struct Val {
     const std::string* s() const { return std::get_if<std::string>(&v); }
     const Array* a() const { return std::get_if<Array>(&v); }
 };
-enum class Ty { F32, F16, Q8_0, Bf16, Mxfp4 };
-constexpr const char* name(Ty t) { constexpr const char* n[] = {"F32", "F16", "Q8_0", "Bf16", "Mxfp4"}; return n[static_cast<int>(t)]; }
+enum class Ty { F32, F16, Q8_0, Bf16, Mxfp4, Q5_1, Q4_K, Q5_K, Iq4 };
+constexpr const char* name(Ty t) { constexpr const char* n[] = {"F32", "F16", "Q8_0", "Bf16", "Mxfp4", "Q5_1", "Q4_K", "Q5_K", "IQ4_NL"}; return n[static_cast<int>(t)]; }
 struct Tensor {
     std::string name; std::vector<u64> ne; Ty ty; u64 off; usize file;
     usize cols() const { return ne[0]; }
     usize rows() const { usize r = 1; for (usize i = 1; i < ne.size(); ++i) r *= ne[i]; return r; }
-    usize rowBytes() const { const usize c = cols(); switch (ty) { case Ty::F32: return c * 4; case Ty::F16: case Ty::Bf16: return c * 2; case Ty::Q8_0: return c / 32 * 34; default: return c / 32 * 17; } }
+    usize rowBytes() const { const usize c = cols(); switch (ty) { case Ty::F32: return c * 4; case Ty::F16: case Ty::Bf16: return c * 2; case Ty::Q8_0: return c / 32 * 34; case Ty::Q5_1: return c / 32 * 24; case Ty::Q4_K: return c / 256 * 144; case Ty::Q5_K: return c / 256 * 176; case Ty::Iq4: return c / 32 * 18; default: return c / 32 * 17; } }
 };
 
 class Gguf {
@@ -58,6 +58,7 @@ public:
     const Val* get(const std::string& k) const { const auto i = meta.find(k); return i == meta.end() ? nullptr : &i->second; }
     u64 num(const std::string& k) const { const auto* v = get(k); const auto u = v ? v->u() : std::nullopt; ensure(u.has_value(), "missing metadata: {}", k); return *u; }
     std::optional<u64> maybe(const std::string& k) const { const auto* v = get(k); return v ? v->u() : std::nullopt; }
+    double real(const std::string& k) const { const auto* v = get(k); ensure(v != nullptr, "missing metadata: {}", k); if (const auto* x = std::get_if<double>(&v->v)) return *x; return static_cast<double>(num(k)); }
     std::string text(const std::string& k) const { const auto* v = get(k); return v && v->s() ? *v->s() : std::string{}; }
 
     /// Positioned read, safe from any thread: the handle is asynchronous, each thread waits on an event of its own.
@@ -87,6 +88,10 @@ public:
                     for (int i = 0; i < 16; ++i) { q[i] = V[p[1 + i] & 15] * s; q[16 + i] = V[p[1 + i] >> 4] * s; }
                 }
                 break;
+            case Ty::Iq4:
+                for (; p < b.data() + b.size(); p += 18, q += 32) { static constexpr float V[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113}; const float s = half(u16At(p)); for (int i = 0; i < 16; ++i) { q[2 * i] = V[p[2 + i] & 15] * s; q[2 * i + 1] = V[p[2 + i] >> 4] * s; } }
+                break;
+            default: fail("{}: no reading of {} as numbers", t.name, name(t.ty));
         }
         return o;
     }
@@ -130,12 +135,29 @@ private:
         std::vector<Tensor> ts;
         for (u64 i = 0; i < nt; ++i) {
             Tensor t; t.name = r.str(); const u32 nd = r.get<u32>(); for (u32 d = 0; d < nd; ++d) t.ne.push_back(r.get<u64>()); while (t.ne.size() > 2 && t.ne.back() == 1) t.ne.pop_back(); /* some writers pad to four dimensions */ if (t.ne.size() == 1) t.ne.push_back(1);
-            const u32 g = r.get<u32>(); switch (g) { case 0: t.ty = Ty::F32; break; case 1: t.ty = Ty::F16; break; case 8: t.ty = Ty::Q8_0; break; case 30: t.ty = Ty::Bf16; break; case 39: t.ty = Ty::Mxfp4; break; default: fail("{}: ggml format {} not supported", t.name, g); }
+            const u32 g = r.get<u32>(); switch (g) { case 0: t.ty = Ty::F32; break; case 1: t.ty = Ty::F16; break; case 8: t.ty = Ty::Q8_0; break; case 30: t.ty = Ty::Bf16; break; case 39: t.ty = Ty::Mxfp4; break; case 7: t.ty = Ty::Q5_1; break; case 12: t.ty = Ty::Q4_K; break; case 13: t.ty = Ty::Q5_K; break; case 20: t.ty = Ty::Iq4; break; default: fail("{}: ggml format {} not supported", t.name, g); }
             t.off = r.get<u64>(); t.file = fi; ts.push_back(std::move(t));
         }
         const u64 al = maybe("general.alignment").value_or(32), start = roundUp(r.p, al);
         for (auto& t : ts) { t.off += start; auto n = t.name; tensors.try_emplace(std::move(n), std::move(t)); }
     }
 };
+
+/// Weights kept as they are for the GPU: tiles of 64 rows, one uvec4 per row in turn, by blocks of columns (`shaders/qwen/w.glsl`).
+struct RawShape { u32 format; usize per, size, from; }; // number of ggml, columns of a block, its length in uvec4, bytes in the file
+inline RawShape rawShape(Ty t) { switch (t) { case Ty::F32: return {0, 64, 16, 256}; case Ty::Bf16: return {30, 64, 8, 128}; case Ty::Q8_0: return {8, 128, 9, 136}; case Ty::Q5_1: return {7, 64, 3, 48}; case Ty::Q4_K: return {12, 256, 9, 144}; case Ty::Q5_K: return {13, 256, 11, 176}; default: fail("{}: no kernel for this format", name(t)); } }
+inline u32 rawFormat(Ty t) { return rawShape(t).format; }
+inline usize rawTile(Ty t, usize cols) { const auto s = rawShape(t); return ceilDiv(cols, s.per) * s.size * 64 * 16; }
+/// At most 64 rows, as the file holds them.
+inline std::vector<u8> packRaw(Ty t, std::span<const u8> src, usize cols) {
+    const auto s = rawShape(t); const usize blocks = ceilDiv(cols, s.per), rb = Tensor{"", {cols, 1}, t, 0, 0}.rowBytes(), rows = src.size() / rb; std::vector<u8> o(rawTile(t, cols));
+    for (usize r = 0; r < rows; ++r) for (usize b = 0; b < blocks; ++b) {
+        const u8* x = src.data() + r * rb + b * s.from; const usize n = std::min(s.from, rb - b * s.from); const auto at = [&](usize k) { return &o[((b * s.size + k) * 64 + r) * 16]; };
+        if (t == Ty::Q8_0) for (usize i = 0; i < n / 34; ++i) { std::memcpy(at(0) + 2 * i, x + 34 * i, 2); for (usize k = 0; k < 32; ++k) at(1 + 2 * i + k / 16)[k % 16] = x[34 * i + 2 + k] ^ 128; }
+        else if (t == Ty::Q5_1) for (usize i = 0; i < n / 24; ++i) { std::memcpy(at(0) + 8 * i, x + 24 * i, 8); std::memcpy(at(1 + i), x + 24 * i + 8, 16); }
+        else for (usize k = 0; k < n / 16; ++k) std::memcpy(at(k), x + 16 * k, 16);
+    }
+    return o;
+}
 
 } // namespace halo
