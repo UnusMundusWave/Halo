@@ -29,7 +29,7 @@ module;
 #include <utility>
 #include <vector>
 export module halo.engine;
-export import halo.probe;
+export import halo.model;
 import halo.util;
 import halo.gguf;
 import halo.quant;
@@ -40,7 +40,6 @@ extern "C++" std::span<const std::uint32_t> haloSpirv(std::string_view name); //
 export namespace halo {
 
 enum class Mode { Exact, Q8 };
-using Profile = std::map<std::string_view, double>; // µs per label
 /// `first`: first block loaded (tests of one block).
 struct Opts { usize first = 0, ctx = 32768, ub = 2048; Mode mode = Mode::Q8; usize layers = ~usize{0}; bool head = true, mtp = true; };
 struct Mat { Buf w, s; usize rows = 0, cols = 0; Fmt fmt = Fmt::I8; bool byColumn = false; };
@@ -92,12 +91,10 @@ bool batched(const Mat& m, usize t) { return t > 4 && m.fmt == Fmt::I8 && !m.byC
 
 export namespace halo {
 
-class Engine {
+class Engine final : public Model {
 public:
-    static constexpr usize D = 3072, VOCAB = 262144, CH = 16896, SNAPS = 4;
-    Gpu gpu; usize pos = 0; Opts o; Gguf g;
-    /// Filter of the head: with a value m, only the rows within m of the best score are computed exactly (read them with `candidates`); empty: every logit.
-    std::optional<float> margin;
+    static constexpr usize D = 3072, VOCAB = 262144, CH = 16896;
+    Gpu gpu; Opts o; Gguf g;
     /// Test of one block: keeps the streams already placed by `place` instead of starting from the embeddings.
     bool raw = false;
     /// What the interface looks at. Without a level switched on, a step is exactly the one of an engine without probes.
@@ -115,15 +112,21 @@ public:
         if (head_ && head_->fmt == Fmt::I8) loadSieve();
         if (o.mtp) loadMtp();
         progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE");
+        plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10};
+        for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense}); }
     }
+    const Plan& plan() const override { return plan_; }
+    usize context() const override { return o.ctx; }
+    usize batch() const override { return o.ub; }
+    usize drafts() const override { return mtp_ ? 3 : 0; }
 
-    void reset() { pos = 0; slot_ = 0; row_ = 0; owed_.clear(); for (const auto& l : layers_) if (l.gdp) std::memset(l.gdp->state.map, 0, STATE); }
-    std::span<const float> again() { ensure(row_ == 0 && pos > 0, "nothing read yet"); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, 1); gpu.run(v, false); return filtered() ? std::span<const float>{} : tmp_.logits.floats(VOCAB); }
+    void reset() override { pos = 0; slot_ = 0; row_ = 0; owed_.clear(); for (const auto& l : layers_) if (l.gdp) std::memset(l.gdp->state.map, 0, STATE); }
+    std::span<const float> again() override { ensure(row_ == 0 && pos > 0, "nothing read yet"); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, 1); gpu.run(v, false); return filtered() ? std::span<const float>{} : tmp_.logits.floats(VOCAB); }
     /// After a batch of t <= 4 tokens, keeps only the first `keep`.
     void rollback(usize t, usize keep) { ensure(t <= 4 && keep >= 1 && keep <= t, "rollback"); pos -= t - keep; slot_ = (slot_ + 5 - (t - keep)) % 5; }
 
     /// Advances by `tokens` (<= ub). Gives the logits of the last `nlog` tokens (0 to 4); empty when the filter is on.
-    std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) {
+    std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) override {
         const usize t = tokens.size(); ensure(t >= 1 && t <= o.ub && nlog <= std::min<usize>(t, 4), "batch of {} tokens", t); ensure(pos + t <= o.ctx, "context full ({} tokens)", o.ctx);
         ensure(std::ranges::all_of(tokens, [](u32 k) { return k < VOCAB; }), "token outside the vocabulary"); Phases ph; labels_.clear();
         if (mtp_) {
@@ -142,34 +145,34 @@ public:
         pos += t; slot_ = (slot_ + (t <= 4 ? t : packets(t).size())) % 5; return filtered() ? std::span<const float>{} : tmp_.logits.floats(nlog * VOCAB);
     }
     /// One speculative cycle in a single submission: `nd` drafts then their verification. Gives the drafts; the logits of the nd+1 positions follow. Call `accept` next.
-    std::vector<u32> spec(u32 next, usize nd, Profile* prof = nullptr) {
+    std::vector<u32> spec(u32 next, usize nd, Profile* prof = nullptr) override {
         ensure(mtp_.has_value() && nd >= 1 && nd <= 3 && pos >= 1 && pos + nd + 1 <= o.ctx, "speculative cycle impossible"); const usize a = owed_.size(); auto c = owed_; c.push_back(next);
         tmp_.ctok.write(0, bytesOf(c)); tmp_.tok.write(0, bytesOf(std::span<const u32>(&next, 1))); labels_.clear(); Phases ph;
         for (usize i = 0; i < nd; ++i) { const u64 dst = tmp_.tok.addr + 4 * (i + 1); if (i == 0) draft(ph, a + 1, tmp_.ctok.addr, tmp_.hid.addr + row_ * D * 4, pos - 1 - a, dst); else draft(ph, 1, dst - 4, tmp_.mh.addr, pos - 1 + i, dst); }
         labels_.assign(ph.size(), "draft"); beginProbe(nd + 1, true); record(ph, nd + 1, nd + 1); submit(ph, prof);
         pos += nd + 1; slot_ = (slot_ + nd + 1) % 5; const auto all = tmp_.tok.uints(nd + 1); if (probing_) { probe->tokens(all); note(nd + 1); } return {all.begin() + 1, all.end()};
     }
-    void accept(std::span<const u32> drafts, usize a) { rollback(drafts.size() + 1, a + 1); row_ = 1; owed_.assign(drafts.begin(), drafts.begin() + static_cast<std::ptrdiff_t>(a)); if (probing_) { probe->publish(a + 1); probing_ = false; } }
+    void accept(std::span<const u32> drafts, usize a) override { rollback(drafts.size() + 1, a + 1); row_ = 1; owed_.assign(drafts.begin(), drafts.begin() + static_cast<std::ptrdiff_t>(a)); if (probing_) { probe->publish(a + 1); probing_ = false; } }
     /// Saves the recurrent state in a slot, right after `step`; or, with `restore` = position, brings it back.
-    void snapshot(usize k, std::optional<usize> restore) {
+    void snapshot(usize k, std::optional<usize> restore) override {
         ensure(k < SNAPS, "snapshot {}", k); if (restore) { pos = *restore; slot_ = 0; row_ = 0; owed_.clear(); } else ensure(row_ == 0, "snapshot during a speculation");
         Phase v; const auto c = [&](u64 a, u64 b, usize n) { v.push_back(restore ? copy(b, a, n) : copy(a, b, n)); };
         for (const auto& l : layers_) if (l.gdp) { c(l.gdp->state.addr + slot_ * STATE, l.gdp->state.addr + (5 + k) * STATE, STATE / 4); c(l.gdp->ring.addr, l.gdp->ring.addr + (1 + k) * CH * 32, CH * 8); }
         c(tmp_.hid.addr, tmp_.hsnap.addr + k * D * 4, D); gpu.run({{v}}, false);
     }
 
-    bool filtered() const { return margin && sieve_; }
+    bool filtered() const override { return margin && sieve_; }
     /// Rows kept by the filter for position `i` of the last call, in order, with their exact logits. Empty when the list overflows: see `logitsAt`.
-    std::optional<std::vector<std::pair<u32, float>>> candidates(usize i) const {
+    std::optional<std::vector<std::pair<u32, float>>> candidates(usize i) const override {
         if (!sieve_) return {}; const auto l = sieve_->list.uints((i + 1) * STEP).subspan(i * STEP); const usize n = l[0]; if (n == 0 || n > CAP) return {};
         const auto s = sieve_->val.floats(i * CAP + n).subspan(i * CAP); std::vector<std::pair<u32, float>> v(n); for (usize k = 0; k < n; ++k) v[k] = {l[8 + k], s[k]}; std::ranges::sort(v, {}, &std::pair<u32, float>::first); return v;
     }
     /// How many rows the filter kept for position `i` (0 without a filter).
     u32 kept(usize i) const { return filtered() ? sieve_->list.uints(i * STEP + 1)[i * STEP] : 0; }
     /// Every logit of position `i` of the last call, through the whole head.
-    std::span<const float> logitsAt(usize i) { ensure(head_.has_value(), "no head loaded"); gpu.run({{{mul(*head_, tmp_.hid.addr + (view_ + i) * D * 4, tmp_.logits.addr, 1, VOCAB, false)}}}, false); return tmp_.logits.floats(VOCAB); }
+    std::span<const float> logitsAt(usize i) override { ensure(head_.has_value(), "no head loaded"); gpu.run({{{mul(*head_, tmp_.hid.addr + (view_ + i) * D * 4, tmp_.logits.addr, 1, VOCAB, false)}}}, false); return tmp_.logits.floats(VOCAB); }
     /// Whole logits of position `i` of the last call (without filter).
-    std::span<const float> logitsOf(usize i) const { return tmp_.logits.floats((i + 1) * VOCAB).subspan(i * VOCAB); }
+    std::span<const float> logitsOf(usize i) const override { return tmp_.logits.floats((i + 1) * VOCAB).subspan(i * VOCAB); }
     /// The head alone on states already normalised (check of the filter). Gives the GPU µs per stage.
     std::vector<double> headOn(std::span<const float> x) { tmp_.hid.write(0, bytesOf(x)); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, x.size() / D); return gpu.run(v, true); }
 
@@ -192,7 +195,7 @@ public:
     /// Kind of a block: 0 GDP+MoE, 1 attention+MoE, 2 GDP+FFN, 3 GDP alone.
     int kind(usize i) const { const auto& l = layers_[i]; return !l.ffn ? 3 : !l.ffn->moe ? 2 : l.mqa ? 1 : 0; }
     /// Switches what the probe reads; to be called between two steps, on the engine thread. With nothing to read, the probe and its buffers go away.
-    void look(const ProbeLevels& v) {
+    void look(const ProbeLevels& v) override {
         const std::scoped_lock l(reading_); if (!v.any()) { published_ = published(); probe.reset(); return; } if (!probe) probe = std::make_unique<Probe>(gpu, haloSpirv, ProbeShape{layers_.size(), o.ub}, published_);
         std::vector<u8> moe, gdp, mqa; for (const auto& x : layers_) { moe.push_back(x.ffn && x.ffn->moe); gdp.push_back(x.gdp.has_value()); mqa.push_back(x.mqa.has_value()); } probe->configure(v, moe, gdp, mqa); if (!aims_.empty()) probe->axes(aims_);
     }
@@ -201,7 +204,7 @@ public:
     void strength(float s) { if (steered_) { signature_ = mix64(signature_, std::bit_cast<u32>(s)); strength_ = s; } }
     void straight() { steered_.reset(); signature_ = 0; }
     /// Same value: the same tokens leave the same state. 0: no steering.
-    u64 steering() const { return steered_ && strength_ != 0 ? signature_ : 0; }
+    u64 steering() const override { return steered_ && strength_ != 0 ? signature_ : 0; }
     /// What the output projection of an attention block makes of a direction of the stream, seen from the values: [head][256].
     std::vector<float> fromValues(usize block, std::span<const float> direction) const {
         ensure(direction.size() == D, "direction"); const auto w = g.all(std::format("blk.{}.attn_output.weight", block)); ensure(w.size() == D * 4096, "output projection"); std::vector<float> out(4096); const auto& l = layers_.at(block); float k = 0; for (usize f = 0; f < 3; ++f) k += oread_[f] * l.write[f];
@@ -215,16 +218,16 @@ public:
     Vec3 keeps(usize block) const { return layers_.at(block).keep; }
     std::vector<float> headGains() const { return g.all("output_norm.weight"); }
     /// Row of the head: the direction of a word.
-    std::vector<float> wordVector(u32 id) const { return g.rows(g.t("output.weight"), id, 1); }
+    std::vector<float> wordVector(u32 id) const override { return g.rows(g.t("output.weight"), id, 1); }
     std::vector<float> embedding(u32 id) const { return g.rows(g.t("token_embd.weight"), id, 1); }
     /// The oldest step not yet read, from any one thread. Never makes the engine wait during a step.
-    bool frame(Frame& f) { const std::scoped_lock l(reading_); return probe && probe->next(f); }
+    bool frame(Frame& f) override { const std::scoped_lock l(reading_); return probe && probe->next(f); }
     /// Number of the last step shown to the reader; engine thread only.
     u64 published() const { return probe ? probe->published() : published_; }
     u64 lostFrames() { const std::scoped_lock l(reading_); return probe ? probe->lost() : 0; }
 
 private:
-    std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_;
+    Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_;
 
     // --- loading ---------------------------------------------------------------------------------------------------------
     Buf vec(const std::string& n) { const auto d = g.all(n); const auto b = gpu.alloc(d.size() * 4, Kind::Vram); b.write(0, bytesOf(d)); return b; }

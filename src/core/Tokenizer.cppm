@@ -49,6 +49,7 @@ public:
             const auto x = id_.find(a), y = id_.find(b), z = id_.find(a + b); if (x != id_.end() && y != id_.end() && z != id_.end()) rank_.try_emplace(pair(x->second, y->second), Merge{r, z->second});
         }
         for (u32 b = 0; b < 256; ++b) { const auto i = id_.find(std::string(1, static_cast<char>(b))); single_[b] = i == id_.end() ? none : i->second; }
+        first_ = g.text("tokenizer.ggml.pre") == "gpt-2";
         eos = static_cast<u32>(g.num("tokenizer.ggml.eos_token_id")); bos = static_cast<u32>(g.num("tokenizer.ggml.bos_token_id"));
     }
     /// `special`: recognise the control tokens (chat template); false for text that comes from a user. `s` must be UTF-8.
@@ -69,7 +70,7 @@ public:
 private:
     struct Merge { u32 rank, to; };
     static constexpr u32 none = 0xFFFFFFFF;
-    std::unordered_map<std::string, u32, Hash, std::equal_to<>> id_, special_; std::vector<std::string> bytes_; std::unordered_map<u64, Merge> rank_; usize longest_ = 0; bool starts_[256] = {}; u32 single_[256];
+    std::unordered_map<std::string, u32, Hash, std::equal_to<>> id_, special_; std::vector<std::string> bytes_; std::unordered_map<u64, Merge> rank_; usize longest_ = 0; bool first_ = false, starts_[256] = {}; u32 single_[256];
 
     static u64 pair(u32 a, u32 b) { return static_cast<u64>(a) << 32 | b; }
     static u32 decode(std::string_view s, usize i, usize n) { const auto at = [&](usize k) { return static_cast<u32>(static_cast<u8>(s[i + k])); }; switch (n) { case 1: return at(0); case 2: return (at(0) & 31) << 6 | (at(1) & 63); case 3: return (at(0) & 15) << 12 | (at(1) & 63) << 6 | (at(2) & 63); default: return (at(0) & 7) << 18 | (at(1) & 63) << 12 | (at(2) & 63) << 6 | (at(3) & 63); } }
@@ -92,7 +93,14 @@ private:
         const auto is = [&](usize i, u8 m) { return i < e && (v[i].k & m); };
         const auto run = [&](usize i, u8 m) { while (is(i, m)) ++i; return i; };
         const auto lead = [&](usize i) { return i < e && v[i].c != 1 && !(v[i].k & (L | N)); };
+        // GPT-2: an ending ('s, 'll...), or a space at most before letters, digits, or the rest; of several spaces, the last one goes with what follows
+        const auto old = [&](usize i) -> usize {
+            for (const std::string_view x : {"'s", "'t", "'re", "'ve", "'m", "'ll", "'d"}) if (s.substr(v[i].at).starts_with(x)) return i + x.size();
+            const usize a = i + (v[i].c == 3 ? 1 : 0); for (const u8 m : {u8{L}, u8{N}}) if (is(a, m)) return run(a, m);
+            { usize b = a; while (b < e && !(v[b].k & (Space | L | N))) ++b; if (b > a) return b; } const usize z = run(i, Space); return z < e && z - i > 1 ? z - 1 : z;
+        };
         const auto next = [&](usize i) -> usize {
+            if (first_) return old(i);
             for (int o = lead(i) ? 1 : 0; o >= 0; --o) { const usize a = i + o, z = run(a, Upper); for (usize q = z + 1; q-- > a;) if (is(q, Lower)) return run(q, Lower); }
             for (int o = lead(i) ? 1 : 0; o >= 0; --o) if (const usize a = i + o, z = run(a, Upper); z > a) return run(z, Lower);
             if (is(i, N)) { const usize n = run(i, N) - i; for (usize k = std::min<usize>(3, n); k > 0; --k) if ((n - k) % 3 == 0) return i + k; return i + std::min<usize>(2, n); }

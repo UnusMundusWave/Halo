@@ -18,8 +18,8 @@ option(HALO_UI "Build the WebFront interface" ON)
 
 add_library(halo_core STATIC)
 target_sources(halo_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src/core FILES
-    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Engine.cppm
-    src/core/Session.cppm src/core/Reference.cppm src/core/Parity.cppm src/core/Bench.cppm src/core/Host.cppm src/core/Ask.cppm src/core/Server.cppm src/core/Pca.cppm src/core/Sense.cppm src/core/Galaxy.cppm src/core/Districts.cppm src/core/Study.cppm src/core/Source.cppm src/core/Demo.cppm src/core/Watch.cppm)
+    src/core/Util.cppm src/core/Quant.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Vk.cppm src/core/Probe.cppm src/core/Model.cppm src/core/Gpt2.cppm src/core/Engine.cppm
+    src/core/Session.cppm src/core/Match.cppm src/core/Reference.cppm src/core/Parity.cppm src/core/Bench.cppm src/core/Host.cppm src/core/Ask.cppm src/core/Server.cppm src/core/Pca.cppm src/core/Sense.cppm src/core/Galaxy.cppm src/core/Districts.cppm src/core/Study.cppm src/core/Source.cppm src/core/Demo.cppm src/core/Watch.cppm)
 target_include_directories(halo_core PRIVATE src/core "$ENV{VULKAN_SDK}/Include")
 target_compile_options(halo_core PUBLIC /utf-8 /arch:AVX2 /EHsc PRIVATE /W4 /wd4456 /wd4702 /wd4505 /O2)
 target_compile_definitions(halo_core PUBLIC NOMINMAX WIN32_LEAN_AND_MEAN)

@@ -46,7 +46,7 @@ struct Thread { u32 pos; float weight; std::array<float, 3> along; };
 /// One step, as the reader receives it. Rows of tokens are in order; those from `accepted` on are drafts that the engine refused.
 struct Frame {
     static constexpr usize UNITS = 32, EXPERT_UNITS = 8, LENS = 10, HEADS = 16, THREADS = 8;
-    u64 seq = 0; usize pos = 0, t = 0, accepted = 0, layers = 0, blocks = 0; bool speculative = false; ProbeLevels levels; StepInfo info; std::vector<u32> tokens;
+    u64 seq = 0; usize pos = 0, t = 0, accepted = 0, layers = 0, blocks = 0, width = 3072, heads = HEADS; bool speculative = false; ProbeLevels levels; StepInfo info; std::vector<u32> tokens;
     std::vector<u32> experts; std::vector<float> weights; // [MoE layer][token][10]
     std::vector<float> norms;                             // [block][token][RMS of the three flows, L2 norm]
     std::vector<Unit> units, expertUnits;                 // [row][32] ; [row][rank][8]
