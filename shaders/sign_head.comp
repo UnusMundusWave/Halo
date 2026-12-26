@@ -1,5 +1,6 @@
 #version 460
 // Head of the drafts, first pass.
+// Adapted from Gufo, Copyright (c) 2026 gufo contributors, MIT licence: see NOTICE.
 #define LX 64
 #include "c.glsl"
 #define KW 48
