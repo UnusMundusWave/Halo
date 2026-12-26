@@ -4,30 +4,29 @@ A probe copies what the model already computes. It changes no computation: same 
 
 ## Principle
 
-- `Engine::look(levels)` creates or removes the probe between two steps. With no level on, there is no probe, no buffer and no extra command.
-- The copies and small reductions are part of the submission of the step. They read what the previous stage has just written.
-- The GPU writes into host memory: 16 slots for steps of 1 to 4 tokens, 2 slots for the batches of the prompt.
-- A slot is free, being written, ready or being read. The engine never waits: when the reader is late, it takes the slot again and counts the loss.
-- The `Feed` thread reads the slots and sends the page one message every 34 ms at most, as typed arrays. The page tells what it skipped.
+- With no level on, there is no probe and no extra work.
+- A probe reads what the step has just computed, and writes nothing back into it.
+- The engine never waits for the page: when the reader is late, a measurement is lost, and the loss is counted.
+- The page receives one message every 34 ms at most, and tells what it skipped.
 
 ## Levels
 
 The sizes below are those of NemoChonk Nano. Another model has its own: [docs/MODELS.md](MODELS.md) says where its probes go and which views it can fill.
 
-| Name (`--probes`) | View | Content, per token | Work added on the GPU | Cost per token |
-|---|---|---|---|---|
-| `routes` | Routes, Districts | 28 layers × 10 experts and their weights | two copies per layer | within the noise |
-| `norms` | Norms | 40 blocks × (root mean square of the three streams, norm) | one reduction per block | within the noise |
-| `timings` | Engine, Drafts | time of each stage, rows of the head computed again | GPU timestamps | 0.05 ms |
-| `units=b` | Activations | the 32 most active units of the dense FFN of block `b`, 8 per expert | a partial sort | 0.13 ms |
-| `state=b` | Activations | GDP memory of block `b`: root mean square of each of the 24 × 64 rows | one reduction | within the noise |
-| `indexer=b` | Activations | the 2,048 positions kept by the attention of block `b` | one copy | not measured |
-| `latent=b` | Latent space, Galaxy | hidden state after block `b`, 3,072 values, normalised as for the head | one normalisation | within the noise |
-| `words` | Latent space, Well, Race, Comet | the 10 likeliest words after each of the 40 blocks | 40 normalisations and one pass of the whole INT8 head | **3.68 ms** |
-| `choices` | Crossroads | the 10 likeliest words to follow each token | up to 4 normalisations and rows of the same pass | **2.15 ms** |
-| `path` | Comet, Compass, Steering, Duel | state of the last token after each of the 80 half-blocks, as the head would read it | 80 normalisations | within the noise |
-| `attention=b` | Tapestry | for each of the 16 heads of block `b`, the 8 positions read the most: their share and what they bring on three axes | one kernel | within the noise |
-| `streams=b` | the study | the three raw streams after block `b` | one copy | not measured |
+| Name (`--probes`) | View | Content, per token | Cost per token |
+|---|---|---|---|
+| `routes` | Routes, Districts | 28 layers × 10 experts and their weights | within the noise |
+| `norms` | Norms | 40 blocks × (root mean square of the three streams, norm) | within the noise |
+| `timings` | Engine, Drafts | time of each stage | 0.05 ms |
+| `units=b` | Activations | the 32 most active units of the dense FFN of block `b`, 8 per expert | 0.13 ms |
+| `state=b` | Activations | GDP memory of block `b`: root mean square of each of the 24 × 64 rows | within the noise |
+| `indexer=b` | Activations | the 2,048 positions kept by the attention of block `b` | not measured |
+| `latent=b` | Latent space, Galaxy | hidden state after block `b`, 3,072 values, normalised as for the head | within the noise |
+| `words` | Latent space, Well, Race, Comet | the 10 likeliest words after each of the 40 blocks | **3.68 ms** |
+| `choices` | Crossroads | the 10 likeliest words to follow each token | **2.15 ms** |
+| `path` | Comet, Compass, Steering, Duel | state of the last token after each of the 80 half-blocks, as the head would read it | within the noise |
+| `attention=b` | Tapestry | for each of the 16 heads of block `b`, the 8 positions read the most: their share and what they bring on three axes | within the noise |
+| `streams=b` | the study | the three raw streams after block `b` | not measured |
 
 Measured on the full model, 2 drafts, 48 tokens, median of 5 alternated passes: `halo-mistral probes --n 48 --passes 5`. Without a probe, a token takes 19.7 ms on this text. A view only turns on the levels it needs.
 

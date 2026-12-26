@@ -1,5 +1,5 @@
 #version 460
-// Filter of the head, step 2: keeps the rows whose approximate score plus the possible error reaches the threshold.
+// Output head, second pass.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 a; V4 e; U l; uint n, pas, cap; } p;
 void main() {

@@ -1,7 +1,7 @@
 #version 460
-// Weighted sum of the ten experts (each in SP partial sums), then RMSNorm.
+// Weighted sum of the ten experts, then RMSNorm.
 #include "c.glsl"
-layout(constant_id = 0) const uint SP = 1; // 1: large batch, outputs found through `inv`
+layout(constant_id = 0) const uint SP = 1;
 layout(push_constant, scalar) uniform P { V4 d; F w; V4 n; VW y; U inv; } p;
 void main() {
     uint t = gl_WorkGroupID.x, l = LANE; vec4 a[3]; float s = 0, w[10]; uint j[10 * SP];

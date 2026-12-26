@@ -1,6 +1,5 @@
 #version 460
-// Large batches: groups the pairs (token, rank) by expert, at most 64 per tile. Each tile = [expert, start in `sorted`, count, place of the output].
-// The places are rounded up to 16 (size of the cooperative blocks); `inv` gives that of each pair.
+// Experts for a batch of tokens: lists.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { U ids; U tiles; U sorted; U inv; U ind; uint n; } p;
 layout(constant_id = 0) const uint UP = 32;

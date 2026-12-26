@@ -1,7 +1,6 @@
 // Author: UnusMundusWave
 //
 // Halo — engine: forward pass of NemoChonk-Nano-95B entirely on the GPU, one submission per step.
-// Two chains advance side by side in each block: the mixer then the shared expert, and the routed experts (MoE shortcut).
 // The order of the allocations, of the phases and of the commands inside a phase is that of the Rust engine: tests compare the two traces.
 module;
 #ifndef NOMINMAX
@@ -50,9 +49,7 @@ namespace halo {
 
 using Vec3 = std::array<float, 3>;
 constexpr usize WAVE = 8192, TOPK = 2048, STATE = 24 * 64 * 128 * 4;
-/// Rows of the head computed again at most per token; beyond, the whole head takes over.
 constexpr usize CAP = 8192, STEP = CAP + 8;
-/// Tokens per packet when a batch is read.
 constexpr usize PACKET = 512;
 
 struct Moe { Vec3 read{}; Buf norm; Mat gate; Buf bias; Mat down, up; Buf rnorm; Mat eu, ed; };
@@ -62,7 +59,6 @@ struct Ffn { Vec3 read{}, write{}, keep{}; Buf norm; Mat up, down; std::optional
 struct Layer { Vec3 read{}, write{}, keep{}; Buf norm; Mat qkv, small, wo; std::optional<Gdp> gdp; std::optional<Mqa> mqa; std::optional<Ffn> ffn; };
 /// Multi-token prediction block (block 40) and its own caches.
 struct Mtp { Mat eh; Buf ne, nh, norm; Mat qkv, small, wo; Mqa mix; Buf fnorm; Mat up, down; Moe moe; Buf onorm; std::optional<Mat> head; Buf emb; };
-/// 4-bit copy of the head, bound of the error per row, largest row norm; lists and exact scores of the rows kept.
 struct Sieve { Mat m; Buf err; float nmax = 0; Buf app, list, val; };
 struct Sign { Buf bits, scale, places, list, val; static constexpr u32 FOUND = 2048; };
 struct Tmp { Buf pa, pm, emb, st, xa, xm, xf, y, sm, conv, o, on, ua, h, us, ur, g, lat, ids, w, tiles, sorted, ind, eh, ed, lo, qin, iq, score, sel, logits, hid, hsnap, tok, ctok, e2, cat, mx, mr, mh, dl; };
@@ -76,14 +72,11 @@ struct Pipes {
 Cmd go(VkPipeline p, Pc&& pc, usize x, usize y) { return {p, std::move(pc), static_cast<u32>(x), static_cast<u32>(y)}; }
 u32 u(usize x) { return static_cast<u32>(x); }
 u32 width(usize t) { return t <= 4 ? u(t) : 8; }
-/// Order of the reads of a product: format and number of tokens.
 bool ahead(Fmt f, u32 n) { switch (f) { case Fmt::I8: case Fmt::Fp8: case Fmt::I4: return n <= 4; case Fmt::Mxfp4: return n <= 2; default: return false; } }
-/// Splits a batch (start, count); never leaves 4 tokens or fewer, which would take the path of decoding.
 std::vector<std::pair<usize, usize>> packets(usize t) {
     std::vector<std::pair<usize, usize>> v; for (usize o = 0; o < t; o += PACKET) v.emplace_back(o, std::min(PACKET, t - o));
     if (const usize k = v.size(); k > 1 && v[k - 1].second <= 4) { v[k - 2].second -= 16; v[k - 1].first -= 16; v[k - 1].second += 16; } return v;
 }
-/// Partial sums of a sparse product: split to occupy the whole GPU when there are few tokens. Same result to the bit.
 usize partsOf(Fmt f, usize t) { return t > 4 ? 1 : f == Fmt::Mxfp4 ? 4 : 8; }
 bool batched(const Mat& m, usize t) { return t > 4 && m.fmt == Fmt::I8 && !m.byColumn; }
 
@@ -162,24 +155,21 @@ public:
     }
 
     bool filtered() const override { return margin && sieve_; }
-    /// Rows kept by the filter for position `i` of the last call, in order, with their exact logits. Empty when the list overflows: see `logitsAt`.
     std::optional<std::vector<std::pair<u32, float>>> candidates(usize i) const override {
         if (!sieve_) return {}; const auto l = sieve_->list.uints((i + 1) * STEP).subspan(i * STEP); const usize n = l[0]; if (n == 0 || n > CAP) return {};
         const auto s = sieve_->val.floats(i * CAP + n).subspan(i * CAP); std::vector<std::pair<u32, float>> v(n); for (usize k = 0; k < n; ++k) v[k] = {l[8 + k], s[k]}; std::ranges::sort(v, {}, &std::pair<u32, float>::first); return v;
     }
-    /// How many rows the filter kept for position `i` (0 without a filter).
     u32 kept(usize i) const { return filtered() ? sieve_->list.uints(i * STEP + 1)[i * STEP] : 0; }
-    /// Every logit of position `i` of the last call, through the whole head.
+    /// Every logit of position `i` of the last call.
     std::span<const float> logitsAt(usize i) override { ensure(head_.has_value(), "no head loaded"); gpu.run({{{mul(*head_, tmp_.hid.addr + (view_ + i) * D * 4, tmp_.logits.addr, 1, VOCAB, false)}}}, false); return tmp_.logits.floats(VOCAB); }
-    /// Whole logits of position `i` of the last call (without filter).
+    /// Logits of position `i` of the last call.
     std::span<const float> logitsOf(usize i) const override { return tmp_.logits.floats((i + 1) * VOCAB).subspan(i * VOCAB); }
-    /// The head alone on states already normalised (check of the filter). Gives the GPU µs per stage.
+    /// The head alone, on states already normalised. Gives the GPU µs per stage.
     std::vector<double> headOn(std::span<const float> x) { tmp_.hid.write(0, bytesOf(x)); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, x.size() / D); return gpu.run(v, true); }
 
     /// Residual streams of the last step (T, 3, D), to be compared with the CPU reference.
     std::vector<float> streams(usize t) const { const auto s = tmp_.st.floats(t * 3 * D); return {s.begin(), s.end()}; }
     void place(std::span<const float> st) { tmp_.st.write(0, bytesOf(st)); }
-    /// Last large batch of experts: (tiles, distinct experts, token-expert pairs).
     std::array<usize, 3> expertTiles() const { const usize n = tmp_.ind.uints(2)[1]; const auto t = tmp_.tiles.uints(n * 4); std::set<u32> e; usize c = 0; for (usize i = 0; i < n; ++i) { e.insert(t[i * 4]); c += t[i * 4 + 2]; } return {n, e.size(), c}; }
     /// Bounds of each intermediate buffer of the last step (debugging).
     std::string dump(usize t) const {
@@ -236,7 +226,7 @@ private:
     Vec3 three(const std::string& n) const { const auto d = g.all(n); ensure(d.size() == 3, "{}", n); return {d[0], d[1], d[2]}; }
     Vec3 diagonal(const std::string& n) const { const auto d = g.all(n); ensure(d.size() == 9 && d[1] == 0 && d[2] == 0 && d[3] == 0 && d[5] == 0 && d[6] == 0 && d[7] == 0, "{} is not diagonal", n); return {d[0], d[4], d[8]}; }
 
-    /// Stacks tensors by rows into one GPU matrix. FP8 when the round trip is lossless; otherwise BF16 (exact) or INT8 (q8).
+    /// Stacks tensors by rows into one GPU matrix.
     Mat loadMat(const std::vector<std::string>& names, Mode mode) {
         std::vector<const Tensor*> ts; for (const auto& n : names) ts.push_back(&g.t(n)); const usize cols = ts[0]->cols(); ensure(std::ranges::all_of(ts, [&](auto* t) { return t->cols() == cols; }) && cols % 256 == 0, "colonnes : {}", names[0]);
         std::vector<std::pair<u32, u32>> map; for (u32 i = 0; i < ts.size(); ++i) for (u32 r = 0; r < ts[i]->rows(); ++r) map.emplace_back(i, r); const usize rows = map.size(), tiles = ceilDiv(rows, 64);
@@ -252,7 +242,6 @@ private:
         }
         fail("format of {}", names[0]);
     }
-    /// Descent matrix of an FFN: by columns in q8, to skip the null inputs.
     Mat loadDown(const std::string& n) {
         const auto& t = g.t(n); const usize cols = t.cols(), rows = t.rows(); if (o.mode == Mode::Exact) return loadMat({n}, o.mode); ensure(cols % 512 == 0 && rows % 256 == 0, "{}", n);
         const auto [nw, ns] = sizes(256, cols, Fmt::I8); const usize k = rows / 256; Mat m{gpu.alloc(nw * k, Kind::Vram), gpu.alloc(ns * k, Kind::Vram), rows, cols, Fmt::I8, true};
@@ -352,13 +341,9 @@ private:
     void note(usize nlog) { for (usize i = 0; i < nlog; ++i) steps_.kept[i] = kept(i); probe->finish(steps_); }
     void beginProbe(usize t, bool speculative) { probing_ = probe && probe->begin(t, pos, speculative); }
 
-    /// Address of the f16 copy of an input: right after the f32 version, in the same buffer.
     u64 hx(u64 x, usize cols) const { return x + o.ub * cols * 4; }
-    /// Converts `t` rows from row `from` to the start of the f16 zone.
     Cmd half(u64 x, usize cols, usize from, usize t) const { const usize n = t * cols / 4; return go(pipes_["half"], Pc().p(x + from * cols * 4).p(hx(x, cols)).u(u(n)), ceilDiv(n, 512), 1); }
     Cmd copy(u64 a, u64 b, usize n) const { return go(pipes_["copy"], Pc().p(a).p(b), ceilDiv(n, 64), 1); }
-    /// y = W xh for the whole batch in cooperative matrices; with `act`, y is activated and written in f16. Writes up to the multiple of 16 after `t`.
-    /// By packets: beyond, the inputs overflow the cache and the throughput collapses.
     Phase gemm(const Mat& m, u64 xh, u64 y, usize t, usize ys, bool act) const {
         Phase v;
         for (usize b = 0; b < t; b += PACKET) { const usize n = std::min(PACKET, t - b); v.push_back(go(pipes_.gemm.at(act), Pc().p(m.w.addr).p(m.s.addr).p(xh + b * m.cols * 2).p(y + b * ys * (act ? 2 : 4)).u(u(m.cols)).u(u(m.rows)).u(u(n)).u(u(m.cols)).u(u(ys)).u(0x44444444u), ceilDiv(n, 128), ceilDiv(m.rows, 128))); } return v;
@@ -372,7 +357,6 @@ private:
         const u32 n = width(t); if (m.byColumn) { const usize k = partsOf(m.fmt, t); return go(pipes_.col.at({n, u(k)}), Pc().p(m.w.addr).p(m.s.addr).p(x).p(y).u(u(m.cols)).u(u(m.rows)).u(u(t)), m.rows / 256 * k, ceilDiv(t, n)); }
         return go(pipes_.mm.at({m.fmt, n, act}), Pc().p(m.w.addr).p(m.s.addr).p(x).p(y).u(u(m.cols)).u(u(m.rows)).u(u(t)).u(u(m.cols)).u(u(ys)), ceilDiv(m.rows, 64), ceilDiv(t, n));
     }
-    /// Product of rows from..from+t by the best path: for a large batch, conversion to f16 (in `pre`) then cooperative matrices.
     Phase prod(Phase& pre, const Mat& m, u64 x, usize from, u64 y, usize t, usize ys, bool ready = false) const { if (!batched(m, t)) return {mul(m, x + from * m.cols * 4, y, t, ys, false)}; if (ready) return gemm(m, hx(x, m.cols) + from * m.cols * 2, y, t, ys, false); pre.push_back(half(x, m.cols, from, t)); return gemm(m, hx(x, m.cols), y, t, ys, false); }
 
     struct Write { u64 a; std::optional<u64> b; Vec3 keep, write; }; struct Read { u64 norm, to; Vec3 weights; int half = 0; /* 1: also in f16, 2: in f16 only */ };
@@ -393,7 +377,6 @@ private:
     /// One draft token: `t` rows to catch up, of which only the last goes to the head; writes the argmax to `dst`.
     void draft(Phases& ph, usize t, u64 ids, u64 h, usize mpos, u64 dst) const {
         mtpKeys(ph, t, ids, h, mpos); const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto at = [&](const Buf& k, usize s) { return k.addr + (t - 1) * 4 * s; }; const usize last = mpos + t - 1;
-        // routing does not depend on the attention: it leaves with it
         Phases a(1); if (last + 1 > TOPK) { a[0].push_back(go(pipes_["ln"], Pc().p(at(b.xa, D)).p(x.qn.addr).p(x.qnb.addr).p(b.qin.addr), 1, 1)); a.push_back({mul(x.qb, b.qin.addr, b.iq.addr, 1, 512, false)}); for (auto& c : index(x.ic, at(b.sm, 256), last, 1)) a.push_back(std::move(c)); a.emplace_back(); }
         { auto v = attention(at(b.y, 21504), x, last, 1); a.back().insert(a.back().end(), v[0].begin(), v[0].end()); for (usize i = 1; i < v.size(); ++i) a.push_back(std::move(v[i])); }
         a.push_back({mul(m.wo, b.on.addr, b.ua.addr, 1, D, false)}); a.push_back({go(pipes_.sp.at({"mix", 1}), Pc().p(at(b.mx, D)).p(b.ua.addr).p(0).p(b.mr.addr).p(m.fnorm.addr).p(b.xf.addr).p(0).p(0).u(5), 1, 1)});
@@ -412,7 +395,7 @@ private:
         const auto& b = tmp_; const u32 n = width(t), cap = u(roundUp(o.ctx, 64));
         return {Phase{go(pipes_.score.at(n), Pc().p(b.iq.addr).p(sm).p(ic.addr).p(b.score.addr).u(u(at)).u(u(t)).u(512).u(256).u(128).u(cap), ceilDiv(at + t, 256), ceilDiv(t, n))}, Phase{go(pipes_["topk"], Pc().p(b.score.addr).p(b.sel.addr).u(u(at)).u(cap), t, 1)}};
     }
-    /// Attention: when decoding, K and V read once for the 16 heads (two stages); when reading a prompt, cooperative matrices, one group per token.
+    /// Attention.
     Phases attention(u64 q, const Mqa& m, usize at, usize t) const {
         const auto& b = tmp_; const auto &kc = m.kc, &vc = m.vc;
         if (t > 4 && at + t <= WAVE) return {{go(pipes_["wave"], Pc().p(q).p(kc.addr).p(m.vt.addr).p(b.sel.addr).p(b.on.addr).u(u(at)).u(21504).u(u(t)), t, 1)}};
@@ -424,7 +407,7 @@ private:
         const auto& b = tmp_; const u32 n = width(t); Phases m; Phase pre; auto dn = prod(pre, e.down, xm, 0, b.lat.addr, t, 768, ready); if (!pre.empty()) m.push_back(std::move(pre)); for (auto& x : real(e.gate, xm, hx(xm, D), b.g.addr, t, 512)) dn.push_back(std::move(x)); m.push_back(std::move(dn));
         const u64 inv = b.sorted.addr + o.ub * 40; m.push_back({go(pipes_["route"], Pc().p(b.g.addr).p(e.bias.addr).p(b.ids.addr).p(b.w.addr).p(b.tiles.addr).p(b.sorted.addr).p(b.ind.addr).u(u(t)), t, 1)});
         const auto indirect = [&](VkPipeline p, Pc&& pc, u64 off) { Cmd c{p, std::move(pc)}; c.indirect = b.ind.buf; c.offset = off; return c; }; const auto base = [&](const Mat& k, u64 x, u64 y) { return Pc().p(k.w.addr).p(k.s.addr).p(x).p(y).p(b.tiles.addr).p(b.sorted.addr).u(u(k.cols)).u(u(k.rows)); };
-        if (t > 4) { // large batch: up to 64 tokens per expert, cooperative matrices
+        if (t > 4) {
             m.push_back({go(pipes_["moetiles"], Pc().p(b.ids.addr).p(b.tiles.addr).p(b.sorted.addr).p(inv).p(b.ind.addr).u(u(t * 10)), 1, 1), half(b.lat.addr, 768, 0, t)});
             m.push_back({indirect(pipes_.moe[0], base(e.eu, hx(b.lat.addr, 768), b.eh.addr), 0)}); m.push_back({indirect(pipes_.moe[1], base(e.ed, b.eh.addr, b.ed.addr), 12)});
         } else {
@@ -435,7 +418,7 @@ private:
         m.push_back({go(pipes_.sp.at({"sum", u(partsOf(Fmt::Mxfp4, t))}), Pc().p(b.ed.addr).p(b.w.addr).p(e.rnorm.addr).p(b.lo.addr).p(inv), t, 1)});
         Phase pre2; auto c = prod(pre2, e.up, b.lo.addr, 0, b.ur.addr, t, D); if (!pre2.empty()) m.push_back(std::move(pre2)); m.push_back(std::move(c)); return m;
     }
-    /// Output head for `n` states at `x`: whole, or filtered according to `margin`.
+    /// Output head for `n` states at `x`.
     void headCommands(Phases& out, u64 x, usize n) const {
         if (!head_) return; const auto& h = *head_; if (!filtered()) { out.push_back({mul(h, x, tmp_.logits.addr, n, VOCAB, false)}); return; } const auto& c = *sieve_; const float f[2] = {*margin, c.nmax};
         out.push_back({mul(c.m, x, c.app.addr, n, VOCAB, false)}); out.push_back({go(pipes_["level"], Pc().p(c.app.addr).p(x).p(h.w.addr).p(h.s.addr).p(c.list.addr).u(u(VOCAB)).u(u(D)).u(u(STEP)).f(f), n, 1)});
@@ -503,7 +486,7 @@ private:
         if (look) {
             if (out.size() == before) push("probes", {});
             after(out[before], layers_.size() - 1);
-            if (const auto x = look->lensStates()) { // the 40 states go through the whole head together: its weights are read once
+            if (const auto x = look->lensStates()) {
                 const usize n = look->lensRows(); if (batched(*head_, n)) { const u64 h = *x + roundUp(n, 16) * D * 4; push("probes", {go(pipes_["half"], Pc().p(*x).p(h).u(u(n * D / 4)), ceilDiv(n * D / 4, 512), 1)}); push("probes", gemm(*head_, h, look->lensLogits(), n, VOCAB, false)); }
                 else push("probes", {mul(*head_, *x, look->lensLogits(), n, VOCAB, false)});
                 push("probes", look->lensBest());

@@ -99,7 +99,6 @@ void check(const Args& a, const Gguf& g, const Loader& load) {
     e->reset(); e->step(v.first(k - 4), 0); const u32 wrong[] = {ids[k - 4], ids[k - 3], 7, 9}; e->step(wrong, 0); e->rollback(4, 2); e->step(v.subspan(k - 2), 0); std::println("after a rollback: {}", sci(gap(e->streams(2), std::span(r).subspan((k - 2) * 3 * D))));
 }
 
-/// The filter must give exactly the logits of the whole head, for every row within reach of the best.
 void sieveCheck(const Args& a, const Loader& load) {
     std::vector<float> x; for (const auto& f : split(a.s("states"), ",")) { const auto b = readFile(f); const usize o = x.size(); x.resize(o + b.size() / 4); std::memcpy(&x[o], b.data(), b.size() / 4 * 4); } const usize n = x.size() / D; const auto e = load(4096, 64, 1); const auto part = [&](usize q, usize i) { return std::span<const float>(x).subspan(i * q * D, q * D); };
     for (usize q = 1; q <= 4; ++q) { double us = 0; for (usize i = 0; i < n / q; ++i) for (const double u : e->headOn(part(q, i))) us += u; std::println("whole head, {} token(s): {:.2f} ms", q, us / 1e3 / static_cast<double>(n / q)); }
@@ -186,7 +185,6 @@ void suite(const Args& a, const Gguf& g, const Loader& load) {
     std::println("1. logits GPU/CPU: gap {}; {} / {}", sci(gap(l, rl)), one(t, argmax(l)), one(t, argmax(rl)));
     const auto q = t.encode("<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Explique en cinq phrases pourquoi le ciel est bleu, puis écris une fonction Rust qui calcule la suite de Fibonacci.[/INST]", true); const auto tps = [](const Stats& st) { return static_cast<double>(st.gen) / st.genS; };
     const auto run = [&](std::span<const u32> p, usize n, u32 eos, Profile* pr, std::vector<u32>& o) { o.clear(); return s.run(p, n, {}, eos, pr, [&](u32 i) { o.push_back(i); return true; }); };
-    // reference of the text: the whole head; then everything else with the filtered head
     std::vector<u32> whole, base, o; s.sieve = false; auto st = run(q, 200, t.eos, nullptr, whole); std::println("2. whole head, no draft: {:.2f} t/s", tps(st)); s.sieve = true;
     for (usize nd = 0; nd <= 3; ++nd) { s.drafts = nd; e->reset(); st = run(q, 200, t.eos, nullptr, o); if (nd == 0) { std::println("{}\n2. filtered head, same text as the whole head: {}", t.text(o), o == whole); base = o; } const auto same = std::ranges::mismatch(o, base).in1 - o.begin(); std::println("2. drafts {}: {:.2f} t/s, accepted {}/{}, same as plain generation on {}/{} tokens", nd, tps(st), st.accepted, st.drafted, same, base.size()); }
     st = run(q, 60, t.eos, nullptr, o); std::println("   filtered head: {} positions, computed again in full: {}", s.filtered[0], s.filtered[1]); std::println("3. reuse: {} tokens reused out of {}, same continuation: {}", st.reused, st.prompt, std::ranges::equal(o, std::span(base).first(std::min(o.size(), base.size()))));

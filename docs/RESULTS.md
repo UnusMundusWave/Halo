@@ -1,6 +1,6 @@
 # Results
 
-Speeds and correctness measured on 25 December 2026, the rest on the 24th, on one machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, INT8 head. "Original" is the private Rust engine this project was ported from.
+Speeds and correctness measured on 25 December 2026, the rest on the 24th, on one machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, default mode. "Original" is the private Rust engine this project was ported from.
 
 ## Correctness
 
@@ -12,25 +12,25 @@ Speeds and correctness measured on 25 December 2026, the rest on the 24th, on on
 | The same with `--mode exact` | 308 (99.4 %) |
 | Tokenizer and chat template against the original | identical on the test texts and on 18 conversations |
 
-`--mode exact` keeps the dense matrices as they are in the file; the default mode, `q8`, holds them in 8 bits. `halo-mistral truth` checks the probes against the engine on a short prompt.
+The default mode rounds a little more than `--mode exact`; the speeds are those of the default mode. `halo-mistral truth` checks the probes against the engine on a short prompt.
 
 ## Speed
 
-Tokens per second, median of 5 passes (minimum to maximum), 100 tokens written. Nothing else ran on the GPU. The prompt is read in batches of 4,096 tokens (`--ub 4096`); with the default batches of 2,048, 4,096 tokens are read at 2,041.
+Tokens per second, median of 5 passes (minimum to maximum), 100 tokens written, 25 December 2026. Nothing else ran on the GPU. The prompt is read with `--ub 4096`; with the default setting, 4,096 tokens are read at 2,041.
 
-| Measure | 24 December | 25 December | Change |
-|---|---|---|---|
-| Reading 512 tokens | 1,066 (1,021 to 1,114) | 1,579 (1,559 to 1,635) | +48 % |
-| Reading 4,096 tokens | 1,401 (1,392 to 1,417) | 2,119 (2,039 to 2,164) | +51 % |
-| Writing, short prompt, no draft | 40.03 (39.50 to 40.19) | 40.82 (40.71 to 41.20) | +2 % |
-| Writing, short prompt, 1 draft | 54.42 (53.89 to 54.48) | 59.56 (58.19 to 60.10) | +9 % |
-| Writing, short prompt, 2 drafts | 54.15 (53.96 to 54.38) | 64.58 (63.75 to 65.21) | +19 % |
-| Writing, short prompt, up to 3 drafts | 47.85 (47.62 to 48.03) | 63.06 (61.27 to 63.26) | +32 % |
-| Writing after 4,096 tokens, no draft | 38.25 (37.94 to 38.64) | 39.28 (38.90 to 39.61) | +3 % |
-| Writing after 4,096 tokens, 2 drafts | 62.25 (62.16 to 62.48) | 58.04 (57.60 to 58.36) | -7 % |
-| Writing after 4,096 tokens, up to 3 drafts | 62.76 (62.73 to 63.33) | 73.89 (53.17 to 75.17) | +18 % |
+| Measure | Halo |
+|---|---|
+| Reading 512 tokens | 1,579 (1,559 to 1,635) |
+| Reading 4,096 tokens | 2,119 (2,039 to 2,164) |
+| Writing, short prompt, no draft | 40.82 (40.71 to 41.20) |
+| Writing, short prompt, 1 draft | 59.56 (58.19 to 60.10) |
+| Writing, short prompt, 2 drafts | 64.58 (63.75 to 65.21) |
+| Writing, short prompt, up to 3 drafts | 63.06 (61.27 to 63.26) |
+| Writing after 4,096 tokens, no draft | 39.28 (38.90 to 39.61) |
+| Writing after 4,096 tokens, 2 drafts | 58.04 (57.60 to 58.36) |
+| Writing after 4,096 tokens, up to 3 drafts | 73.89 (53.17 to 75.17) |
 
-The gain of the drafts depends on the text: the more predictable it is, the more guesses are accepted. With `--mtp 3`, the engine chooses between 0 and 3 drafts as it writes. The long prompt is made of 4,096 random tokens, so what follows it is not ordinary text: its speeds with drafts do not predict those of a conversation. The short prompt asks why the sky is blue.
+What drafts bring depends on the text: the more predictable it is, the more guesses are accepted. The long prompt is made of 4,096 random tokens, so what follows it is not ordinary text: its speeds with drafts do not predict those of a conversation. The short prompt asks why the sky is blue.
 
 ## Against llama.cpp
 
@@ -85,9 +85,9 @@ The gain of the drafts depends on the text: the more predictable it is, the more
 | `timings` | 0.05 ms, 0.2 % |
 | `routes`, `norms`, `state`, `latent`, `attention`, `path` | 0.01 ms or less, within the noise |
 
-Without a probe, a token takes 19.7 ms on this text (50.8 tokens per second). `words` and `choices` use the same pass of the head when both are on: their costs do not add up, but the pair was not measured.
+Without a probe, a token takes 19.7 ms on this text (50.8 tokens per second). `words` and `choices` were not measured together.
 
-With the probes off, the commands sent to the GPU are the same as without any probe in the program.
+With the probes off, the engine does nothing more than without them.
 
 ## Words in space
 

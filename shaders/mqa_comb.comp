@@ -1,5 +1,5 @@
 #version 460
-// Attention, second pass: joins the partial softmaxes of a head.
+// Attention, second pass.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 a; F ms; VW y; uint pos; } p;
 void main() {

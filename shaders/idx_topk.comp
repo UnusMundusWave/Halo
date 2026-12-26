@@ -1,6 +1,5 @@
 #version 460
-// Indexer, second pass: the 2048 best keys, exactly (on a tie, the lowest position), returned in the order of the positions.
-// Threshold by histograms of 11, 11 and 10 bits; 1024 lanes, each in charge of a contiguous range of keys.
+// Indexer, second pass: the 2048 best keys (on a tie, the lowest position), in the order of the positions.
 #define LX 1024
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 score; U sel; uint pos, cap; } p;
@@ -8,7 +7,7 @@ shared uint hist[2048], pg[17], pe[17], thr, need;
 uvec4 ord(vec4 f) { uvec4 u = floatBitsToUint(f); return mix(u | 0x80000000u, ~u, notEqual(u & 0x80000000u, uvec4(0))); }
 void main() {
     uint t = gl_WorkGroupID.x, n = p.pos + t + 1, l = LANE, me = gl_SubgroupID * 64 + l; if (n <= 2048) return;
-    uint K = (n + 4095) / 4096, v0 = me * K, so = t * (p.cap / 4); // K vec4 per lane
+    uint K = (n + 4095) / 4096, v0 = me * K, so = t * (p.cap / 4);
     if (me == 0) { thr = 0; need = 2048; } barrier();
     const uint SH[3] = uint[](21, 10, 0), BI[3] = uint[](2047, 2047, 1023);
     [[unroll]] for (uint s = 0; s < 3; s++) {
@@ -19,7 +18,7 @@ void main() {
             [[unroll]] for (uint i = 0; i < 4; i++) if (b + i < K) { uvec4 u = ord(f[i]); [[unroll]] for (uint c = 0; c < 4; c++) if ((v0 + b + i) * 4 + c < n && (s == 0 || (u[c] >> hb) == (th >> hb))) atomicAdd(hist[(u[c] >> SH[s]) & BI[s]], 1); }
         }
         barrier();
-        if (gl_SubgroupID == 0) { // bin where the wanted count is passed, starting from the top
+        if (gl_SubgroupID == 0) {
             uint sum = 0, k = need, bin = 0, rest = 0;
             for (int r = 31; r >= 0; r--) {
                 uint i = uint(r) * 64 + 63 - l, c = hist[i], before = sum + subgroupExclusiveAdd(c); bool hit = before < k && before + c >= k;

@@ -27,7 +27,7 @@ import halo.vk;
 
 export namespace halo {
 
-/// What is watched; -1: nothing. The levels go from the cheapest to the dearest.
+/// What is watched; -1: nothing.
 struct ProbeLevels {
     bool routes = false, norms = false, timings = false, lens = false, choices = false, path = false; int units = -1, gdp = -1, indexer = -1, latent = -1, threads = -1, flows = -1;
     bool any() const { return routes || norms || timings || lens || choices || path || units >= 0 || gdp >= 0 || indexer >= 0 || latent >= 0 || threads >= 0 || flows >= 0; }
@@ -103,7 +103,7 @@ public:
         if (static_cast<int>(layer) != levels_.units) return; const usize rows = t <= SMALL ? t : 1, from = t - rows; cur_->unitRows = rows;
         to.push_back(make("probe_units", Pc().p(h + from * n * (f16 ? 2 : 4)).p(at(lay_.units)).u(u(n)).u(u(Frame::UNITS)).u(u(n)).u(f16), rows, 1));
     }
-    /// Hidden units of each routed expert (decoding only: a batch groups its tokens by expert).
+    /// Hidden units of each routed expert.
     void expertUnits(Phase& to, usize layer, u64 h) { if (static_cast<int>(layer) != levels_.units) return; cur_->expertRows = cur_->t; to.push_back(make("probe_units", Pc().p(h).p(at(lay_.expertUnits)).u(4096).u(u(Frame::EXPERT_UNITS)).u(4096).u(0), cur_->t * 10, 1)); }
     void gdpState(Phase& to, usize layer, u64 state, usize slot, usize t) { if (static_cast<int>(layer) == levels_.gdp) to.push_back(make("probe_state", Pc().p(state).p(at(lay_.gdp)).u(u(slot)), 24, t <= SMALL ? t : 1)); }
     void selection(Phase& to, usize layer, u64 sel, usize t) { if (static_cast<int>(layer) != levels_.indexer) return; const usize rows = t <= SMALL ? t : 1; cur_->indexed = true; copy(to, sel + (t - rows) * 8192, at(lay_.kept), rows * 2048); }
@@ -118,7 +118,6 @@ public:
     std::optional<u64> hidden(usize block) const { if (static_cast<int>(block) != levels_.latent) return {}; return at(lay_.latent); }
     std::optional<u64> lensRow(usize block) const { if (!levels_.lens) return {}; return x_.addr + block * D * 4; }
     usize lensToken() const { return cur_->lensToken; }
-    /// The last states of the step go through the same product as the lens, on the rows that follow it: every token of a small step, or the last one of a batch.
     usize choiceRows() const { return !levels_.choices ? 0 : cur_->t <= SMALL ? cur_->t : 1; }
     usize choiceToken(usize row) const { return cur_->t <= SMALL ? row : cur_->t - 1; }
     u64 choiceRow(usize row) const { return x_.addr + ((levels_.lens ? shape_.blocks : 0) + row) * D * 4; }
