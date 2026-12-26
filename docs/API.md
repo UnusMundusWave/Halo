@@ -9,7 +9,7 @@
 | `POST /v1/messages/count_tokens` | how many tokens this conversation would read |
 | `GET /v1/models` | the model and its context |
 | `GET /props` | the state of the server |
-| `GET /health` | `ok`, `loading` or `error` |
+| `GET /health` | `ok`, or `loading` (code 503) while the model is read, or `error` |
 
 Any model name is accepted. Fields that are not listed here are ignored.
 

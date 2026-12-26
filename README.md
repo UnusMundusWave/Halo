@@ -112,7 +112,7 @@ The probes cost less than 1 % each, except two: reading the likeliest words afte
 
 ## Is it right?
 
-Halo is the port of a Rust engine by the same author. Its best token is that of the exact calculation, done on the processor, at 98 % of the 310 positions checked: [docs/RESULTS.md](docs/RESULTS.md#correctness). Every probe is checked against the engine, and the tokens are the same with the probes on or off. Decisions and their reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
+Halo is the port of a Rust engine by the same author. Its best token is that of the exact calculation, done on the processor, at 98 % of the 310 positions checked: [docs/RESULTS.md](docs/RESULTS.md#correctness). Every probe is checked against the engine, and the tokens are the same with the probes on or off.
 
 ## Contributing
 
