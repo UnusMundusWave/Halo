@@ -32,6 +32,7 @@ import halo.engine;
 import halo.session;
 import halo.host;
 import halo.ask;
+import halo.server;
 import halo.source;
 import halo.sense;
 import halo.galaxy;
@@ -68,6 +69,10 @@ const Scenario utf8{"UTF-8 pieces", [] {
     given("a reasoning between its two control tokens", [&] {
         Pieces p(SIGNS); p.push(34, "[THINK]", true); const auto a = p.push(100, "hm", false); p.push(35, "[/THINK]", true); const auto b = p.push(101, "yes", false);
         then("the first piece is reasoning, the second is the answer", [&] { expect(a && a->kind == 1 && a->text == "hm", "reasoning"); expect(b && b->kind == 0 && b->text == "yes", "answer"); });
+    });
+    given("empty lines between the reasoning and the answer", [&] {
+        struct Few { Signs signs = SIGNS; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t; t.said[100] = "hm\n"; t.said[101] = "\n\n"; t.said[102] = "\nyes"; Split s; s.begin(true); for (const u32 i : {100u, THINK_END, 101u, 102u, 101u, 102u}) s.push(t, i);
+        then("the answer starts at its first word, and keeps its own empty lines", [&] { expect(s.reason == "hm\n", "reasoning"); expect(s.text == "yes\n\n\nyes", "answer"); });
     });
 }};
 

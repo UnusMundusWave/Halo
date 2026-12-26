@@ -53,17 +53,18 @@ class Split {
 public:
     std::string text, reason; std::vector<std::pair<std::string, std::string>> calls; bool tools = true;
     struct Piece { bool reasoning; std::string text; };
-    std::optional<Piece> push(const Tokenizer& t, u32 i) {
-        const auto& g = t.signs; if (i == g.think || i == g.thinkEnd) { think_ = i == g.think; return {}; } if (i == g.call) { if (tools) { tool_ = 1; calls.emplace_back(); } return {}; } if (i == g.arguments && tool_ == 1) { tool_ = 2; return {}; }
+    std::optional<Piece> push(const auto& t, u32 i) {
+        const auto& g = t.signs; if (i == g.think || i == g.thinkEnd) { think_ = i == g.think; fresh_ = !think_; return {}; } if (i == g.call) { if (tools) { tool_ = 1; calls.emplace_back(); } return {}; } if (i == g.arguments && tool_ == 1) { tool_ = 2; return {}; }
         if (t.control[i]) return {}; buf_ += t.piece(i); usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok) { n = cut ? n : buf_.size(); break; } n += k; } if (n == 0) return {};
-        auto s = utf8Lossy(std::string_view(buf_).substr(0, n)); buf_.erase(0, n); if (tool_ > 0) { auto& c = calls.back(); (tool_ == 1 ? c.first : c.second) += s; return {}; } (think_ ? reason : text) += s; return Piece{think_, std::move(s)};
+        auto s = utf8Lossy(std::string_view(buf_).substr(0, n)); buf_.erase(0, n); if (tool_ > 0) { auto& c = calls.back(); (tool_ == 1 ? c.first : c.second) += s; return {}; } if (fresh_) { s.erase(0, s.find_first_not_of("\r\n")); if (s.empty()) return {}; fresh_ = false; } // the empty lines after the reasoning are not the answer
+        (think_ ? reason : text) += s; return Piece{think_, std::move(s)};
     }
     /// The prompt already opened the reasoning.
     void begin(bool thinking) { think_ = thinking; }
     std::string name(usize i) const { auto n = calls[i].first; n.erase(0, n.find_first_not_of(" \t\r\n")); n.erase(n.find_last_not_of(" \t\r\n") + 1); return n; }
     Json made() const { JsonArray a; for (usize i = 0; i < calls.size(); ++i) { a.push_back(JsonObject{{"index", static_cast<u64>(i)}, {"id", std::format("call_{}_{:x}", i, now())}, {"type", "function"}, {"function", JsonObject{{"name", name(i)}, {"arguments", calls[i].second}}}}); } return a; }
 private:
-    bool think_ = false; int tool_ = 0; std::string buf_;
+    bool think_ = false, fresh_ = false; int tool_ = 0; std::string buf_;
 };
 
 /// Tokens on their way from the engine thread to whoever waits for them. The engine never waits.
