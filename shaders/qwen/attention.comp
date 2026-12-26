@@ -1,0 +1,18 @@
+#version 460
+// Author: UnusMundusWave
+// One head, one token: softmax over the positions it can read (all of them, or those the indexer picked), then its gate. `seen`: the weights of one token, for the probes.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 q; V4 y; W2 kc; W2 vc; U pick; U count; VW o; F seen; uint pos, ys, ctx, picked, watch; } p;
+const uint MOST = 2112; shared float w[MOST];
+void main() {
+    const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, l = LANE, side = h / 12 * p.ctx, n = p.picked != 0 ? p.count.v[t] : p.pos + t + 1, rounds = (n + 63) / 64; float top = -1e38, sum = 0;
+    for (uint r = 0; r < rounds; r++) {
+        const uint i = r * 64 + l; float d = -1e38;
+        if (i < n) { const uint j = (side + (p.picked != 0 ? p.pick.v[t * MOST + i] : i)) * 64; d = 0; for (uint c = 0; c < 64; c++) { const uvec2 k = p.kc.v[j + c]; d += dot(p.q.v[(t * 24 + h) * 64 + c], vec4(unpackHalf2x16(k.x), unpackHalf2x16(k.y))); } d *= 0.0625; top = max(top, d); }
+        w[i] = d;
+    }
+    barrier(); top = subgroupMax(top); for (uint r = 0; r < rounds; r++) { const uint i = r * 64 + l; const float e = i < n ? exp(w[i] - top) : 0; w[i] = e; sum += e; } barrier(); sum = 1 / subgroupAdd(sum);
+    vec4 v = vec4(0); for (uint i = 0; i < n; i++) { const uvec2 k = p.vc.v[(side + (p.picked != 0 ? p.pick.v[t * MOST + i] : i)) * 64 + l]; v += w[i] * vec4(unpackHalf2x16(k.x), unpackHalf2x16(k.y)); }
+    p.o.v[(t * 24 + h) * 64 + l] = v * sum / (1 + exp(-p.y.v[t * (p.ys / 4) + h * 128 + 64 + l]));
+    if (p.watch == t) for (uint r = 0; r < MOST / 64; r++) { const uint i = r * 64 + l; p.seen.v[h * MOST + i] = i < n ? w[i] * sum : 0; }
+}

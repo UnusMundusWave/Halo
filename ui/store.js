@@ -1,8 +1,10 @@
 // Author: UnusMundusWave
 // What the page keeps of the measurements: the last tokens in flat arrays, and per run what its experts did. Memory only.
-export const CAP = 8192, PER = 10, EXPERTS = 512, LENS = 10, VOCABULARY = 262144;
+export const CAP = 8192, LENS = 10, THREADS = 8;
+/// The shape of the model, given by C++ when it is ready. STREAMS: its residual streams; HEADS: those of its attention.
+export let PER = 10, EXPERTS = 512, VOCABULARY = 262144, STREAMS = 3, HEADS = 16;
 export const store = {
-    layers: 28, blocks: 40, kinds: [], count: 0, visible: 0, chosen: -1, missed: 0, lost: 0, last: 0,
+    layers: 28, blocks: 40, kinds: [], units_: [], probes: new Set(), meaning: true, count: 0, visible: 0, chosen: -1, missed: 0, lost: 0, last: 0,
     run: new Uint32Array(CAP), pos: new Uint32Array(CAP), id: new Uint32Array(CAP), measured: new Uint8Array(CAP), steered: new Uint8Array(CAP), steering: false, experts: null, weights: null, norms: null,
     runs: new Map(), lens: new Map(), steps: [], units: null, expertUnits: null, gdp: null, kept: null, rain: [], cloud: null, where: new Map(), paths: new Map(), threads: new Map(), choices: new Map(), cycles: [], walked: -1,
 };
@@ -26,9 +28,11 @@ function fetchWords() {
 /// Text of a token; "…" until it comes from C++.
 export function word(id) { const w = words.get(id); if (w !== undefined) return w; if (!(id >= 0 && id < VOCABULARY)) return "…"; /* no token yet */ wanted.add(id); fetchWords(); return "…"; }
 
-export function shape(kinds) {
+/// `d`: the state of the program, once the model is loaded.
+export function shape(d) {
+    const kinds = d.kinds; PER = d.chosen; EXPERTS = d.experts; VOCABULARY = d.words; STREAMS = d.streams; HEADS = d.heads; store.units_ = d.units; store.probes = new Set(d.probes.split(",")); store.meaning = d.meaning; words.clear(); wanted.clear();
     store.kinds = kinds; store.blocks = kinds.length; store.moe = kinds.flatMap((k, i) => k < 2 ? [i] : []); store.layers = store.moe.length;
-    store.experts = new Uint16Array(CAP * store.layers * PER).fill(0xffff); store.weights = new Float32Array(CAP * store.layers * PER); store.norms = new Float32Array(CAP * store.blocks * 4); forget();
+    store.experts = new Uint16Array(CAP * store.layers * PER).fill(0xffff); store.weights = new Float32Array(CAP * store.layers * PER); store.norms = new Float32Array(CAP * store.blocks * (STREAMS + 1)); forget();
 }
 export function forget() { Object.assign(store, { count: 0, visible: 0, chosen: -1, units: null, expertUnits: null, gdp: null, kept: null, cloud: null, walked: -1 }); store.paths.clear(); store.threads.clear(); store.choices.clear(); store.cycles.length = 0; store.runs.clear(); store.lens.clear(); store.where.clear(); store.steps.length = store.rain.length = 0; }
 export const slot = i => i % CAP;
@@ -43,17 +47,17 @@ export const seen = () => Math.floor(store.visible);
 export const current = () => known(store.chosen) ? store.chosen : seen() - 1;
 export const expertsOf = i => store.experts.subarray(slot(i) * store.layers * PER, (slot(i) + 1) * store.layers * PER);
 export const weightsOf = i => store.weights.subarray(slot(i) * store.layers * PER, (slot(i) + 1) * store.layers * PER);
-export const normsOf = i => store.norms.subarray(slot(i) * store.blocks * 4, (slot(i) + 1) * store.blocks * 4);
+export const normsOf = i => store.norms.subarray(slot(i) * store.blocks * (STREAMS + 1), (slot(i) + 1) * store.blocks * (STREAMS + 1));
 export const ROUTES = 1, NORMS = 2;
 export const has = (i, what) => known(i) && (store.measured[slot(i)] & what) !== 0;
 
 export function onSteps(head, tokens, steps, experts, weights, norms, stages, times, unitIds, unitValues, expertUnitIds, expertUnitValues, gdp, kept, choiceTokens, choiceIds, choiceValues, refused, lensTokens, lensIds, lensValues) {
     const [number, lost, layers, blocks, n, m] = head; if (!store.experts || layers !== store.layers || blocks !== store.blocks) return;
-    if (store.last && number > store.last + 1) store.missed += number - store.last - 1; store.last = number; store.lost = lost; const e = layers * PER, b = blocks * 4;
+    if (store.last && number > store.last + 1) store.missed += number - store.last - 1; store.last = number; store.lost = lost; const e = layers * PER, b = blocks * (STREAMS + 1);
     for (let k = 0; k < n; ++k) {
         const i = store.count++, s = slot(i), run = tokens[k * 3], pos = tokens[k * 3 + 1]; store.where.delete(key(store.run[s], store.pos[s])); store.run[s] = run; store.pos[s] = pos; store.id[s] = tokens[k * 3 + 2]; store.steered[s] = store.steering ? 1 : 0; store.where.set(key(run, pos), i); store.lens.delete(i - CAP);
         store.experts.set(experts.subarray(k * e, (k + 1) * e), s * e); store.weights.set(weights.subarray(k * e, (k + 1) * e), s * e); store.norms.set(norms.subarray(k * b, (k + 1) * b), s * b);
-        const routed = experts[k * e] !== 0xffff, r = runOf(run); store.measured[s] = (routed ? ROUTES : 0) | (norms[k * b + 3] > 0 ? NORMS : 0); ++r.tokens; if (routed) { ++r.routed; for (let l = 0; l < layers; ++l) for (let j = 0; j < PER; ++j) ++r.usage[l * EXPERTS + experts[(k * layers + l) * PER + j]]; }
+        const routed = e > 0 && experts[k * e] !== 0xffff, r = runOf(run); store.measured[s] = (routed ? ROUTES : 0) | (norms[k * b + STREAMS] > 0 ? NORMS : 0); ++r.tokens; if (routed) { ++r.routed; for (let l = 0; l < layers; ++l) for (let j = 0; j < PER; ++j) ++r.usage[l * EXPERTS + experts[(k * layers + l) * PER + j]]; }
     }
     const w = stages.length, now = performance.now(); for (let k = 0; k < m; ++k) { const o = k * 9; store.steps.push({ run: steps[o], pos: steps[o + 1], read: steps[o + 2], kept: steps[o + 3], speculative: steps[o + 4] === 1, rows: steps.slice(o + 5, o + 9), stages, times: times.slice(k * w, (k + 1) * w), at: now }); } if (store.steps.length > 1200) store.steps.splice(0, store.steps.length - 1200);
     const last = store.count - 1; if (unitIds.length) { store.units = { token: last, ids: unitIds, values: unitValues }; store.rain.push(store.units); if (store.rain.length > 400) store.rain.shift(); } if (expertUnitIds.length) store.expertUnits = { token: last, ids: expertUnitIds, values: expertUnitValues };
@@ -67,7 +71,7 @@ export function onCloud(head, tokens, points, shares) { store.cloud = { version:
 const late = [];
 export function onPaths(head, tokens, jumps, comet, own, share, goals, places, pulls, needles, field, threadTokens, sources, threads) {
     const [, blocks, n, m] = head, z = blocks * 6, q = blocks * 4; for (let k = 0; k < n; ++k) late.push([store.paths, tokens[k * 2], tokens[k * 2 + 1], { blocks, jumps: jumps.slice(k * blocks * 2, (k + 1) * blocks * 2), comet: comet.slice(k * z, (k + 1) * z), own: own.slice(k * z, (k + 1) * z), share: share[k], goals: goals.slice(k * LENS, (k + 1) * LENS), places: places.slice(k * LENS * 3, (k + 1) * LENS * 3), pulls: pulls.slice(k * LENS * blocks * 2, (k + 1) * LENS * blocks * 2), needles: needles.length === n * q ? needles.slice(k * q, (k + 1) * q) : null, field: field.length === n * blocks * 2 ? field.slice(k * blocks * 2, (k + 1) * blocks * 2) : null }]);
-    for (let k = 0; k < m; ++k) late.push([store.threads, threadTokens[k * 3], threadTokens[k * 3 + 1], { block: threadTokens[k * 3 + 2], sources: sources.slice(k * 128, (k + 1) * 128), values: threads.slice(k * 512, (k + 1) * 512) }]); settle();
+    for (let k = 0; k < m; ++k) late.push([store.threads, threadTokens[k * 3], threadTokens[k * 3 + 1], { block: threadTokens[k * 3 + 2], sources: sources.slice(k * HEADS * THREADS, (k + 1) * HEADS * THREADS), values: threads.slice(k * HEADS * THREADS * 4, (k + 1) * HEADS * THREADS * 4) }]); settle();
 }
 function settle() { for (let k = 0; k < late.length;) { const [to, run, pos, v] = late[k], i = indexOf(run, pos); if (i < 0) { ++k; continue; } to.set(i, v); if (to === store.paths) store.walked = Math.max(store.walked, i); late.splice(k, 1); } if (late.length > 64) late.splice(0, late.length - 64); for (const m of [store.paths, store.threads]) while (m.size > 1500) m.delete(m.keys().next().value); }
 /// Place of a token in its cycle: 0 when the model always computes it, 1 and more when it was guessed and accepted; undefined without drafts.

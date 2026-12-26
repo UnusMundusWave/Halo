@@ -1,19 +1,19 @@
 // Author: UnusMundusWave
 // View 2. The size of the hidden state after each block: one curve per block along the tokens, or a map; beside it, the profile of one token through the blocks.
-import { choice, color, css, el, fit, font, heat, hover, kinds, legend, n3, shown } from "/base.js";
-import { CAP, NORMS, current, has, normsOf, oldest, seen, store, word } from "/store.js";
+import { choice, color, css, el, fit, font, heat, hover, kinds, kindsOf, legend, n3, shown, ticks } from "/base.js";
+import { STREAMS, CAP, NORMS, current, has, normsOf, oldest, seen, store, word } from "/store.js";
 import { clamp, keep, shade } from "/ink.js";
 
 export function create(root, open) {
     const main = el("div", { class: "plot" }), canvas = el("canvas"), empty = el("div", { class: "empty" }, "Send a message: one curve per block will follow the size of the states, token after token."), side = el("aside", { class: "side" }), profile = el("canvas", { style: "height:300px" }), title = el("h2"), about = el("p", { class: "note" });
-    let mode = "relief", place = null, near = null, glide = 0; const mean = [], flows = [{ name: "stream 1", color: color.blue }, { name: "stream 2", color: color.orange }, { name: "stream 3", color: color.aqua }], what = el("p", { class: "note" });
+    let mode = "relief", place = null, near = null, glide = 0; const mean = [], tints = [color.blue, color.orange, color.aqua, color.magenta]; let flows = []; const keys = el("div"), sorts = el("div"), what = el("p", { class: "note" });
     const say = () => { what.textContent = mode === "relief" ? "Each curve follows a block, from the first (bottom) to the last (top). Its height tells how much larger or smaller the state is than the average of that block." : "Each row is a block, each column a token. The lighter, the larger the norm (log scale)."; };
     main.append(canvas, el("div", { class: "controls" }, choice([["relief", "Curves"], ["map", "Map"]], mode, m => { mode = m; say(); })), empty); say();
-    side.append(el("div", {}, title, about), profile, legend(flows, true), el("p", { class: "note" }, "Root mean square of each of the three residual streams after each block, log scale."), el("h2", {}, "How to read this view"), what, legend(kinds)); root.append(main, side); root.classList.add("with-side");
+    side.append(el("div", {}, title, about), profile, keys, el("p", { class: "note" }, "Root mean square of each residual stream after each block, log scale."), el("h2", {}, "How to read this view"), what, sorts); root.append(main, side); root.classList.add("with-side");
 
-    const span = w => Math.max(60, Math.min(260, Math.floor(w / 4.5))), LEFT = 52, TOP = 62, BOTTOM = 26;
+    const span = w => Math.max(60, Math.min(260, Math.floor(w / 4.5))), LEFT = 62, TOP = 62, BOTTOM = 26;
     function columns() { const last = seen() - 1; let first = last; while (first > oldest() && last - first < CAP && has(first - 1, NORMS)) --first; return has(last, NORMS) ? [first, last] : null; }
-    const level = (i, b) => Math.log2(Math.max(1e-9, normsOf(i)[b * 4 + 3]));
+    const level = (i, b) => Math.log2(Math.max(1e-9, normsOf(i)[b * (STREAMS + 1) + STREAMS]));
     function relief(g, w, h, from, to, n) {
         const rows = store.blocks, gap = (h - TOP - BOTTOM) / (rows + 1.5), step = (w - LEFT - 16) / (n - 1), x = i => w - 16 - (to - i + glide) * step; place = { from, to, x, step, row: y => rows - 1 - Math.floor((y - TOP - gap * 0.6) / gap), y: b => TOP + gap * (rows - b + 0.5) };
         for (let b = rows - 1; b >= 0; --b) {
@@ -36,23 +36,23 @@ export function create(root, open) {
     }
     function side_(i) {
         const { g, w, h } = fit(profile); title.textContent = i >= 0 ? `Profile of “${shown(word(store.id[i % CAP]))}”` : "No token"; if (!has(i, NORMS)) { about.textContent = i >= 0 ? "The norms of this token were not measured." : ""; return; } about.textContent = `Position ${store.pos[i % CAP]}, across the ${store.blocks} blocks.`;
-        const EDGE = 44, v = normsOf(i); let lo = 1e9, hi = -1e9; for (let b = 0; b < store.blocks; ++b) for (let f = 0; f < 3; ++f) { const y = Math.log2(Math.max(1e-6, v[b * 4 + f])); lo = Math.min(lo, y); hi = Math.max(hi, y); } lo = Math.floor(lo); hi = Math.ceil(hi + 0.01); const x = b => EDGE + b / (store.blocks - 1) * (w - EDGE - 8), y = z => 8 + (hi - z) / (hi - lo) * (h - 32), every = Math.max(1, Math.ceil((hi - lo) / 6));
-        g.font = font(11); for (let z = lo; z <= hi; z += every) { g.strokeStyle = color.line; g.lineWidth = 1; g.beginPath(); g.moveTo(EDGE, y(z)); g.lineTo(w, y(z)); g.stroke(); g.fillStyle = color.faint; g.textAlign = "right"; g.fillText(z < -3 ? `1/${2 ** -z}` : n3(2 ** z), EDGE - 6, y(z) + 4); } g.textAlign = "center"; for (const b of [0, 10, 20, 30, store.blocks - 1]) if (b < store.blocks) g.fillText(b, x(b), h - 8); g.textAlign = "left";
-        flows.forEach((f, k) => { g.beginPath(); for (let b = 0; b < store.blocks; ++b) { const p = [x(b), y(Math.log2(Math.max(1e-6, v[b * 4 + k])))]; b ? g.lineTo(...p) : g.moveTo(...p); } g.strokeStyle = f.color; g.lineWidth = 2; g.lineJoin = "round"; g.stroke(); });
+        const EDGE = 44, v = normsOf(i); let lo = 1e9, hi = -1e9; for (let b = 0; b < store.blocks; ++b) for (let f = 0; f < STREAMS; ++f) { const y = Math.log2(Math.max(1e-6, v[b * (STREAMS + 1) + f])); lo = Math.min(lo, y); hi = Math.max(hi, y); } lo = Math.floor(lo); hi = Math.ceil(hi + 0.01); const x = b => EDGE + b / (store.blocks - 1) * (w - EDGE - 8), y = z => 8 + (hi - z) / (hi - lo) * (h - 32), every = Math.max(1, Math.ceil((hi - lo) / 6));
+        g.font = font(11); for (let z = lo; z <= hi; z += every) { g.strokeStyle = color.line; g.lineWidth = 1; g.beginPath(); g.moveTo(EDGE, y(z)); g.lineTo(w, y(z)); g.stroke(); g.fillStyle = color.faint; g.textAlign = "right"; g.fillText(z < -3 ? `1/${2 ** -z}` : n3(2 ** z), EDGE - 6, y(z) + 4); } g.textAlign = "center"; for (const b of ticks(store.blocks)) if (b < store.blocks) g.fillText(b, x(b), h - 8); g.textAlign = "left";
+        flows.forEach((f, k) => { g.beginPath(); for (let b = 0; b < store.blocks; ++b) { const p = [x(b), y(Math.log2(Math.max(1e-6, v[b * (STREAMS + 1) + k])))]; b ? g.lineTo(...p) : g.moveTo(...p); } g.strokeStyle = f.color; g.lineWidth = 2; g.lineJoin = "round"; g.stroke(); });
     }
     const find = (x, y) => { if (!place) return null; const i = Math.round(mode === "map" ? place.from + (x - place.x(place.from)) / place.step : place.to - (place.x(place.to) - x) / place.step), b = place.row(y); return i >= place.from && i <= place.to && b >= 0 && b < store.blocks ? { i, b } : null; };
-    hover(canvas, (x, y) => { near = find(x, y); if (!near) return null; const v = normsOf(near.i); return `“${shown(word(store.id[near.i % CAP]))}”, position ${store.pos[near.i % CAP]}\nblock ${near.b} (${kinds[store.kinds[near.b]].name})\nnorm ${n3(v[near.b * 4 + 3])}`; }, (x, y) => { const p = find(x, y); if (p) open(p.i); }); canvas.addEventListener("pointerleave", () => { near = null; });
+    hover(canvas, (x, y) => { near = find(x, y); if (!near) return null; const v = normsOf(near.i); return `“${shown(word(store.id[near.i % CAP]))}”, position ${store.pos[near.i % CAP]}\nblock ${near.b} (${kinds[store.kinds[near.b]].name})\nnorm ${n3(v[near.b * (STREAMS + 1) + STREAMS])}`; }, (x, y) => { const p = find(x, y); if (p) open(p.i); }); canvas.addEventListener("pointerleave", () => { near = null; });
     let before = 0;
     return {
         inks: { text: "The lighter and heavier a word, the larger its state in the network, compared with the rest of the text.", ramp: [[0.35, 0.5, 0.65, 0.8, 1].map(shade).join(), "small state", "large state"] },
         ink(i) { const t = store.norms ? size(i) : null; return t === null ? null : [shade(0.35 + 0.65 * t), 0.35 + 0.65 * t, t]; }, focus: () => near ? [near.i] : null,
         /// The last column, or the one under the pointer.
         links() { if (!place) return []; const i = near?.i ?? (store.chosen >= 0 ? current() : place.to); if (i < place.from || i > place.to) return []; const t = size(i) ?? 0.5, b = near?.b ?? store.blocks - 1; return [{ i, at: [place.x(i), place.y(b)], tone: shade(0.45 + 0.55 * t), key: near ? "near" : "now" }]; },
-        name: "Norms", levels: () => ["norms"], select() {}, reset() { mean.length = 0; near = place = null; },
+        name: "Norms", levels: () => ["norms"], select() {}, reset() { mean.length = 0; near = place = null; flows = Array.from({ length: STREAMS }, (_, k) => ({ name: `stream ${k + 1}`, color: tints[k % tints.length] })); keys.replaceChildren(legend(flows, true)); sorts.replaceChildren(legend(kindsOf(store.kinds))); },
         draw(dt) {
             const { g, w, h } = fit(canvas), c = store.norms && columns(); empty.hidden = !!c; side_(store.norms ? current() : -1); if (!c) { place = null; return; } const n = span(w), to = c[1], from = Math.max(c[0], to - n + 1); glide = Math.max(0, Math.min(3, glide + (to - before)) * Math.exp(-dt / 70)); before = to; (mode === "map" ? map : relief)(g, w, h, from, to, n); const i = current(); if (i >= from && i <= to && store.chosen >= 0) { g.fillStyle = color.orange; g.fillRect(place.x(i) - 1, TOP - 6, 2, h - TOP - BOTTOM + 10); }
             g.fillStyle = color.soft; g.font = font(11.5); g.textAlign = "right"; g.fillText(`${to - from + 1} last tokens →`, w - 16, h - 8); g.textAlign = "left";
         },
-        table() { const i = current(); if (!has(i, NORMS)) return null; const v = normsOf(i); return { caption: `Norms of “${shown(word(store.id[i % CAP]))}”, position ${store.pos[i % CAP]}`, head: ["Block", "Kind", "Stream 1", "Stream 2", "Stream 3", "Norm"], rows: store.kinds.map((k, b) => [b, kinds[k].name, ...[0, 1, 2, 3].map(f => n3(v[b * 4 + f]))]) }; },
+        table() { const i = current(); if (!has(i, NORMS)) return null; const v = normsOf(i); return { caption: `Norms of “${shown(word(store.id[i % CAP]))}”, position ${store.pos[i % CAP]}`, head: ["Block", "Kind", ...flows.map(f => f.name), "Norm"], rows: store.kinds.map((k, b) => [b, kinds[k].name, ...Array.from({ length: STREAMS + 1 }, (_, f) => n3(v[b * (STREAMS + 1) + f]))]) }; },
     };
 }

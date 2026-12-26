@@ -5,10 +5,10 @@ import { guess, indexOf, seen, store } from "/store.js";
 
 const TONES = ["blue", "orange", "aqua", "yellow", "magenta", "green", "violet"].map(k => color[k]);
 /// The engine names its stages with short words without accents, as the Rust one did.
-const NAMES = { streams: "residual streams", ffn: "dense network", moe: "dense network and experts", mtp: "draft block", "gdp output": "GDP output", probes: "probes (views on)" };
+const NAMES = { streams: "residual streams", ffn: "dense network", moe: "dense network and experts", mtp: "draft block", "gdp output": "GDP output", probes: "probes (views on)", table: "table of word groups", copy: "copies" };
 
 export function create(root) {
-    const main = el("div", { class: "plot" }), canvas = el("canvas"), empty = el("div", { class: "empty" }, "Send a message: one bar per cycle will show where the time goes."), side = el("aside", { class: "side" }), key = el("div"), notes = el("p", { class: "note" }, "Time measured by the GPU. The kernels of one stage can overlap: the bars then add up to more than the cycle lasts.");
+    const main = el("div", { class: "plot" }), canvas = el("canvas"), empty = el("div", { class: "empty" }, "Send a message: one bar per cycle will show where the time goes."), side = el("aside", { class: "side" }), key = el("div"), notes = el("p", { class: "note" }, "Time measured where the model is computed. On the GPU, the kernels of one stage can overlap: the bars then add up to more than the cycle lasts.");
     const speed = figure("tokens per second"), cycle = figure("ms of compute per cycle"), drafts = figure("drafts accepted"), rows = figure("head rows computed again"), each = figure("tokens per cycle"); main.append(canvas, empty); side.append(el("div", { class: "figures" }, speed, cycle, each, drafts, rows), el("h2", {}, "Stages"), key, notes); root.append(main, side); root.classList.add("with-side");
     const order = []; let tall = 1, place = null, named = "", shownSteps = [];
     /// The stages keep their colour for the whole session: the seven heaviest at first sight, then "Autres".

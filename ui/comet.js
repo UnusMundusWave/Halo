@@ -1,17 +1,17 @@
 // Author: UnusMundusWave
 // View "Comet". The state of one token travels from block to block; each half block pushes it aside. The stars are words, placed by the direction that makes the model say them.
-import { calm, choice, color, el, fit, font, hover, legend, n0, n3, pct, shown } from "/base.js";
+import { calm, choice, color, el, fit, font, hover, legend, n0, n3, pct, shown, ticks } from "/base.js";
 import { Camera, Scene, start } from "/gl.js";
 import { CAP, LENS, VOCABULARY, followed, indexOf, known, learned, live, measured, store, word } from "/store.js";
-import { along, free, hues, label, light, pushOf, pushes, sense, wantSky, white } from "/sense.js";
+import { along, free, hues, label, light, pushOf, pushes, pushesOf, sense, wantSky, white } from "/sense.js";
 import { after, as, clamp, keep, spot } from "/ink.js";
 
 export function create(root, open) {
-    const main = el("div", { class: "plot" }), canvas = el("canvas"), over = el("canvas", { class: "over" }), empty = el("div", { class: "empty" }, "Send a message: each token will launch a comet through the blocks."), side = el("aside", { class: "side" });
+    const causes = el("div", { class: "controls low" }), main = el("div", { class: "plot" }), canvas = el("canvas"), over = el("canvas", { class: "over" }), empty = el("div", { class: "empty" }, "Send a message: each token will launch a comet through the blocks."), side = el("aside", { class: "side" });
     let own = false, shownToken = -1, clock = 0, scale = 0, spread = 0; const past = []; const flip = v => { own = v === "own"; scale = 0; past.length = 0; say(); }, pick = choice([["common", "Shared axes"], ["own", "Token's own axes"]], "common", flip), replay = el("button", { type: "button", onclick: () => { clock = 0; } }, "Replay");
-    main.append(canvas, over, el("div", { class: "controls" }, pick, replay), empty, el("div", { class: "controls low" }, legend(Object.values(pushes)))); root.append(main, side); root.classList.add("with-side");
+    main.append(canvas, over, el("div", { class: "controls" }, pick, replay), empty, causes); root.append(main, side); root.classList.add("with-side");
     const title = el("h2"), about = el("p", { class: "note" }), list = el("ol", { class: "words" }), bars = el("canvas", { style: "height:270px" }), read = el("p", { class: "note" }); side.append(el("div", {}, title, about), list, el("h2", {}, "Push of each half block"), bars, el("h2", {}, "How to read this view"), read);
-    const say = () => { read.textContent = own ? "The axes follow this token: they are the three along which its state moves most. The stars are the ten likeliest words, in their true direction." : "The axes are fixed and shared by all texts. They come from the words of the study. A star sits in the direction that makes the model say its word: the closer the comet, the likelier the word."; read.textContent += " During an answer a token comes about every 50 ms: the view follows one to the end, then jumps to the last one measured."; }; say();
+    const say = () => { read.textContent = own ? "The axes follow this token: they are the three along which its state moves most. The stars are the ten likeliest words, in their true direction." : "The axes are fixed and shared by all texts. They come from the words of the study. A star sits in the direction that makes the model say its word: the closer the comet, the likelier the word."; read.textContent += " During an answer the tokens come faster than the eye: the view follows one to the end, then jumps to the last one measured."; }; say();
     const camera = new Camera(0.6, 0.3, 4.4); camera.attach(main); const gl = start(canvas), scene = gl && new Scene(gl); if (!gl) empty.textContent = "This browser has no WebGL2. The “Table” button gives the pushes.";
     const TIME = calm ? 1 : 2600, QUICK = calm ? 1 : 1000, points = p => own ? p.own : p.comet; let rows = [], spots = [], headed = null, usualAt = -1, means = null; const sorts = Object.values(pushes);
     const radius = (v, n) => { let s = 0; for (let k = 0; k < n; ++k) s = Math.max(s, Math.hypot(v[k * 3], v[k * 3 + 1], v[k * 3 + 2])); return s; };
@@ -44,7 +44,7 @@ export function create(root, open) {
         for (const x of past) { const q = store.paths.get(x.i), age = (now - x.at) / 5000; if (q && age < 1 && x.i !== i) comet(q, 1, 0.14 * (1 - age), 6); }
         if (p) {
             jets(p, head, 1); const tip = comet(p, head, 1); headed = { p: tip, head, tone: pushOf(Math.min(p.blocks * 2 - 1, Math.round(head * (p.blocks * 2 - 1)))).color, late: clock - (live() ? QUICK : TIME) }; const pulse = 1 + 0.12 * Math.sin(now * 0.012); scene.dot(tip, 58 * pulse, white, 0.9); scene.dot(tip, 120 * pulse, light(pushOf(Math.min(p.blocks * 2 - 1, Math.round(head * (p.blocks * 2 - 1)))).color), 0.5, 0); scene.end();
-            const v = points(p), n = p.blocks * 2; for (const b of [0, 10, 20, 30, p.blocks - 1]) { const [x, y, q] = scene.on([0, 1, 2].map(a => v[(b * 2 + 1) * 3 + a] * scale)); if (q > 0 && b / p.blocks <= head) { g.fillStyle = color.soft; g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); g.font = font(11.5); g.fillText(`block ${b}`, x + 7, y - 6); } }
+            const v = points(p), n = p.blocks * 2; for (const b of ticks(p.blocks)) { const [x, y, q] = scene.on([0, 1, 2].map(a => v[(b * 2 + 1) * 3 + a] * scale)); if (q > 0 && b / p.blocks <= head) { g.fillStyle = color.soft; g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); g.font = font(11.5); g.fillText(`block ${b}`, x + 7, y - 6); } }
             const [x, y, q] = scene.on(tip), l = store.lens.get(i), b = Math.min(p.blocks - 1, Math.floor(head * n / 2)), id = l?.ids[b * LENS]; if (q > 0) boxes.push(label(g, id === undefined ? shown(word(store.id[i % CAP])) : `“${shown(word(id))}”`, x + 18, y - 14, { size: 16, mark: headed.tone }));
         } else scene.end();
         const mark = spots.map(([q, id, f, prob]) => [scene.on(q), id, f, prob]).filter(s => s[0][2] > 0).sort((a, b) => a[0][2] - b[0][2]); let most = 0; for (const [[x, y], id, f] of mark) { const t = shown(word(id)).trim(); g.font = font(12); const w = g.measureText(t).width; if (most < 46 && free(boxes, x + 8, y - 9, w + 8, 17)) { ++most; g.fillStyle = color.soft; g.fillText(t, x + 10, y + 4); } } spots = mark;
@@ -61,6 +61,6 @@ export function create(root, open) {
     function links() {
         if (!headed) return []; const { p, head, tone, late } = headed, at = spot(scene, p), j = after(shownToken); if (head < 1 || j < 0) return [{ i: shownToken, at, tone, key: "now" }]; return [{ i: j, at, tone: color.orange, key: "out", dir: -1, fly: { text: shown(word(store.id[j % CAP])).trim() || "␣", t: late / (live() ? 340 : 800) } }];
     }
-    return { name: "Comet", ink, links, inks: { text: "The colour of a word is the kind of computation that pushed its state harder than usual. The stronger the colour, the larger the difference.", items: sorts }, focus: () => [shownToken, after(shownToken)], levels: () => ["path", "words"], select() { clock = 0; shownToken = -1; }, reset() { past.length = 0; shownToken = -1; key = ""; }, draw,
+    return { name: "Comet", ink, links, inks: { text: "The colour of a word is the kind of computation that pushed its state harder than usual. The stronger the colour, the larger the difference.", get items() { return pushesOf(); } }, focus: () => [shownToken, after(shownToken)], levels: () => ["path", "words"], select() { clock = 0; shownToken = -1; }, reset() { causes.replaceChildren(legend(pushesOf())); past.length = 0; shownToken = -1; key = ""; }, draw,
         table() { const i = measured(store.paths), p = store.paths.get(i); return p ? { caption: `Length of each push for “${shown(word(store.id[i % CAP]))}”`, head: ["Block", "Mixer", "Push", "Then", "Push"], rows: store.kinds.map((_, b) => [b, pushOf(b * 2).name, n3(p.jumps[b * 2]), pushOf(b * 2 + 1).name, n3(p.jumps[b * 2 + 1])]) } : null; } };
 }

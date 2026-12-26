@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// Adds the shared expert, through its own gate, to the sum of the experts called.
+#include "c.glsl"
+layout(constant_id = 0) const uint D = 2560;
+layout(push_constant, scalar) uniform P { V4 x; V4 gate; V4 shared_; VW y; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x * D / 4; float s = 0; [[unroll]] for (uint i = LANE; i < D / 4; i += 64) s += dot(p.x.v[t + i], p.gate.v[i]);
+    s = 1 / (1 + exp(-subgroupAdd(s))); [[unroll]] for (uint i = LANE; i < D / 4; i += 64) p.y.v[t + i] += p.shared_.v[t + i] * s;
+}

@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// Hidden units of the experts called: silu(gate x) * (up x). y: token and rank of the expert.
+#include "c.glsl"
+#include "w.glsl"
+layout(push_constant, scalar) uniform P { W4 gate; W4 up; V4 x; F y; U ids; uint R; } p;
+void main() {
+    const uint k = gl_WorkGroupID.y, tile = gl_WorkGroupID.x, at = (p.ids.v[k] * (p.R / 64) + tile) * 64 * ROW + LANE; uint xi[NT]; xi[0] = k / 10 * C / 4;
+    const float g[NT] = product(p.gate, at, p.x, xi), u[NT] = product(p.up, at, p.x, xi); p.y.v[k * p.R + tile * 64 + LANE] = g[0] / (1 + exp(-g[0])) * u[0];
+}

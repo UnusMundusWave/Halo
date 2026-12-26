@@ -1,0 +1,17 @@
+#version 460
+// Author: UnusMundusWave
+// Queries (24 heads) and keys (2) at unit size, turned by their position on 64 of their 256 values; keys and values (2) go to the cache in half precision.
+#include "c.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 y; V4 qn; V4 kn; V4 turn; VW q; W2O kc; W2O vc; uint pos, ys, ctx; } p;
+// To the nearest half: packHalf2x16 may cut towards zero.
+uint half2(vec2 v) { const uint a = packHalf2x16(v), b = a + 0x00010001u; const vec2 x = abs(v - unpackHalf2x16(a)), y = abs(v - unpackHalf2x16(b)); return ((y.x < x.x ? b : a) & 0xffffu) | ((y.y < x.y ? b : a) & 0xffff0000u); }
+void main() {
+    const uint g = gl_WorkGroupID.x, t = gl_WorkGroupID.y, l = LANE, b = t * (p.ys / 4) + (g < 24 ? g * 128 : 3072 + (g - 24) * 64); vec4 v = p.y.v[b + l];
+    if (g < 26) {
+        const float n = inversesqrt(subgroupAdd(dot(v, v)) / 256 + 1e-6); v *= n * (g < 24 ? p.qn.v[l] : p.kn.v[l]);
+        if (l < 16) { const uint o = l ^ 8, r = (p.pos + t) * 16 + (l & 7); const vec4 w = p.y.v[b + o] * n * (g < 24 ? p.qn.v[o] : p.kn.v[o]), c = p.turn.v[r], s = p.turn.v[r + 8]; v = l < 8 ? v * c - w * s : v * c + w * s; }
+    }
+    if (g < 24) p.q.v[(t * 24 + g) * 64 + l] = v;
+    else { const uvec2 h = uvec2(half2(v.xy), half2(v.zw)); const uint at = ((g & 1) * p.ctx + p.pos + t) * 64 + l; if (g < 26) p.kc.v[at] = h; else p.vc.v[at] = h; }
+}

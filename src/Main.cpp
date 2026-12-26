@@ -29,6 +29,8 @@ import halo.json;
 import halo.tokenizer;
 import halo.chat;
 import halo.engine;
+import halo.models;
+import halo.match;
 import halo.session;
 import halo.reference;
 import halo.parity;
@@ -137,10 +139,16 @@ void referenceOnly(const Args& a, const Gguf& g) {
     for (usize i = 0; i < 3; ++i) std::println("  activation {:8} non-zero {:.1f} %, useful pairs {:.1f} %, useful blocks of 32 {:.1f} %", names[i], r(s[i][0], s[i][1]), r(s[i][2], s[i][3]), r(s[i][4], s[i][5])); std::println("  experts shared with the previous token: {:.1f} % ({} tokens)", r(s[3][0], s[3][1]), ids.size());
 }
 
+/// Any model, with its progress on the error output. The first engine tells more about itself.
+std::unique_ptr<Model> open(const Args& a, const Loader& load, usize ctx = 8192) {
+    auto g = Gguf::open(load.model); if (g.text("general.architecture") == "nemochonk") return load(a.n("ctx", ctx), a.n("ub", 2048), a.n("layers", ALL)); const auto t = Clock::now();
+    auto m = openModel(std::move(g), {.context = a.n("ctx", ctx), .batch = a.n("ub", 2048), .layers = a.n("layers", ALL)}, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); }); std::println(stderr, "\r{}: {}, {:.1f} GiB in {:.1f} s", m->plan().title, m->device(), m->gib(), since(t)); return m;
+}
+
 void generate(const Args& a, const Gguf& g, const Loader& load) {
-    const Tokenizer t(g); const auto e = load(a.n("ctx", 32768), a.n("ub", 2048), a.n("layers", ALL)); Session s(*e, std::min<usize>(a.n("mtp", 2), 3)); auto ids = prompt(t, a.s("text", "The capital of France is"), true); const usize n = a.n("n", 128); const bool bench = a.cmd == "bench";
+    const Tokenizer t(g); const auto m = open(a, load, 32768); auto* e = dynamic_cast<Engine*>(m.get()); Session s(*m, std::min<usize>(a.n("mtp", 2), 3)); auto ids = e ? prompt(t, a.s("text", "The capital of France is"), true) : t.encode(a.s("text", "The capital of France is"), true); const usize n = a.n("n", 128); const bool bench = a.cmd == "bench";
     if (bench) { const usize p = a.n("prompt", 512); while (ids.size() < p) { const std::vector<u32> again(ids.begin() + 1, ids.end()); ids.insert(ids.end(), again.begin(), again.end()); } ids.resize(p); }
-    if (bench && a.n("reading", 0) == 1) { // detail of the reading, batch by batch
+    if (e && bench && a.n("reading", 0) == 1) { // detail of the reading, batch by batch
         const auto varied = randomTokens(ids.size()); std::copy(varied.begin(), varied.end() - 1, ids.begin() + 1); if (const auto f = a.s("file", ""); !f.empty()) { const auto x = t.encode(readFile(f), false); for (usize i = 1; i < ids.size(); ++i) ids[i] = x[(i - 1) % x.size()]; }
         for (const auto& x : split(a.s("batches", std::to_string(e->o.ub)), ",")) {
             const usize ub = std::stoull(x); e->reset(); Profile h; const auto t0 = Clock::now(); for (usize i = 0; i < ids.size(); i += ub) e->step(std::span(ids).subspan(i, std::min(ub, ids.size() - i)), 0, &h); const double w = since(t0), us = std::accumulate(h.begin(), h.end(), 0., [](double y, const auto& z) { return y + z.second; });
@@ -188,18 +196,19 @@ void suite(const Args& a, const Gguf& g, const Loader& load) {
 /// Levels given as "routes,norms,timings,words,units=8,state=0,indexer=3,latent=20".
 int run(int argc, char** argv) {
     const Args a(argc, argv); const auto& c = a.cmd; if (c == "experts") return bench::experts(), 0; if (c == "gemm") return bench::gemm(a.n("rows", 21504), a.n("cols", 3072)), 0; if (c == "micro") return bench::dense(a.n("rows", 21504), a.n("cols", 3072)), 0;
-    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|head|parity|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..3] [--prof 1] [--reading 1] [--temp x] [--min-p x] [--seed n]\n             serve and ui: [--port 8090] [--temp x] [--top-p x] [--top-k n] [--min-p x] [--seed n] [--think on|off]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "probes", "meaning", "galaxy", "districts", "head", "cycles"};
+    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|head|parity|plan|match|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..3] [--prof 1] [--reading 1] [--temp x] [--min-p x] [--seed n]\n             serve and ui: [--port 8090] [--temp x] [--top-p x] [--top-k n] [--min-p x] [--seed n] [--think on|off]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "plan", "match", "probes", "meaning", "galaxy", "districts", "head", "cycles"};
     if (!std::ranges::contains(known, c)) { std::println("{}", usage); return 0; }
     const Loader load{a, a.s("model", usualModel()), a.s("mode", "q8") == "exact" ? Mode::Exact : Mode::Q8, c != "check" || a.n("head", 1) == 1, a.n("mtp", c != "check") > 0};
-    ensure(!load.model.empty() || (c == "ui" && a.n("demo", 0) == 1), "no model: give --model file.gguf, or set HALO_MODEL");
+    const auto demo = a.s("demo") == "0" ? std::string() : a.s("demo"); // 1, or the architecture it copies
+    ensure(!load.model.empty() || (c == "ui" && !demo.empty()), "no model: give --model file.gguf, or set HALO_MODEL");
     const auto think = a.s("think", "on"); ensure(think == "on" || think == "off", "--think {}: on or off expected", think); // what a request to the API gets when it does not say
     const Defaults d{.sampling = {a.f("temp", 0.7f), a.f("top_p", 0.95f), a.f("min_p", 0), 0, a.n("top_k", 0)}, .seed = a.s("seed").empty() ? std::nullopt : std::optional<u64>(a.n("seed", 0)), .think = think == "on", .model = std::filesystem::path(load.model).filename().string()};
-    if (c == "ui") return app::run({.model = load.model, .exact = load.mode == Mode::Exact, .ctx = a.n("ctx", 32768), .ub = a.n("ub", 2048), .layers = a.n("layers", ALL), .drafts = std::min<usize>(a.n("mtp", 2), 3), .port = static_cast<unsigned short>(a.n("port", 8090)), .uiPort = static_cast<unsigned short>(a.n("ui_port", 0)), .window = a.n("window", 1) == 1, .demo = a.n("demo", 0) == 1, .root = a.s("pages"), .temp = d.sampling.temp, .topP = d.sampling.topP, .minP = d.sampling.minP, .topK = d.sampling.topK, .seed = d.seed, .think = d.think});
+    if (c == "ui") return app::run({.model = load.model, .exact = load.mode == Mode::Exact, .ctx = a.n("ctx", 32768), .ub = a.n("ub", 2048), .layers = a.n("layers", ALL), .drafts = std::min<usize>(a.n("mtp", 2), 3), .port = static_cast<unsigned short>(a.n("port", 8090)), .uiPort = static_cast<unsigned short>(a.n("ui_port", 0)), .window = a.n("window", 1) == 1, .demo = !demo.empty(), .shape = demo == "1" ? "" : demo, .root = a.s("pages"), .temp = d.sampling.temp, .topP = d.sampling.topP, .minP = d.sampling.minP, .topK = d.sampling.topK, .seed = d.seed, .think = d.think});
     const auto g = Gguf::open(load.model); const auto tokenizer = [&] { return Tokenizer(g); };
     if (c == "tokens") { const auto t = tokenizer(); const auto v = t.encode(a.s("text", "L'été 2026 : 1234567 €, naïve façade !\n\n  fn main() {}"), true); std::println("{}\n{}", listOf(v), quoted(t.text(v))); }
     else if (c == "check") { if (a.n("each", 0) == 1) checkEach(a, g, load); else check(a, g, load); } else if (c == "filter") sieveCheck(a, load); else if (c == "sieve") bench::sieveStudy(g, a.s("states")); else if (c == "ref") { if (a.n("gpu", 0) == 1) engineScores(a, load); else referenceOnly(a, g); } else if (c == "suite") suite(a, g, load); else if (c == "gen" || c == "bench") generate(a, g, load); else if (c == "cycles") cycles(a, g, load);
     else if (c == "chat") { const auto t = tokenizer(); const Chat ch(g, t); const auto r = ch.render(parseJson(a.s("json", R"({"messages":[{"role":"user","content":"Bonjour"}],"tools":[{"type":"function","function":{"name":"f","description":"d","parameters":{"type":"object"}}}]})"))); std::println("{}\n{}", r, listOf(t.encode(r, true))); }
-    else if (c == "serve") { const auto t = tokenizer(); const Chat ch(g, t); Host host([&] { return load(a.n("ctx", 32768), a.n("ub", 2048), a.n("layers", ALL)); }, std::min<usize>(a.n("mtp", 2), 3)); host.ready(); serve(host, t, ch, static_cast<u16>(a.n("port", 8090)), d); }
+    else if (c == "serve") { const auto t = tokenizer(); const Chat ch(g, t); Host host([&] { return open(a, load, 32768); }, std::min<usize>(a.n("mtp", 2), 3)); host.ready(); auto own = d; own.id = idOf(g); serve(host, t, ch, static_cast<u16>(a.n("port", 8090)), own); }
     else if (c == "digests") digestsCommand(g, a.s("filter")); else if (c == "texts") textsCommand(tokenizer(), a.s("file")); else if (c == "template") { const auto t = tokenizer(); templateCommand(t, Chat(g, t), a.s("file")); }
     else if (c == "streams") {
         const auto t = tokenizer(); const auto all = controlTexts(t); const auto name = a.s("name", "capitale"); const auto i = std::ranges::find(all, name, &Control::name); ensure(i != all.end(), "unknown text: {}", name); auto ids = i->ids; ids.resize(std::min(ids.size(), a.n("n", ALL))); std::vector<usize> lots; for (const auto& x : split(a.s("batches", "2048"), ",")) lots.push_back(std::stoull(x));
@@ -209,6 +218,8 @@ int run(int argc, char** argv) {
     } else if (c == "parity") { const auto t = tokenizer(); const auto e = load(a.n("ctx", 8192), a.n("ub", 2048), a.n("layers", ALL)); Session s(*e, a.n("mtp", 1) > 0 ? 3 : 0); e->look(levelsOf(a.s("probes"))); std::optional<Control> more;
         if (const auto f = a.s("file"); !f.empty()) { const auto b = readFile(f); const usize from = a.n("from", 0), many = std::min(a.n("count", ALL), b.size() / 4 - std::min(from, b.size() / 4)); ensure(many > 0, "no token in {}", f); std::vector<u32> ids(many); std::memcpy(ids.data(), b.data() + from * 4, many * 4); more = Control{"file", ids, ~0u}; }
         parityCommand(s, t, a.s("out", "parity.json"), a.s("only"), a.n("n", 200), a.n("max", ALL), more); }
+    else if (c == "plan") planCommand(open(a, load)->plan());
+    else if (c == "match") { const auto t = tokenizer(); const auto m = open(a, load); if (const auto to = a.s("experts"); !to.empty()) choicesCommand(*m, a.s("ref"), to); else matchCommand(*m, t, a.s("ref"), a.f("loose", 0.001f), a.n("detail", 0) == 1); }
     else if (c == "truth") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); truthCommand(*e, t); }
     else if (c == "probes") { const auto t = tokenizer(); const auto e = load(a.n("ctx", 8192), 2048, a.n("layers", ALL)); Session s(*e, std::min<usize>(a.n("mtp", 2), 3)); probesCommand(s, t, a.n("n", 64), a.n("passes", 5)); }
     else if (c == "head") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); Session s(*e, 0); headCommand(s, t, a.n("n", 60), a.n("passes", 5)); }

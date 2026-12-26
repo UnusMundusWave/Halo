@@ -1,0 +1,15 @@
+#version 460
+// Author: UnusMundusWave
+// Causal convolution over four tokens, SiLU, then queries and keys at length one. One group: one vector of 128 channels, all tokens. `past`: the last four rows, by position.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F raw; F conv; F past; F y; uint T, pos, rs; } p;
+const uint CH = 10240;
+void main() {
+    const uint g = gl_WorkGroupID.x, c0 = g * 128 + LANE, c1 = c0 + 64; vec4 wa, wb, a = vec4(0), b = vec4(0); [[unroll]] for (uint i = 0; i < 4; i++) { wa[i] = p.conv.v[c0 * 4 + i]; wb[i] = p.conv.v[c1 * 4 + i]; }
+    [[unroll]] for (uint i = 0; i < 3; i++) if (p.pos + i >= 3) { const uint r = (p.pos + i - 3 & 3) * CH; a[i + 1] = p.past.v[r + c0]; b[i + 1] = p.past.v[r + c1]; }
+    for (uint t = 0; t < p.T; t++) {
+        a = vec4(a.yzw, p.raw.v[t * p.rs + c0]); b = vec4(b.yzw, p.raw.v[t * p.rs + c1]); vec2 v = vec2(dot(a, wa), dot(b, wb)); v = v / (1 + exp(-v));
+        if (g < 32) v *= inversesqrt(subgroupAdd(dot(v, v)) + 1e-6);
+        p.y.v[t * CH + c0] = v.x; p.y.v[t * CH + c1] = v.y; if (t + 4 >= p.T) { const uint r = (p.pos + t & 3) * CH; p.past.v[r + c0] = a.w; p.past.v[r + c1] = b.w; }
+    }
+}

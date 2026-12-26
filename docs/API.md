@@ -29,7 +29,8 @@ Any model name is accepted. Fields that are not listed here are ignored.
 | Same draw each time | `seed` | `seed` | `--seed`, or a new one each time |
 | Penalties | `repeat_penalty` (1: none), `presence_penalty`, `frequency_penalty` (0: none) | the same names | none |
 
-- **Levels.** The model knows three: `low`, `high` and `max`. `minimal` becomes `low`, `medium` becomes `high` and `xhigh` becomes `max`. Another word is refused.
+- **Length.** A prompt that does not fit is refused with the code 400: `prompt is too long: N tokens > M maximum`.
+- **Levels.** NemoChonk Nano knows three: `low`, `high` and `max`. `minimal` becomes `low`, `medium` becomes `high` and `xhigh` becomes `max`. Another word is refused. Qwen3.8 gets `xhigh` in place of `max`; GPT-2 has no reasoning.
 - **Budget.** When it is spent, the end of the reasoning is imposed and the model answers with what it has. The budget is part of the length of the answer.
 - **Stop texts.** They are looked for in the answer, not in the reasoning nor in the arguments of a tool. The text found is not sent. The Anthropic format gives it back in `stop_sequence`, with `stop_reason` at `stop_sequence`.
 - **Penalties.** They look at what the answer has said, reasoning included, and not at the prompt: `repeat_penalty` at the last 64 tokens, the two others at all of them.

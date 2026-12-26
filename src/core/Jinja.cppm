@@ -82,7 +82,7 @@ Value filter(const std::string& n, const Value& x, Args& a) {
     const auto arg = [&](usize i, std::string_view k) -> Value { if (i < a.first.size()) return a.first[i]; if (auto* v = find(a.second, k)) return *v; return {}; };
     if (n == "tojson") return {dump(toJson(x), true)};
     if (n == "default" || n == "d") { auto o = arg(0, "default_value"); if (o.undefined()) o = {std::string{}}; return x.undefined() || (truthy(arg(1, "boolean")) && !truthy(x)) ? o : x; }
-    if (n == "trim") return {trim(print(x))}; if (n == "string") return {print(x)};
+    if (n == "trim") return {trim(print(x))}; if (n == "string") return {print(x)}; if (n == "safe") return x;
     if (n == "length" || n == "count") { if (auto* s = x.str()) return {static_cast<i64>(std::ranges::count_if(*s, [](char c) { return (c & 0xC0) != 0x80; }))}; if (auto* l = x.list()) return {static_cast<i64>(l->size())}; if (auto* d = x.dict()) return {static_cast<i64>(d->size())}; fail("gabarit : longueur"); }
     if (n == "list") { if (x.list()) return x; List l; if (auto* d = x.dict()) for (const auto& [k, _] : *d) l.push_back({k}); return list(std::move(l)); }
     if (n == "items") { List l; if (auto* d = x.dict()) for (const auto& [k, y] : *d) l.push_back(list({{k}, y})); return list(std::move(l)); }
@@ -167,7 +167,8 @@ struct Parser {
         for (;;) {
             if (eat(".")) { const auto n = ident(); if (eat("(")) { auto g = args(); a = [=](Scope& s) { const auto x = a(s); auto r = eval(g, s); return method(x, n, r); }; } else a = [=](Scope& s) { return attribute(a(s), n); }; continue; }
             if (eat("[")) {
-                Expr lo, hi; bool cut = false; if (!at(":")) lo = expr(); if (eat(":")) { cut = true; if (!at("]")) hi = expr(); } need("]");
+                Expr lo, hi; bool cut = false; if (!at(":")) lo = expr(); bool back = false; if (eat(":")) { cut = true; if (!at("]") && !at(":")) hi = expr(); if (eat(":")) { back = eat("-"); if (t[p].k != Tok::Int || t[p].s != "1" || (back && (lo || hi))) bad("step of a slice"); ++p; } } need("]");
+                if (back) { a = [=](Scope& s) { const auto x = a(s); ensure(x.list() != nullptr, "template: slice"); return list(List(x.list()->rbegin(), x.list()->rend())); }; continue; }
                 if (!cut) a = [=](Scope& s) { const auto x = a(s); return index(x, lo(s)); };
                 else a = [=](Scope& s) { const auto x = a(s); ensure(x.list() != nullptr, "gabarit : tranche"); const auto z = static_cast<i64>(x.list()->size()); const auto lim = [&](const Expr& e, i64 d) { if (!e) return d; const auto v = e(s); const auto* k = v.get<i64>(); ensure(k != nullptr, "gabarit : tranche"); return std::clamp<i64>(*k < 0 ? *k + z : *k, 0, z); }; const i64 b = lim(lo, 0), e = lim(hi, z); return list(b < e ? List(x.list()->begin() + b, x.list()->begin() + e) : List{}); };
                 continue;
@@ -181,7 +182,7 @@ struct Parser {
         const auto k = t[p]; const auto constant = [](Value v) -> Expr { return [v = std::move(v)](Scope&) { return v; }; };
         if (k.k == Tok::Str) { ++p; std::string o = k.s; while (t[p].k == Tok::Str) o += t[p++].s; return constant({o}); }
         if (k.k == Tok::Int) { ++p; i64 v = 0; std::from_chars(k.s.data(), k.s.data() + k.s.size(), v); return constant({v}); } if (k.k == Tok::Real) { ++p; double v = 0; std::from_chars(k.s.data(), k.s.data() + k.s.size(), v); return constant({v}); }
-        if (eat("(")) { auto a = expr(); need(")"); return a; }
+        if (eat("(")) { auto a = expr(); if (!at(",")) { need(")"); return a; } std::vector<Expr> v{a}; while (eat(",")) if (!at(")")) v.push_back(expr()); need(")"); return [=](Scope& s) { List l; for (const auto& e : v) l.push_back(e(s)); return list(std::move(l)); }; }
         if (eat("[")) { std::vector<Expr> v; while (!eat("]")) { v.push_back(expr()); if (!at("]")) need(","); } return [=](Scope& s) { List l; for (const auto& e : v) l.push_back(e(s)); return list(std::move(l)); }; }
         if (eat("{")) { std::vector<std::pair<Expr, Expr>> v; while (!eat("}")) { auto n = expr(); need(":"); v.emplace_back(n, expr()); if (!at("}")) need(","); } return [=](Scope& s) { Dict d; for (const auto& [n, e] : v) { auto key = print(n(s)); put(d, std::move(key), e(s)); } return dict(std::move(d)); }; }
         const auto n = ident(); if (n == "true" || n == "True") return constant({true}); if (n == "false" || n == "False") return constant({false}); if (n == "none" || n == "None") return constant({None{}});

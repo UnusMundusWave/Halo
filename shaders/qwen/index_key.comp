@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// Indexer: one key for four positions, the mean of theirs at unit size, turned by the first position.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F raw; F kn; F turn; F key; uint first; } p;
+float mean(uint g, uint i) { return (p.raw.v[g * 512 + i] + p.raw.v[g * 512 + 128 + i] + p.raw.v[g * 512 + 256 + i] + p.raw.v[g * 512 + 384 + i]) * 0.25; }
+void main() {
+    const uint g = p.first + gl_WorkGroupID.x, l = LANE; const vec2 v = vec2(mean(g, l), mean(g, 64 + l)); const float n = inversesqrt(subgroupAdd(dot(v, v)) / 128 + 1e-6), c = p.turn.v[g * 256 + l % 32], s = p.turn.v[g * 256 + 32 + l % 32], a = v.x * n * p.kn.v[l], o = mean(g, l ^ 32) * n * p.kn.v[l ^ 32];
+    p.key.v[g * 128 + l] = l < 32 ? a * c - o * s : a * c + o * s; p.key.v[g * 128 + 64 + l] = v.y * n * p.kn.v[64 + l];
+}

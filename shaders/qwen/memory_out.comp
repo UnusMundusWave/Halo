@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// Answer of each head at unit size, through its gate.
+#include "c.glsl"
+layout(constant_id = 0) const uint GATE = 0; // 0 sigmoid, 1 silu
+layout(push_constant, scalar) uniform P { F o; F z; F gain; F y; uint zs; } p;
+void main() {
+    const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, b = t * 6144 + h * 128 + LANE, c = t * p.zs + h * 128 + LANE; vec2 v = vec2(p.o.v[b], p.o.v[b + 64]), z = vec2(p.z.v[c], p.z.v[c + 64]);
+    v *= inversesqrt(subgroupAdd(dot(v, v)) / 128 + 1e-6) * vec2(p.gain.v[LANE], p.gain.v[LANE + 64]); z = (GATE == 1 ? z : vec2(1)) / (1 + exp(-z)); p.y.v[b] = v.x * z.x; p.y.v[b + 64] = v.y * z.y;
+}

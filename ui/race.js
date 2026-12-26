@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 // View "Race". The words that led at some block, from the first block to the last: each block of the model reads its state as if it were the last one (logit lens).
-import { calm, color, el, fit, hover, kinds, n0, pct, shown } from "/base.js";
+import { calm, color, el, fit, hover, kinds, kindsOf, n0, pct, shown } from "/base.js";
 import { Camera, Scene, start } from "/gl.js";
 import { CAP, LENS, followed, indexOf, known, learned, live, measured, store, word } from "/store.js";
 import { free, label, light, white } from "/sense.js";
@@ -34,7 +34,7 @@ export function create(root) {
     }
     hover(main, (x, y) => { if (camera.held) return null; const f = spots.find(s => Math.hypot(s[0] - x, s[1] - y) < 22); return f ? `“${shown(word(f[2].id))}”\n${pct(f[3])}, led during ${f[2].led} blocks` : null; });
     const led = keep(i => { const l = store.lens.get(before(i)); return l ? [lead(l)] : null; });
-    return { name: "Race", inks: { text: "The colour of a word is the kind of block where it took the lead for good. The heavier, the later it was decided. Plain words were not measured.", items: kinds },
+    return { name: "Race", inks: { text: "The colour of a word is the kind of block where it took the lead for good. The heavier, the later it was decided. Plain words were not measured.", get items() { return kindsOf(store.kinds); } },
         ink(i) { const v = led(i); if (!v) return null; const k = clamp((v[0] / (store.blocks - 1) - 0.4) / 0.6); return [kinds[store.kinds[v[0]]].color, 0.45 + 0.55 * k, k]; },
         links() { if (!first || token < 0) return []; const at = onPage(scene, first.p), j = next(token); return clock >= RUN * 0.98 && j >= 0 ? [{ i: j, at, tone: color.orange, key: "out", dir: -1, fly: { text: shown(word(store.id[j % CAP])).trim() || "␣", t: (clock - RUN) / 800, size: 21 } }] : [{ i: token, at, tone: first.tone, key: "in" }]; }, levels: () => ["words"], focus: () => [token, next(token)], select() { clock = 0; token = -1; }, reset() { token = -1; race = null; tag = ""; }, draw, seen: () => race,
         table() { const i = store.lens.has(token) ? token : measured(store.lens); if (i < 0) return null; const r = build(i), n = r.n; return { caption: `Leader after each block, for “${shown(word(store.id[i % CAP]))}”`, head: ["Block", "Kind", "Leader", "Probability"], rows: r.leaders.map((id, b) => [b, kinds[store.kinds[b]]?.name ?? "", shown(word(id)), pct(Math.exp(store.lens.get(i).values[b * LENS]))]) }; } };

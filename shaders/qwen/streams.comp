@@ -1,0 +1,16 @@
+#version 460
+// Author: UnusMundusWave
+// Writes a part of the model into the four streams (flags 1: one vector, a strength per stream; 2: a vector per stream), then normalises each stream (4).
+#include "c.glsl"
+layout(constant_id = 0) const uint D = 2560;
+layout(push_constant, scalar) uniform P { VW st; V4 y; F strength; V4 gain; VW o; uint flags; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, Q = D / 4;
+    [[unroll]] for (uint s = 0; s < 4; s++) {
+        const uint b = (t * 4 + s) * Q; vec4 v[D / 256]; float n = 0; const float k = (p.flags & 1) != 0 ? p.strength.v[t * 4 + s] : 0;
+        [[unroll]] for (uint i = 0; i < D / 256; i++) {
+            const uint c = i * 64 + LANE; v[i] = p.st.v[b + c]; if ((p.flags & 1) != 0) v[i] += p.y.v[t * Q + c] * k; if ((p.flags & 2) != 0) v[i] += p.y.v[b + c]; if ((p.flags & 3) != 0) p.st.v[b + c] = v[i]; n += dot(v[i], v[i]);
+        }
+        if ((p.flags & 4) != 0) { n = inversesqrt(subgroupAdd(n) / D + 1e-6); [[unroll]] for (uint i = 0; i < D / 256; i++) { const uint c = i * 64 + LANE; p.o.v[b + c] = v[i] * n * p.gain.v[s * Q + c]; } }
+    }
+}

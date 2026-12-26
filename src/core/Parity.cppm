@@ -83,7 +83,7 @@ inline void parityCommand(Session& s, const Tokenizer& t, const std::string& out
             f << std::format(",\n \"nd{}\":{{\"tokens\":{},\"proposes\":{},\"acceptes\":{},\"lecture_ts\":{:.2f},\"generation_ts\":{:.3f},\"filtre\":[{},{}]}}", nd, listOf(o, ","), st.drafted, st.accepted, lt, gt, s.filtered[0], s.filtered[1]);
             std::println("{} nd={}: {} tokens, {:.2f} t/s, reading {:.0f} t/s, accepted {}/{}, same as nd=0: {}", name, nd, o.size(), gt, lt, st.accepted, st.drafted, nd == 0 || o == base); std::fflush(stdout); if (nd == 0) base = o;
         }
-        s.drafts = top; s.forget(); e.reset(); e.margin.reset(); const usize lim = ids.size() - 1; for (usize i = 0; i < lim; i += e.o.ub) e.step(std::span(ids).subspan(i, std::min(e.o.ub, lim - i)), 0); std::string l;
+        s.drafts = top; s.forget(); e.reset(); e.margin.reset(); const usize lim = ids.size() - 1; for (usize i = 0; i < lim; i += e.batch()) e.step(std::span(ids).subspan(i, std::min(e.batch(), lim - i)), 0); std::string l;
         for (usize i = 0; i < base.size(); ++i) {
             const u32 x = i == 0 ? ids[lim] : base[i - 1]; const auto v = e.step({&x, 1}, 1); std::vector<u32> o(Engine::VOCAB); std::iota(o.begin(), o.end(), 0u); const auto better = [&](u32 a, u32 b) { return v[a] > v[b] || (v[a] == v[b] && a < b); }; std::ranges::partial_sort(o, o.begin() + 8, better); o.resize(8);
             std::string z; for (const u32 j : o) z += (z.empty() ? "" : ",") + std::format("{:.6f}", v[j]); l += std::format("{}[\"{:016x}\",{},[{}]]", i ? "," : "", hash64(bytesOf(v.first(Engine::VOCAB))), listOf(o, ","), z); ensure(argmax(v) == o[0], "argmax");

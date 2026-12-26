@@ -1,0 +1,18 @@
+#version 460
+// Author: UnusMundusWave
+// Gated delta rule: the state fades, learns value - what it answered to the key, then answers the query. 48 value heads, 16 heads of keys and queries.
+// One group: four rows (one value each) of the state of a head, all tokens.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F x; F gates; F a; F dt; F s; F o; uint T, gs; } p;
+const uint CH = 10240;
+float softplus(float z) { if (z > 20) return z; const float e = exp(z); return e < 1e-2 ? e * (1 - e * (0.5 - e * (1.0 / 3 - e * 0.25))) : log(1 + e); }
+void main() {
+    const uint h = gl_WorkGroupID.x / 32, v0 = gl_WorkGroupID.x % 32 * 4, l = LANE, kh = h % 16; vec4 s0, s1; const uint b = (h * 128 + v0) * 128 + l;
+    [[unroll]] for (uint r = 0; r < 4; r++) { s0[r] = p.s.v[b + r * 128]; s1[r] = p.s.v[b + r * 128 + 64]; }
+    for (uint t = 0; t < p.T; t++) {
+        const uint x = t * CH, q = x + kh * 128 + l, k = q + 2048, v = x + 4096 + h * 128 + v0; const float fade = exp(p.a.v[h] * softplus(p.gates.v[t * p.gs + h] + p.dt.v[h])), beta = 1 / (1 + exp(-p.gates.v[t * p.gs + 48 + h])), k0 = p.x.v[k], k1 = p.x.v[k + 64];
+        s0 *= fade; s1 *= fade; const vec4 d = beta * (vec4(p.x.v[v], p.x.v[v + 1], p.x.v[v + 2], p.x.v[v + 3]) - subgroupAdd(s0 * k0 + s1 * k1)); s0 += d * k0; s1 += d * k1;
+        const vec4 o = subgroupAdd(s0 * p.x.v[q] + s1 * p.x.v[q + 64]) * 0.08838834764831845; if (l < 4) p.o.v[t * 6144 + h * 128 + v0 + l] = o[l];
+    }
+    [[unroll]] for (uint r = 0; r < 4; r++) { p.s.v[b + r * 128] = s0[r]; p.s.v[b + r * 128 + 64] = s1[r]; }
+}

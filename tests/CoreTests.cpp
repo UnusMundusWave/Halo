@@ -26,11 +26,13 @@
 import halo.util;
 import halo.json;
 import halo.jinja;
+import halo.tokenizer;
 import halo.quant;
 import halo.engine;
 import halo.session;
 import halo.host;
 import halo.ask;
+import halo.server;
 import halo.source;
 import halo.sense;
 import halo.galaxy;
@@ -57,14 +59,20 @@ const Scenario json{"JSON", [] {
     });
 }};
 
+constexpr u32 THINK = 34, THINK_END = 35; constexpr Signs SIGNS{THINK, THINK_END, 9, 32};
+
 const Scenario utf8{"UTF-8 pieces", [] {
     given("an emoji cut into four tokens", [&] {
         Pieces p; const std::string s = "\xf0\x9f\x98\x80"; std::string out; int count = 0; for (const char c : s) if (const auto x = p.push(100, std::string_view(&c, 1), false)) { out += x->text; ++count; }
         then("it is sent once, whole", [&] { expect(out == s, "the character"); expect(count == 1, "one piece"); });
     });
     given("a reasoning between its two control tokens", [&] {
-        Pieces p; p.push(34, "[THINK]", true); const auto a = p.push(100, "hm", false); p.push(35, "[/THINK]", true); const auto b = p.push(101, "yes", false);
+        Pieces p(SIGNS); p.push(34, "[THINK]", true); const auto a = p.push(100, "hm", false); p.push(35, "[/THINK]", true); const auto b = p.push(101, "yes", false);
         then("the first piece is reasoning, the second is the answer", [&] { expect(a && a->kind == 1 && a->text == "hm", "reasoning"); expect(b && b->kind == 0 && b->text == "yes", "answer"); });
+    });
+    given("empty lines between the reasoning and the answer", [&] {
+        struct Few { Signs signs = SIGNS; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t; t.said[100] = "hm\n"; t.said[101] = "\n\n"; t.said[102] = "\nyes"; Split s; s.begin(true); for (const u32 i : {100u, THINK_END, 101u, 102u, 101u, 102u}) s.push(t, i);
+        then("the answer starts at its first word, and keeps its own empty lines", [&] { expect(s.reason == "hm\n", "reasoning"); expect(s.text == "yes\n\n\nyes", "answer"); });
     });
 }};
 
@@ -72,13 +80,13 @@ const Scenario requests{"Requests to the API", [] {
     const std::string hello = R"("messages":[{"role":"user","content":"Hello"}])"; const auto openai = [&](const std::string& more, const Defaults& d = {}) { return askOpenAi(parseJson("{" + hello + more + "}"), d); }; const auto anthropic = [&](const std::string& more, const Defaults& d = {}) { return askAnthropic(parseJson("{" + hello + more + "}"), d); };
     given("requests that say how much to think", [&] {
         then("no reasoning: an empty one is read before the answer", [&] {
-            for (const auto& a : {openai(R"(,"reasoning_effort":"none")"), openai(R"(,"reasoning_effort":"off")"), openai(R"(,"reasoning_budget":0)"), anthropic(R"(,"thinking":{"type":"disabled"})"), anthropic(R"(,"thinking":{"type":"disabled"},"output_config":{"effort":"max"})")}) { expect(!a.think && a.thought().lead == std::vector<u32>{THINK, THINK_END}, "an empty reasoning"); Said c({}, a.thought()); c.add(100); expect(!c.forced(), "a free answer"); c.add(THINK); expect(c.forced() == THINK_END, "closed at once if it starts again"); expect(*a.chat["reasoning_effort"].str() == "low", "a level the template knows"); }
+            for (const auto& a : {openai(R"(,"reasoning_effort":"none")"), openai(R"(,"reasoning_effort":"off")"), openai(R"(,"reasoning_budget":0)"), anthropic(R"(,"thinking":{"type":"disabled"})"), anthropic(R"(,"thinking":{"type":"disabled"},"output_config":{"effort":"max"})")}) { expect(!a.think && a.thought(SIGNS, Tail::None).lead == std::vector<u32>{THINK, THINK_END}, "an empty reasoning"); Said c({}, a.thought(SIGNS, Tail::None)); c.add(100); expect(!c.forced(), "a free answer"); c.add(THINK); expect(c.forced() == THINK_END, "closed at once if it starts again"); expect(*a.chat["reasoning_effort"].str() == "low", "a level the template knows"); }
         });
         then("a level becomes the closest one of the template", [&] {
-            for (const auto& [from, to] : {std::pair{"minimal", "low"}, {"low", "low"}, {"medium", "high"}, {"high", "high"}, {"xhigh", "max"}, {"max", "max"}}) { const auto a = openai(std::format(R"(,"reasoning_effort":"{}")", from)), b = anthropic(std::format(R"(,"output_config":{{"effort":"{}"}})", from)); expect(*a.chat["reasoning_effort"].str() == to && *b.chat["reasoning_effort"].str() == to && a.thought().lead.empty(), from); }
+            for (const auto& [from, to] : {std::pair{"minimal", "low"}, {"low", "low"}, {"medium", "high"}, {"high", "high"}, {"xhigh", "max"}, {"max", "max"}}) { const auto a = openai(std::format(R"(,"reasoning_effort":"{}")", from)), b = anthropic(std::format(R"(,"output_config":{{"effort":"{}"}})", from)); expect(*a.chat["reasoning_effort"].str() == to && *b.chat["reasoning_effort"].str() == to && a.thought(SIGNS, Tail::None).lead.empty(), from); }
             expect(throws([&] { openai(R"(,"reasoning_effort":"huge")"); }), "an unknown level is refused");
         });
-        then("a budget is kept, and the reasoning is shown only to whom asks for it", [&] { const auto a = anthropic(R"(,"thinking":{"type":"enabled","budget_tokens":2000})"); expect(a.thought().budget == 2000 && a.shown && a.think, "Anthropic"); expect(openai(R"(,"reasoning_budget":300)").thought().budget == 300, "OpenAI"); expect(!openai(R"(,"reasoning_budget":-1)").budget, "no limit"); expect(!anthropic("").shown && anthropic(R"(,"thinking":{"type":"adaptive"})").shown, "shown"); });
+        then("a budget is kept, and the reasoning is shown only to whom asks for it", [&] { const auto a = anthropic(R"(,"thinking":{"type":"enabled","budget_tokens":2000})"); expect(a.thought(SIGNS, Tail::None).budget == 2000 && a.shown && a.think, "Anthropic"); expect(openai(R"(,"reasoning_budget":300)").thought(SIGNS, Tail::None).budget == 300, "OpenAI"); expect(!openai(R"(,"reasoning_budget":-1)").budget, "no limit"); expect(!anthropic("").shown && anthropic(R"(,"thinking":{"type":"adaptive"})").shown, "shown"); });
         then("the server decides for those that do not say", [&] { Defaults d; d.think = false; expect(openai("").think && !openai("", d).think && !anthropic("", d).think, "silent"); expect(openai(R"(,"reasoning_effort":"high")", d).think && openai(R"(,"reasoning_budget":50)", d).think && anthropic(R"(,"thinking":{"type":"enabled"})", d).think, "a request that says it wins"); });
     });
     given("requests that say how to choose the words", [&] {
@@ -187,8 +195,8 @@ const Scenario districts{"The kinds of text and the experts", [] {
 
 /// Keeps what the page would receive.
 struct Page {
-    std::mutex m; std::vector<app::Steps> steps; std::vector<app::Text> texts; std::vector<std::string> events; std::vector<app::Cloud> clouds; std::vector<app::Paths> walks; std::vector<app::Thoughts> thoughts; std::vector<std::chrono::steady_clock::time_point> times; usize late = 0, ended = 0;
-    app::Pages pages() { const auto mark = [this] { times.push_back(std::chrono::steady_clock::now()); }; return {.status = [=, this](const std::string&) { const std::scoped_lock l(m); mark(); }, .event = [=, this](const std::string& e) { const std::scoped_lock l(m); mark(); events.push_back(e); if (e.contains("\"kind\":\"start\"")) late = std::max(late, texts.size()); if (e.contains("\"kind\":\"done\"")) ended = texts.size(); }, .text = [=, this](const app::Text& t) { const std::scoped_lock l(m); mark(); texts.push_back(t); }, .steps = [=, this](const app::Steps& s) { const std::scoped_lock l(m); mark(); steps.push_back(s); }, .cloud = [=, this](const app::Cloud& c) { const std::scoped_lock l(m); mark(); clouds.push_back(c); }, .paths = [=, this](const app::Paths& p) { const std::scoped_lock l(m); mark(); walks.push_back(p); }, .thoughts = [=, this](const app::Thoughts& t) { const std::scoped_lock l(m); mark(); thoughts.push_back(t); }}; }
+    std::mutex m; std::vector<app::Steps> steps; std::vector<app::Text> texts; std::vector<std::string> events; std::vector<app::Cloud> clouds; std::vector<app::Paths> walks; std::vector<app::Thoughts> thoughts; std::vector<std::chrono::steady_clock::time_point> times; usize late = 0, ended = 0; std::string said;
+    app::Pages pages() { const auto mark = [this] { times.push_back(std::chrono::steady_clock::now()); }; return {.status = [=, this](const std::string& s) { const std::scoped_lock l(m); mark(); said = s; }, .event = [=, this](const std::string& e) { const std::scoped_lock l(m); mark(); events.push_back(e); if (e.contains("\"kind\":\"start\"")) late = std::max(late, texts.size()); if (e.contains("\"kind\":\"done\"")) ended = texts.size(); }, .text = [=, this](const app::Text& t) { const std::scoped_lock l(m); mark(); texts.push_back(t); }, .steps = [=, this](const app::Steps& s) { const std::scoped_lock l(m); mark(); steps.push_back(s); }, .cloud = [=, this](const app::Cloud& c) { const std::scoped_lock l(m); mark(); clouds.push_back(c); }, .paths = [=, this](const app::Paths& p) { const std::scoped_lock l(m); mark(); walks.push_back(p); }, .thoughts = [=, this](const app::Thoughts& t) { const std::scoped_lock l(m); mark(); thoughts.push_back(t); }}; }
     bool studied(const std::string& kind = "study") { const std::scoped_lock l(m); return std::ranges::any_of(events, [&](const std::string& e) { return e.contains("\"" + kind + "\"") && e.contains("\"over\":true"); }); }
     /// The end of the answer may come before its last measurements: wait until nothing more is sent.
     bool quiet() { const std::scoped_lock l(m); return !times.empty() && std::chrono::steady_clock::now() - times.back() > std::chrono::milliseconds(250); }
@@ -218,6 +226,17 @@ const Scenario feed{"From the engine to the page", [] {
     given("an engine that nobody reads", [&] {
         Demo demo(0); demo.look(levelsOf("timings")); std::atomic<bool> over = false; std::atomic<usize> told = 0; Job j; j.prompt = {1, 2, 3}; j.token = [&](u32) { ++told; return true; }; j.done = [&](const Stats&, const std::string&) { over = true; }; demo.submit(std::move(j)); const bool ended = soon([&] { return over.load(); });
         then("it finishes all the same, and counts the steps it dropped", [&] { expect(ended && told > 40, "the whole answer"); expect(demo.lost() > 0, "losses are counted"); });
+    });
+    given("a model that writes no draft, and a page that asks for two", [&] {
+        /// The word that follows is the next number.
+        struct Counter final : Model { Plan p; std::array<float, 8> y{}; Counter() { p.words = 8; p.blocks = 1; } const Plan& plan() const override { return p; } usize context() const override { return 64; } usize batch() const override { return 16; } void reset() override { pos = 0; } void snapshot(usize, std::optional<usize> at) override { if (at) pos = *at; } void look(const ProbeLevels&) override {} bool frame(Frame&) override { return false; } std::string device() const override { return "none"; } std::vector<float> wordVector(u32) const override { return {}; }
+            std::span<const float> step(std::span<const u32> t, usize, Profile*) override { y.fill(0); y[(t.back() + 1) % 8] = 9; pos += t.size(); return y; } std::span<const float> again() override { return y; } std::span<const float> logitsOf(usize) const override { return y; } };
+        Host host([] { return std::make_unique<Counter>(); }, 2); host.drafts(2); std::vector<u32> told; std::string error; std::atomic<bool> over = false; Job j; j.prompt = {1, 2, 3}; j.max = 4; j.sampling.temp = 0; j.token = [&](u32 t) { told.push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { error = e; over = true; }; host.submit(std::move(j)); const bool ended = soon([&] { return over.load(); });
+        then("it writes word by word, without an error", [&] { expect(ended && error.empty(), "no error"); expect(told == std::vector<u32>{4, 5, 6, 7}, "the numbers that follow"); });
+    });
+    given("a measurement that cannot be read", [&] {
+        struct Broken final : Demo { bool frame(Frame&) override { throw std::runtime_error("no such row"); } }; Page page; Broken source; Feed f(source, [&](u32 i) { return std::pair{source.word(i), i < 2}; }, "."); f.open(page.pages()); const bool told = soon([&] { const std::scoped_lock l(page.m); return page.said.contains("no such row"); }); f.close();
+        then("the program goes on, and the page says why", [&] { expect(told, "the reason in the state"); });
     });
     given("a request that is not a conversation", [&] {
         Demo demo; Feed f(demo, [&](u32 i) { return std::pair{demo.word(i), i < 2}; }, "."); const auto c = f.calls();

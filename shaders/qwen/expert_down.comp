@@ -1,0 +1,11 @@
+#version 460
+// Author: UnusMundusWave
+// Sum of what the ten experts of a token write, each with its weight.
+#include "c.glsl"
+#include "w.glsl"
+layout(push_constant, scalar) uniform P { W4 w; V4 h; F y; U ids; F share; uint R; } p;
+void main() {
+    const uint t = gl_WorkGroupID.y, tile = gl_WorkGroupID.x; float s = 0;
+    for (uint r = 0; r < 10; r++) { const uint k = t * 10 + r; uint xi[NT]; xi[0] = k * C / 4; const float v[NT] = product(p.w, (p.ids.v[k] * (p.R / 64) + tile) * 64 * ROW + LANE, p.h, xi); s += v[0] * p.share.v[k]; }
+    p.y.v[t * p.R + tile * 64 + LANE] = s;
+}

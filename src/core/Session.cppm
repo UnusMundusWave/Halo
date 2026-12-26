@@ -19,18 +19,18 @@ module;
 #include <vector>
 export module halo.session;
 import halo.util;
-import halo.engine;
+import halo.model;
 
 export namespace halo {
 
 /// `topK`: 0 for no limit. The penalties look at what the answer has said, not at the prompt: `repeat` at its last 64 tokens, the two others at all of them.
 struct Sampling { float temp = 0, topP = 1, minP = 0; u64 seed = 1; usize topK = 0; float repeat = 1, presence = 0, frequency = 0; bool weighs() const { return repeat != 1 || presence != 0 || frequency != 0; } };
-/// The reasoning before the answer. `lead` is read after the prompt and never told; past `budget` tokens of reasoning, `close` comes next whatever the model wanted.
-struct Thought { std::vector<u32> lead; u32 open = ~0u, close = ~0u; usize budget = ~usize{0}; };
+/// The reasoning before the answer. `lead` is read after the prompt and never told; `begun`: the prompt already opened it. Past `budget` tokens of reasoning, `close` comes next whatever the model wanted.
+struct Thought { std::vector<u32> lead; u32 open = ~0u, close = ~0u; usize budget = ~usize{0}; bool begun = false; };
 /// What the answer has said so far. Every chosen token goes through it, in the order of the text.
 class Said {
 public:
-    Said(const Sampling& s, const Thought& t) : s_(s), open_(t.open), close_(t.close), budget_(t.budget) {}
+    Said(const Sampling& s, const Thought& t) : s_(s), open_(t.open), close_(t.close), budget_(t.budget), thinking_(t.begun) {}
     /// The token that must come next, when the model has no choice.
     std::optional<u32> forced() const { return thinking_ && thought_ >= budget_ ? std::optional(close_) : std::nullopt; }
     void add(u32 t) {
@@ -43,7 +43,7 @@ public:
     }
 private:
     static constexpr usize LAST = 64;
-    Sampling s_; u32 open_, close_; usize budget_, thought_ = 0; bool thinking_ = false; std::map<u32, u32> count_; std::deque<u32> last_;
+    Sampling s_; u32 open_, close_; usize budget_, thought_ = 0; bool thinking_; std::map<u32, u32> count_; std::deque<u32> last_;
 };
 class Rng {
 public:
@@ -97,7 +97,7 @@ private:
 
 class Session {
 public:
-    Engine& e; usize drafts;
+    Model& e; usize drafts;
     /// Filter of the head; never changes the tokens chosen.
     bool sieve = env("HALO_CRIBLE") != "0";
     /// Positions chosen by the filter, and those done again by the whole head.
@@ -106,32 +106,33 @@ public:
     /// Called between two steps on the engine thread; false stops the run. The interface changes its probes here.
     std::function<bool()> between;
 
-    Session(Engine& engine, usize nd) : e(engine), drafts(nd) {}
+    /// `nd`: drafts asked for; a model never gets more than it can write.
+    Session(Model& model, usize nd) : e(model), drafts(nd) {}
     /// Forgets the conversation and the saved prefixes.
     void forget() { hist_.clear(); snaps_ = {}; clock_ = 0; }
 
     /// Reads `prompt`, reusing what it can, then generates. `cb` receives each token and returns false to stop.
     Stats run(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, const std::function<bool(u32)>& cb, const Thought& th = {}) {
         using Clock = std::chrono::steady_clock; const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
-        ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + th.lead.size() + 5 < e.o.ctx, "prompt of {} tokens, context of {}", prompt.size(), e.o.ctx); auto t0 = Clock::now();
+        ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + th.lead.size() + 5 < e.context(), "prompt of {} tokens, context of {}", prompt.size(), e.context()); auto t0 = Clock::now();
         e.margin = sieve && !s.weighs() && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt; // wider: too many rows to compute again
         const usize common = static_cast<usize>(std::ranges::mismatch(hist_, prompt).in1 - hist_.begin()), lim = prompt.size() - 1; usize from = 0; const usize end = prompt.size();
         if (common == hist_.size() && common <= lim && common > 0) from = common;
         else {
             // the attention caches beyond the divergence are about to be written again: longer snapshots are worth nothing any more
             for (auto& x : snaps_) if (x && x->first.size() > common) x.reset();
-            std::optional<usize> best; for (usize k = 0; k < Engine::SNAPS; ++k) if (snaps_[k] && snaps_[k]->first.size() <= end && std::ranges::equal(snaps_[k]->first, prompt.first(snaps_[k]->first.size())) && (!best || snaps_[k]->first.size() >= snaps_[*best]->first.size())) best = k;
+            std::optional<usize> best; for (usize k = 0; k < Model::SNAPS; ++k) if (snaps_[k] && snaps_[k]->first.size() <= end && std::ranges::equal(snaps_[k]->first, prompt.first(snaps_[k]->first.size())) && (!best || snaps_[k]->first.size() >= snaps_[*best]->first.size())) best = k;
             if (best) { from = snaps_[*best]->first.size(); e.snapshot(*best, from); } else e.reset();
         }
-        hist_.clear(); Stats st; st.prompt = prompt.size(); st.reused = from; Rng rng(s.seed); const usize ub = e.o.ub; const auto go = [&] { return !between || between(); };
+        hist_.clear(); Stats st; st.prompt = prompt.size(); st.reused = from; Rng rng(s.seed); const usize ub = e.batch(); const auto go = [&] { return !between || between(); };
         // snapshot taken at the end of the prompt: the next turn often removes the reasoning from the history
         for (usize i = from; i < end; i += ub) { if (!go()) { e.reset(); e.margin.reset(); st.stop = "abort"; return st; } e.step(prompt.subspan(i, std::min(ub, end - i)), i + ub >= end); }
-        if (end - from >= 32) { ++clock_; usize k = 0; for (usize i = 1; i < Engine::SNAPS; ++i) if ((snaps_[i] ? snaps_[i]->second : 0) < (snaps_[k] ? snaps_[k]->second : 0)) k = i; snaps_[k].reset(); e.snapshot(k, {}); snaps_[k] = {std::vector(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(end)), clock_}; }
+        if (end - from >= 32) { ++clock_; usize k = 0; for (usize i = 1; i < Model::SNAPS; ++i) if ((snaps_[i] ? snaps_[i]->second : 0) < (snaps_[k] ? snaps_[k]->second : 0)) k = i; snaps_[k].reset(); e.snapshot(k, {}); snaps_[k] = {std::vector(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(end)), clock_}; }
         go(); if (!th.lead.empty()) e.step(th.lead, 1); else if (from == end) e.again(); /* the same prompt again */ Said said(s, th); u32 next = choose(0, s, rng, said); st.promptS = since(t0); std::vector<u32> hist(prompt.begin(), prompt.end()); hist.insert(hist.end(), th.lead.begin(), th.lead.end()); t0 = Clock::now();
         // `hist`: tokens read by the engine; `next` is chosen and sent out, but not read yet
         for (bool on = true; on;) {
             if (next == eos) { st.stop = "stop"; break; } ++st.gen; if (!cb(next) || !go()) { st.stop = "abort"; break; } if (st.gen >= max) break;
-            const usize nd = std::min(drafts == 3 ? pace_.best(3) : drafts, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.o.ctx) break;
+            const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 ? pace_.best(3) : most, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) break;
             if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng, said); pace_.add(0, 0, since(c0)); continue; }
             const auto d = e.spec(next, nd, prof); usize a = 0; u32 fresh = choose(0, s, rng, said); while (a < nd && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng, said); }
             pace_.add(nd, a, since(c0)); e.accept(d, a); hist.push_back(next); hist.insert(hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += nd; st.accepted += a;
@@ -143,7 +144,7 @@ public:
 private:
     Pace pace_;
     using Snap = std::optional<std::pair<std::vector<u32>, u64>>;
-    std::vector<u32> hist_; std::array<Snap, Engine::SNAPS> snaps_; u64 clock_ = 0, steered_ = 0;
+    std::vector<u32> hist_; std::array<Snap, Model::SNAPS> snaps_; u64 clock_ = 0, steered_ = 0;
 
     /// The next token of the text: imposed, or drawn from what the engine gives at position `i`.
     u32 choose(usize i, const Sampling& s, Rng& r, Said& said) {
