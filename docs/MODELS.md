@@ -20,6 +20,24 @@ Qwen4 35B-A3B has the architecture of Qwen3.8 with other sizes, and some of its 
 
 `halo-mistral plan --model file.gguf` prints the plan of a model that runs: its blocks, what each one writes, and the number of points to read.
 
+## Files
+
+| Model | File | Size | SHA-256 |
+|---|---|---|---|
+| GPT-2 | [model.safetensors](https://huggingface.co/openai-community/gpt2/resolve/607a30d783dfa663caf39e06633721c8d4cfcd7e/model.safetensors) | 0.5 GB | `248dfc3911869ec493c76e65bf2fcf7f615828b0254c12b473182f0f81d3a707` |
+| Qwen3.8 Flash Next, 1 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00001-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00001-of-00004.gguf) | 0.01 GB | `4448186216b3af4cc558bbce2c3213f01608f8f8b2e5267a9767971dd3ec8082` |
+| Qwen3.8 Flash Next, 2 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00002-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00002-of-00004.gguf) | 49.7 GB | `6fe6142c4474ae55b8635856a20afc12504ae2d50a1c37a876beb444b8034b9f` |
+| Qwen3.8 Flash Next, 3 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00003-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00003-of-00004.gguf) | 32.8 GB | `4b9ab17aaafd407a817af234c46ccc5b7a018460ed55f4da0cd85086c086f266` |
+| Qwen3.8 Flash Next, 4 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00004-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00004-of-00004.gguf) | 28.8 GB | `5de8b5dbf89409acc39468decafd4a4a95b13c29d88a14b0356107897829ec36` |
+| NemoChonk Nano 95B | [NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/5b23cecc099385045e5a93341377e3996b42a536/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf) | 59.9 GB | `52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115` |
+
+These are the files Halo was tested with; each link points to that exact version. To check one: `certutil -hashfile <file> SHA256`.
+
+- GPT-2 also needs `config.json`, `vocab.json` and `merges.txt` from the same page, then `python tools/gpt2_gguf.py <folder> gpt2.gguf`.
+- Qwen3.8: keep the four parts in one folder, and give the first one to `--model`. This version was edited so that it does not refuse.
+- NemoChonk Nano: the page now offers a later version, in two files. It was not tested.
+- Each model has its own licence: read it on its page.
+
 ## Where the probes go
 
 A block does not mean the same thing from one model to the next. A block of GPT-2 writes twice in the state, a block of Nemotron once, and block 1 of Qwen3.8 three times. So Halo counts **writes**: each time a part adds something to the state.

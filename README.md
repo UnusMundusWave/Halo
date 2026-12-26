@@ -41,7 +41,7 @@ The interface runs on simulated data, without the model and without a GPU. The p
 You need:
 
 - Windows 11, and a Vulkan 1.3 GPU that can hold about 60 GB. Tested on one machine only: a Radeon 8060S (Strix Halo) with 128 GB, 96 GB of it given to the GPU.
-- The model file `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (about 55 GB), from the `ggml-org` page on Hugging Face. The model has its own licence: read it on its page.
+- The model file `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (about 60 GB): [link and checksum](docs/MODELS.md#files), with those of the other models. The model has its own licence: read it on its page.
 
 Then:
 
