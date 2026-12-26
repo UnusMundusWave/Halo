@@ -1,5 +1,5 @@
 #version 460
-// Attention with a single K/V head, first pass: 64 positions per group, read once for the 16 query heads.
+// Attention, first pass.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 q; W4 kc; W2 vc; U sel; VW a; F ms; uint pos, qs; } p;
 void main() {

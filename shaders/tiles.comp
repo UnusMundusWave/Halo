@@ -1,5 +1,5 @@
 #version 460
-// Groups the pairs (token, rank) by expert: each expert is read once per packet of NT tokens.
+// Experts for a few tokens: lists.
 #include "c.glsl"
 layout(constant_id = 1) const uint NT = 8;
 layout(push_constant, scalar) uniform P { U ids; U tiles; U sorted; U ind; uint n; } p;

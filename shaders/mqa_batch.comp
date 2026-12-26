@@ -1,5 +1,4 @@
 #version 460
-// Attention for large batches: one group per token. Each subgroup handles blocks of 16 positions for the 16 heads at once (cooperative matrices).
 // Attention for a batch of tokens, long contexts.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
@@ -74,7 +73,7 @@ void main() {
         [[unroll]] for (uint s = 0; s < NSG; s++) gm[s * 16 + me] = exp(rp[s * 16 + me] - R);
     }
     barrier();
-    [[unroll]] for (uint c = 0; c < 16; c++) { // sum of the subgroups: 16 heads x 16 channels at once, 64 vec4
+    [[unroll]] for (uint c = 0; c < 16; c++) {
         coopMatStore(a[c], sc, sg * 256, 16, gl_CooperativeMatrixLayoutRowMajor); barrier();
         if (me < 64) {
             uint hh = me / 4; float z = 0; [[unroll]] for (uint i = 0; i < LX / 16; i++) { uint g2 = i * 16 + hh;

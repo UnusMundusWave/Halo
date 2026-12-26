@@ -1,7 +1,5 @@
 #version 460
-// Sparse product y = W h: h comes from a squared relu, so a null input column is never read.
-// Weights stored by columns: [group of 256 rows][column, or pair in 4 bits][lane] = 4 rows per uint.
-// The columns are cut into PARTS ranges added up apart: same result, bit for bit, with one range per group (SPL = PARTS) or all in a row (SPL = 1).
+// Product y = W h.
 #include "c.glsl"
 #define HOLD
 layout(constant_id = 0) const uint FMT = 2; // 2 INT8, 3 MXFP4
@@ -11,7 +9,7 @@ layout(push_constant, scalar) uniform P {
     U w; W4 s; F x; F y;
     uint C, R, T;
 } p;
-const uint PARTS = FMT == 3 ? 4 : 8, GC = FMT == 3 ? 128 : 64, IF = 8; // IF : lectures en vol
+const uint PARTS = FMT == 3 ? 4 : 8, GC = FMT == 3 ? 128 : 64, IF = 8;
 vec4 fp4(uvec4 n) { vec4 m = vec4((uvec4(0xC8643210u) >> ((n & 7u) << 2)) & 15u); return uintBitsToFloat(floatBitsToUint(m) | ((n & 8u) << 28)); }
 void main() {
     const uint g = gl_WorkGroupID.x / SPL, sp = gl_WorkGroupID.x % SPL, l = LANE, NC = p.C / GC;

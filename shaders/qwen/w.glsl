@@ -1,4 +1,4 @@
-// Weights as the file holds them, laid out by tiles of 64 rows (one per lane) and blocks of columns: see `packRaw` in Quant.cppm.
+// Weights as the file holds them: see `packRaw` in Quant.cppm.
 layout(constant_id = 0) const uint FMT = 8; // numbers of ggml: 0 F32, 7 Q5_1, 8 Q8_0, 12 Q4_K, 13 Q5_K, 30 BF16
 layout(constant_id = 1) const uint C = 2560; // columns
 #ifndef NT

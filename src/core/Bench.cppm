@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — bench: isolated benches of the kernels, and the study of the head filter. Same inputs as the Rust commands of the same name.
+// Halo — bench: tests of the kernels, one by one.
 module;
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -37,7 +37,6 @@ u32 u(usize x) { return static_cast<u32>(x); }
 double median(std::vector<double> v) { std::ranges::sort(v); return v[v.size() / 2]; }
 struct Noise { u32 r = 1; float operator()() { r = r * 1664525u + 1013904223u; return static_cast<float>(r >> 8) / 8388608.f - 1.f; } };
 Cmd go(VkPipeline p, Pc&& pc, usize x, usize y) { return {p, std::move(pc), u(x), u(y)}; }
-/// Packs `rows` rows by groups of `n`, then joins the tiles.
 Tile pack(std::span<const float> src, usize cols, usize n, const std::function<Tile(std::span<const float>)>& f) { std::vector<Tile> t(ceilDiv(src.size(), n * cols)); parallelFor(t.size(), [&](usize i) { t[i] = f(src.subspan(i * n * cols, std::min(n * cols, src.size() - i * n * cols))); }); Tile o; for (const auto& x : t) { o.w.insert(o.w.end(), x.w.begin(), x.w.end()); o.s.insert(o.s.end(), x.s.begin(), x.s.end()); } return o; }
 float dot(const float* a, const float* b, usize n) { float s[16] = {}; for (usize i = 0; i + 16 <= n; i += 16) for (usize k = 0; k < 16; ++k) s[k] += a[i + k] * b[i + k]; float r = 0; for (const float x : s) r += x; return r; }
 float square(const float* c, usize n) { float s = 0; for (usize i = 0; i < n; ++i) s += c[i] * c[i]; return s; }
@@ -55,7 +54,7 @@ void mx(const float* w, float* o) { // MXFP4: 0 .5 1 1.5 2 3 4 6, scale a power 
 
 export namespace halo::bench {
 
-/// Dense product alone: memory throughput on cold weights, with and without reading ahead; the results must be equal to the bit.
+/// Dense product.
 inline void dense(usize rows, usize cols) {
     Gpu gpu; Noise n; std::vector<float> src(rows * cols), x(8 * cols); for (auto& v : src) v = n(); for (auto& v : x) v = n(); const auto xb = gpu.alloc(x.size() * 4, Kind::Vram), y = gpu.alloc(8 * rows * 4, Kind::Host); xb.write(0, bytesOf(x));
     for (const Fmt f : {Fmt::I8, Fmt::Mxfp4}) {
@@ -63,7 +62,7 @@ inline void dense(usize rows, usize cols) {
         for (usize i = 0; i < copies; ++i) { m.emplace_back(gpu.alloc(nw, Kind::Vram), gpu.alloc(ns, Kind::Vram)); m.back().first.write(0, t.w); m.back().second.write(0, t.s); } std::println("{} x {} {}, {:.0f} Mo, {} copies", rows, cols, name(f), static_cast<double>(nw + ns) / 1e6, copies);
         for (const u32 nt : {1u, 2u, 3u, 4u, 8u}) {
             const VkPipeline p[2] = {gpu.pipe(haloSpirv("matmul"), {static_cast<u32>(f), nt, 0, 0}), gpu.pipe(haloSpirv("matmul"), {static_cast<u32>(f), nt, 0, 1})}; std::vector<double> all[2]; std::vector<u32> out[2];
-            for (int k = 0; k < 7; ++k) for (int i = 0; i < 2; ++i) { // alternated: a drift of the clock touches both
+            for (int k = 0; k < 7; ++k) for (int i = 0; i < 2; ++i) {
                 Phases ph; for (const auto& [w, s] : m) ph.push_back({go(p[i], Pc().p(w.addr).p(s.addr).p(xb.addr).p(y.addr).u(u(cols)).u(u(rows)).u(nt).u(u(cols)).u(u(rows)), ceilDiv(rows, 64), 1)});
                 auto us = gpu.run(ph, true); us.erase(us.begin()); all[i].push_back(median(us)); const auto o = y.uints(nt * rows); out[i].assign(o.begin(), o.end()); }
             const auto rate = [&](int i) { return static_cast<double>(nw + ns) / median(all[i]) / 1e3; }; std::println("  {} token(s): in order {:>4.0f} GB/s, ahead {:>4.0f} GB/s, outputs equal bit for bit: {}", nt, rate(0), rate(1), out[0] == out[1]);
@@ -72,7 +71,7 @@ inline void dense(usize rows, usize cols) {
     }
 }
 
-/// Product in cooperative matrices against the 8-token kernel: compute throughput and difference of the results.
+/// Dense product for a batch.
 inline void gemm(usize rows, usize cols) {
     constexpr usize T = 512; Gpu gpu; Noise n; std::vector<float> src(rows * cols), x(T * cols); for (auto& v : src) v = n() * 0.05f; for (auto& v : x) v = n() * 4.f; const auto [nw, ns] = sizes(rows, cols, Fmt::I8);
     const auto xb = gpu.alloc(T * cols * 4, Kind::Vram), y = gpu.alloc(T * rows * 4, Kind::Host), xh = gpu.alloc(T * cols * 2, Kind::Vram); xb.write(0, bytesOf(x)); const Phase half{go(gpu.pipe(haloSpirv("tohalf"), {}), Pc().p(xb.addr).p(xh.addr).u(u(T * cols / 4)), ceilDiv(T * cols / 4, 512), 1)}; std::println("conversion to f16: {:.0f} µs", gpu.run({&half, 1}, true)[0]);
@@ -88,7 +87,7 @@ inline void gemm(usize rows, usize cols) {
     }
 }
 
-/// MXFP4 experts in batches: time of the two kernels.
+/// Experts for a batch.
 inline void experts() {
     constexpr usize NE = 128, NL = 768, NH = 4096, TK = 2048; Gpu gpu; u32 al = 1; const auto rnd = [&] { al = al * 1664525u + 1013904223u; return al >> 16; }; std::vector<u8> w(NE * NL * NH / 2), s(NE * NL * NH / 32); for (auto& v : w) v = static_cast<u8>(rnd()); for (auto& v : s) v = static_cast<u8>(117 + rnd() % 4);
     std::vector<u16> x(TK * NL); for (auto& v : x) { const int k = static_cast<int>(rnd() % 255) - 127; if (k == 0) { v = 0; continue; } const u32 a = static_cast<u32>(std::abs(k)); const int e = 31 - std::countl_zero(a); v = static_cast<u16>((static_cast<u32>(e + 15 - 6) << 10) | ((a << (10 - e)) & 0x3FF) | (k < 0 ? 0x8000 : 0)); }
@@ -101,7 +100,7 @@ inline void experts() {
     }
 }
 
-/// Head filter: how many rows does the bound leave, by format of the reduced copy? `files`: states given to the head (HALO_ETATS), 3072 floats each.
+/// Output head. `files`: states given to the head (HALO_ETATS), 3072 floats each.
 inline void sieveStudy(const Gguf& g, const std::string& files) {
     std::vector<float> x; for (usize i = 0; i <= files.size();) { const auto e = std::min(files.find(',', i), files.size()); std::ifstream f(files.substr(i, e - i), std::ios::binary); ensure(static_cast<bool>(f), "cannot read the file: {}", files.substr(i, e - i)); const std::string b{std::istreambuf_iterator<char>(f), {}}; const usize o = x.size(); x.resize(o + b.size() / 4); std::memcpy(&x[o], b.data(), b.size() / 4 * 4); i = e + 1; }
     const usize n = x.size() / D; const auto& t = g.t("output.weight"); constexpr const char* names[] = {"entier 4 bits", "MXFP4", "entier 3 bits", "entier 2 bits"}; constexpr usize DEC[3] = {3072, 256, 32}; std::vector<float> nx[3]; for (int k = 0; k < 3; ++k) for (usize i = 0; i < n * D; i += DEC[k]) nx[k].push_back(std::sqrt(square(&x[i], DEC[k])));

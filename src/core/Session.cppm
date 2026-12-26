@@ -98,11 +98,10 @@ private:
 class Session {
 public:
     Model& e; usize drafts;
-    /// Filter of the head; never changes the tokens chosen.
+    /// Never changes the tokens chosen.
     bool sieve = env("HALO_CRIBLE") != "0";
-    /// Positions chosen by the filter, and those done again by the whole head.
     std::array<usize, 2> filtered{};
-    float widen = 0; ///< trials only: a filter so wide that it overflows, to force the return to the whole head
+    float widen = 0; ///< trials only
     /// Called between two steps on the engine thread; false stops the run. The interface changes its probes here.
     std::function<bool()> between;
 
@@ -115,7 +114,7 @@ public:
     Stats run(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, const std::function<bool(u32)>& cb, const Thought& th = {}) {
         using Clock = std::chrono::steady_clock; const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
         ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + th.lead.size() + 5 < e.context(), "prompt of {} tokens, context of {}", prompt.size(), e.context()); auto t0 = Clock::now();
-        e.margin = sieve && !s.weighs() && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt; // wider: too many rows to compute again
+        e.margin = sieve && !s.weighs() && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt;
         const usize common = static_cast<usize>(std::ranges::mismatch(hist_, prompt).in1 - hist_.begin()), lim = prompt.size() - 1; usize from = 0; const usize end = prompt.size();
         if (common == hist_.size() && common <= lim && common > 0) from = common;
         else {

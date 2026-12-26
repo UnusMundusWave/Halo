@@ -1,6 +1,5 @@
 #version 460
 // Delta rule: S = exp(g) S, then three times S += beta (v - S k) k^T, then the reading S q.
-// Each row (head, v) of S depends on itself only.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { F x; F db; F a; F dt; F s; F o; uint T, slot, dbs; } p;
 const uint CH = 16896, SL = 24 * 64 * 128;
@@ -24,7 +23,7 @@ void main() {
         uint qb = X + h * 128 + l;
         vec4 o = subgroupAdd(s0 * p.x.v[qb] + s1 * p.x.v[qb + 64]) * 0.08838834764831845;
         if (l < 4) p.o.v[t * 1536 + h * 64 + v0 + l] = o[l];
-        if (p.T <= 4 || t + 1 == p.T) { // one state per token while decoding: a refused speculation goes back for free
+        if (p.T <= 4 || t + 1 == p.T) {
             uint w = ((p.slot + 1 + (p.T <= 4 ? t : 0)) % 5) * SL + h * 8192 + l;
             [[unroll]] for (uint r = 0; r < 4; r++) { uint i = w + (v0 + r) * 128; p.s.v[i] = s0[r]; p.s.v[i + 64] = s1[r]; }
         }

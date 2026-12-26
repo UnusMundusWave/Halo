@@ -44,7 +44,7 @@ class Model {
 public:
     static constexpr usize SNAPS = 4;
     usize pos = 0;
-    /// Filter of the head, for the models that have one: with a value m, only the words within m of the best score need be exact.
+    /// For the models that have one: with a value m, only the words within m of the best score need be exact.
     std::optional<float> margin;
 
     virtual ~Model() = default;

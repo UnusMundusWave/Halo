@@ -1,7 +1,7 @@
 #version 460
 // s = a + b + c, then one or two RMSNorm of s
 #include "c.glsl"
-layout(constant_id = 0) const uint SP = 1; // sommes partielles de b
+layout(constant_id = 0) const uint SP = 1;
 layout(push_constant, scalar) uniform P { V4 a; V4 b; V4 c; VW s; V4 n1; VW o1; V4 n2; VW o2; uint fl; } p; // 1 b, 2 c, 4 s, 8 o2
 void main() {
     uint t = gl_WorkGroupID.x, j = t * 768 + LANE; float q = 0; vec4 A[12];

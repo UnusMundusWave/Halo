@@ -1,5 +1,5 @@
 #version 460
-// Filter of the head, step 1 (one group per token): best approximate row, |x|, and exact score of that row -> safe threshold.
+// Output head, first pass.
 #define LX 1024
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 a; V4 x; W4 w; U s; U l; uint n, C, pas; float marge, nmax; } p;
@@ -13,14 +13,13 @@ void main() {
     float s = subgroupMax(m); a = subgroupMin(m == s ? a : 0xFFFFFFFFu); if (LANE == 0) { gm[gl_SubgroupID] = s; ga[gl_SubgroupID] = a; } barrier();
     m = -1e30; [[unroll]] for (uint i = 0; i < 16; i++) m = max(m, gm[i]); a = 0xFFFFFFFFu; [[unroll]] for (uint i = 0; i < 16; i++) if (gm[i] == m) a = min(a, ga[i]); barrier();
     float e = 0, q = 0; const uint tile = a / 64, ln = a % 64;
-    if (me < p.C / 16) { // 16 columns per lane, INT8 weights
+    if (me < p.C / 16) {
         uvec4 w = p.w.v[(tile * (p.C / 16) + me) * 64 + ln]; uint h = p.s.v[(tile * (p.C / 64) + me / 4) * 64 + ln]; float sc = uintBitsToFloat((me & 2u) == 0 ? h << 16 : h & 0xFFFF0000u);
         [[unroll]] for (uint c = 0; c < 4; c++) { vec4 x = p.x.v[xo + me * 4 + c]; q += dot(x, x); e += dot(x, i8(w[c])); } e *= sc;
     }
     s = subgroupAdd(e); q = subgroupAdd(q); if (LANE == 0) { gm[gl_SubgroupID] = s; ga[gl_SubgroupID] = floatBitsToUint(q); } barrier();
     if (me == 0) {
         s = 0; q = 0; [[unroll]] for (uint i = 0; i < 16; i++) { s += gm[i]; q += uintBitsToFloat(ga[i]); } const float nx = sqrt(q) * 1.0001; const uint o = t * p.pas;
-        // count, arguments of the indirect product, |x|, threshold lowered by the possible rounding of the exact score
         p.l.v[o] = 0; p.l.v[o + 1] = 0; p.l.v[o + 2] = 1; p.l.v[o + 3] = 1; p.l.v[o + 4] = floatBitsToUint(nx); p.l.v[o + 5] = floatBitsToUint(s - p.marge - nx * p.nmax * 8e-5);
     }
 }

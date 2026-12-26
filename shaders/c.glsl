@@ -5,7 +5,7 @@
 #extension GL_KHR_shader_subgroup_arithmetic : require
 #extension GL_KHR_shader_subgroup_ballot : require
 #ifndef LX
-#define LX 64 // one group = one wave64 subgroup
+#define LX 64
 #endif
 layout(local_size_x = LX) in;
 layout(buffer_reference, scalar, buffer_reference_align = 4) buffer F { float v[]; };

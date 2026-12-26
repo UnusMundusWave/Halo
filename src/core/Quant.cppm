@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — quant: weight formats and their layout for the GPU: tiles of 64 rows, columns interleaved by uvec4.
+// Halo — quant: weight formats and their layout for the GPU.
 // Every function gives the same bytes as the original engine: `halo-mistral digests` prints them.
 module;
 #include <format>
@@ -100,15 +100,12 @@ inline std::pair<Tile, bool> packTile(std::span<const float> src, usize cols, Fm
     return {std::move(t), ok};
 }
 
-/// 4-bit copy of a tile as the INT8 kernel reads it. Also gives, per row, its norm and a bound e such that
-/// |INT8 score - 4-bit score| <= e |x| (Cauchy-Schwarz), rounding of both products included.
 inline std::pair<Tile, std::vector<std::pair<float, float>>> packI4(std::span<const float> src, usize cols) {
     const auto [nw, ns] = sizes(64, cols, Fmt::I4); Tile t{std::vector<u8>(nw), std::vector<u8>(ns)}; auto& [w, s] = t; std::vector<std::pair<float, float>> er; const usize rows = src.size() / cols;
     for (usize l = 0; l < rows; ++l) {
         double e2 = 0, n8 = 0, n4 = 0;
         for (usize b = 0; b < cols / 32; ++b) {
             const float* k = src.data() + l * cols + b * 32; const float s8 = scaleI8(absMax(k)); alignas(32) float v8[32], v[32]; quantise(k, s8, -127.f, 127.f, v8); for (auto& x : v8) x *= s8;
-            // scale: the best of a sweep around the largest value (both signs), refined by least squares
             float m = v8[0]; for (int i = 1; i < 32; ++i) if (std::fabs(v8[i]) > std::fabs(m)) m = v8[i];
             float best = FLT_MAX, d = 1e-30f;
             if (m != 0) for (int q = 0; q < 16; ++q) {
@@ -144,8 +141,6 @@ inline Tile packMxfp4(std::span<const u8> src, usize cols) {
     }
     return o;
 }
-/// Layout by columns for sparse products: [group of 256 rows][column][64 lanes x 4 rows], scales [group][64 columns][lane] = 2 blocks x 4 halves.
-/// `src`: at most 256 rows. Same INT8 values as `packTile`.
 inline Tile packI8Col(std::span<const float> src, usize cols) {
     Tile t{std::vector<u8>(256 * cols), std::vector<u8>(256 * cols / 16)}; const usize rows = src.size() / cols;
     for (usize r = 0; r < rows; ++r) {
@@ -157,14 +152,12 @@ inline Tile packI8Col(std::span<const float> src, usize cols) {
     }
     return t;
 }
-/// The same in MXFP4: one unit = two neighbouring columns per byte; scales [group][128 columns][lane] = 4 blocks x 4 bytes.
 inline Tile packMxfp4Col(std::span<const u8> src, usize cols) {
     const usize rb = cols / 32 * 17, rows = src.size() / rb, groups = ceilDiv(rows, 256); Tile t{std::vector<u8>(groups * 256 * cols / 2), std::vector<u8>(groups * 256 * cols / 32)};
     for (usize r = 0; r < rows; ++r) {
         const usize g = r / 256, l = r % 256 / 4, k = r % 4;
         for (usize b = 0; b < cols / 32; ++b) {
             const u8* x = src.data() + r * rb + b * 17; t.s[((g * (cols / 128) + b / 4) * 64 + l) * 16 + (b % 4) * 4 + k] = x[0] ? x[0] - 1 : 0;
-            // byte j: low nibble = column j, high nibble = column j + 16
             const auto o = [&](usize u) -> u8& { return t.w[((g * (cols / 2) + b * 16 + u) * 64 + l) * 4 + k]; };
             for (usize u = 0; u < 8; ++u) { const u8 a = x[1 + 2 * u], c = x[2 + 2 * u]; o(u) = static_cast<u8>((a & 15) | (c << 4)); o(u + 8) = static_cast<u8>((a >> 4) | (c & 0xF0)); }
         }

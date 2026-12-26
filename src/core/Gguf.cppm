@@ -143,7 +143,7 @@ private:
     }
 };
 
-/// Weights kept as they are for the GPU: tiles of 64 rows, one uvec4 per row in turn, by blocks of columns (`shaders/qwen/w.glsl`).
+/// Weights kept as they are for the GPU (`shaders/qwen/w.glsl`).
 struct RawShape { u32 format; usize per, size, from; }; // number of ggml, columns of a block, its length in uvec4, bytes in the file
 inline RawShape rawShape(Ty t) { switch (t) { case Ty::F32: return {0, 64, 16, 256}; case Ty::Bf16: return {30, 64, 8, 128}; case Ty::Q8_0: return {8, 128, 9, 136}; case Ty::Q5_1: return {7, 64, 3, 48}; case Ty::Q4_K: return {12, 256, 9, 144}; case Ty::Q5_K: return {13, 256, 11, 176}; default: fail("{}: no kernel for this format", name(t)); } }
 inline u32 rawFormat(Ty t) { return rawShape(t).format; }

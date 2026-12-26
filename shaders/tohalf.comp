@@ -1,5 +1,5 @@
 #version 460
-// Inputs of a cooperative product: f32 -> f16.
+// f32 -> f16.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 x; W4O y; uint n; } p; // n: vec4 on input, a multiple of 128
 void main() {
