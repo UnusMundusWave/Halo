@@ -64,6 +64,21 @@ With experts, a tie can go either way: two experts have nearly the same score, a
 
 **GPT-2**, against transformers in 32 bits, on 5 texts: same tokens, same ten likeliest words, 24 words out of 24 written alike for each text. The states after the 24 writes are within 0.000002 of the reference, relative to their size.
 
+**Qwen3.8 Flash Next**, against the code published with the architecture, on the weights of the same file. Halo keeps the keys and values of the attention in half precision, so there are two references: one in 32 bits, and one that rounds these values as Halo does (`HALF=1`).
+
+| | 32 bits | rounded as in Halo |
+|---|---|---|
+| 7 short texts: words written alike | 119 of 119 | 119 of 119 |
+| the six longest of them: states after the 97 writes, largest gap | 0.0008 | 0.0001 |
+| all seven: experts, disagreements other than ties | 0 | 0 |
+| a text of 2,400 tokens: next word alike, on the last 64 | 64 | 64 |
+| the same: states, largest gap | 0.0003 | 0.0002 |
+| the same: experts, disagreements other than ties, of 115,200 choices | 1 | 0 |
+
+The one that remains is 0.0021 apart; a tie is 0.002 at most. This model is sensitive: a small difference in the attention changes some choices of experts further on. A long text is therefore compared with the second reference.
+
+**NemoChonk Nano** writes the same text as the version before the other models came in.
+
 ## What each model shows
 
 | | GPT-2 | Qwen3.8 | Nano |
@@ -79,7 +94,7 @@ A view that a model cannot fill is not offered.
 ## Known limits
 
 - **GPT-2** is computed on the processor, the two others on the GPU. It has no chat template: it continues the text it is given. It was not trained to answer questions.
-- **Qwen3.8** keeps the keys and values of its attention in half precision, where the published code keeps 32 bits. Compare it with `--loose 0.005`.
+- **Qwen3.8** keeps the keys and values of its attention in half precision, where the published code keeps 32 bits. Compare it with `--loose 0.005`, and a long text with a reference made with `HALF=1`.
 - **Qwen3.8**, letters with accents typed as two characters (a letter, then its accent) are not joined before the text is cut into tokens, as the official code does. Most keyboards and files write a single character.
 - **Qwen3.8**, calls to tools come out as plain text; the API does not turn them into `tool_calls`.
 - **Qwen3.8**, in block 1, the first push shown by the views holds the write of the table and that of the memory. `match` compares the two apart.
