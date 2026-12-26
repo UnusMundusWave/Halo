@@ -320,7 +320,7 @@ private:
         t.logits = gpu.alloc(4 * VOCAB * 4, Kind::Host); t.hid = gpu.alloc((n + 1) * D * 4, Kind::Vram); t.hsnap = gpu.alloc(SNAPS * D * 4, Kind::Vram); t.tok = gpu.alloc(n * 4 + 64, Kind::Host); t.ctok = gpu.alloc(256, Kind::Host); t.e2 = f(D); t.cat = fh(2 * D); t.mx = f(D); t.mr = f(D); t.mh = f(D); t.dl = gpu.alloc(VOCAB * 4, Kind::Vram);
     }
     void pipelines() {
-        auto& s = pipes_; const auto pipe = [&](const char* n, std::initializer_list<u32> spec, u32 sg = 64) { const std::string_view v = n; gpu.flat = v == "gdp_batch" || v == "expert_sum"; /* measured: elsewhere the driver then spreads the loads */ const auto r = gpu.pipe(haloSpirv(n), spec, sg); gpu.flat = false; return r; };
+        auto& s = pipes_; const auto pipe = [&](const char* n, std::initializer_list<u32> spec, u32 sg = 64) { const std::string_view v = n; gpu.flat = v == "gdp_batch" || v == "expert_sum"; const auto r = gpu.pipe(haloSpirv(n), spec, sg); gpu.flat = false; return r; };
         for (const bool act : {false, true}) s.gemm[act] = pipe("gemm_reg", {act}, 32);
         s.mqaBatch = pipe("mqa_batch", {}, 32); s.moe[0] = pipe("moe_up_reg", {}, 32); s.moe[1] = pipe("moe_down_reg", {}, 32);
         for (const u32 n : {1u, 2u, 3u, 4u, 8u}) {

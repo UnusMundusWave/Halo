@@ -112,7 +112,11 @@ The probes cost less than 1 % each, except two: reading the likeliest words afte
 
 ## Is it right?
 
-Halo is the port of a Rust engine by the same author. Its best token is that of the exact calculation, done on the processor, at 98 % of the 310 positions checked: [docs/RESULTS.md](docs/RESULTS.md#correctness). Every probe is checked against the engine, and the tokens are the same with the probes on or off. Decisions and their reasons: [docs/DECISIONS.md](docs/DECISIONS.md).
+Halo is the port of a Rust engine by the same author. Its best token is that of the exact calculation, done on the processor, at 98 % of the 310 positions checked: [docs/RESULTS.md](docs/RESULTS.md#correctness). Every probe is checked against the engine, and the tokens are the same with the probes on or off.
+
+## Contributing
+
+Issues and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limits
 
@@ -129,7 +133,7 @@ Everything stays on the machine. Hidden states can be turned back into text: the
 
 To [@ambroise-leclerc](https://github.com/ambroise-leclerc) and the contributors of [WebFront](https://github.com/BareNative/WebFront). It opens the window, carries the measurements from the C++ engine to the page, and runs the tests of the page.
 
-To the contributors of [Gufo](https://github.com/gufo-org/gufo) (MIT licence): their open code was a help and a point of comparison.
+To the contributors of [Gufo](https://github.com/gufo-org/gufo) (MIT licence): their open code was a help and a point of comparison, and one kernel is adapted from it ([NOTICE](NOTICE)).
 
 ## Licence
 
