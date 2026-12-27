@@ -29,12 +29,16 @@ Qwen4 35B-A3B has the architecture of Qwen3.8 with other sizes, and some of its 
 | Qwen3.8 Flash Next, 2 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00002-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00002-of-00004.gguf) | 49.7 GB | `6fe6142c4474ae55b8635856a20afc12504ae2d50a1c37a876beb444b8034b9f` |
 | Qwen3.8 Flash Next, 3 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00003-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00003-of-00004.gguf) | 32.8 GB | `4b9ab17aaafd407a817af234c46ccc5b7a018460ed55f4da0cd85086c086f266` |
 | Qwen3.8 Flash Next, 4 of 4 | [Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00004-of-00004.gguf](https://huggingface.co/root4k/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-GGUF/resolve/ce564e5eb8525fcb441e80b8c34f15d07e12cf27/Qwen3.8-Flash-Next-Huihui-v2-UD3.1-Q4_K_XL-00004-of-00004.gguf) | 28.8 GB | `5de8b5dbf89409acc39468decafd4a4a95b13c29d88a14b0356107897829ec36` |
+| Qwen3.8 Flash Next, smaller, 1 of 2 | [Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF/resolve/ce215a14b122365549de2d69c5ea480ff32233d6/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf) | 55.1 GB | `40f369eca301ec6ea318dbb671b3132c26a2f0b89aa5458a7051b33215ee296c` |
+| Qwen3.8 Flash Next, smaller, 2 of 2 | [Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF/resolve/ce215a14b122365549de2d69c5ea480ff32233d6/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf) | 28.8 GB | `316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113` |
+| Its draft layer | [mtp-q2_0.gguf](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF/resolve/ce215a14b122365549de2d69c5ea480ff32233d6/mtp-q2_0.gguf) | 0.9 GB | `a22206a4d74eafbf31063a84610292535fb3b49af9a339963817fd04aed81e4d` |
 | NemoChonk Nano 95B | [NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/5b23cecc099385045e5a93341377e3996b42a536/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf) | 59.9 GB | `52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115` |
 
 These are the files Halo was tested with; each link points to that exact version. To check one: `certutil -hashfile <file> SHA256`.
 
 - GPT-2 also needs `config.json`, `vocab.json` and `merges.txt` from the same page, then `python tools/gpt2_gguf.py <folder> gpt2.gguf`.
-- Qwen3.8: keep the four parts in one folder, and give the first one to `--model`. This version was edited so that it does not refuse.
+- Qwen3.8: keep the parts of one version in one folder, and give the first one to `--model`. Both versions were edited so that they do not refuse. The smaller one takes about 57 GB of the memory of the GPU.
+- Qwen3.8 can write with drafts: its draft layer is a file of its own, given with `--draft layer.gguf`. `--mtp n` sets how many drafts it may write per step (0 to 4); the text is the same with and without them.
 - NemoChonk Nano: the page now offers a later version, in two files. It was not tested.
 - Each model has its own licence: read it on its page.
 
@@ -86,14 +90,29 @@ With experts, a tie can go either way: two experts have nearly the same score, a
 
 | | 32 bits | rounded as in Halo |
 |---|---|---|
-| 7 short texts: words written alike | 119 of 119 | 119 of 119 |
-| the six longest of them: states after the 97 writes, largest gap | 0.0008 | 0.0001 |
-| all seven: experts, disagreements other than ties | 0 | 0 |
+| 7 short texts: next words alike | 118 of 118 | 118 of 118 |
+| the same: states after the 97 writes, largest gap | 0.0004 | 0.0001 |
+| the same: experts, disagreements other than ties | 0 | 0 |
 | a text of 2,400 tokens: next word alike, on the last 64 | 64 | 64 |
-| the same: states, largest gap | 0.0003 | 0.0002 |
-| the same: experts, disagreements other than ties, of 115,200 choices | 1 | 0 |
+| the same: states after the last token, largest gap | 0.04 | 0.04 |
+| the same: experts, disagreements other than ties, of 115,200 choices | 42 | 0 |
 
-The one that remains is 0.0021 apart; a tie is 0.002 at most. This model is sensitive: a small difference in the attention changes some choices of experts further on. A long text is therefore compared with the second reference.
+A tie is 0.002 at most. This model is sensitive: a small difference in rounding changes some choices of experts further on, and the states then move apart. A long text is therefore compared with the second reference. Even so, `match --loose 0.005` reports the long text as different: its words and its choices agree, but its last states are 0.04 apart and the log-probabilities 0.1.
+
+One word of the short texts is left out: in the reference, its two likeliest candidates are too close to call.
+
+These numbers replace those published before 27 December 2026. Halo then read the values of the word table (block 1) in the wrong order, and so did the tool that makes the reference: they agreed, and both were wrong. Each format is now also compared with the Python package of ggml.
+
+This table is for the four-part file, with `--mode exact`. In the default mode, the 118 words are the same, but `match --loose 0.005` reports five of the seven short texts as different: the largest gap is about 0.2 on the states, and 0.4 on the log-probabilities of the ten likeliest words.
+
+The smaller file rounds its weights much more, and small differences grow faster in it. Against the same published code, on 8 texts of 4 to 2,400 tokens, every next word that was compared is the same in both modes. The experts chosen are not always:
+
+| Smaller file: experts that differ from the reference | default mode | `--mode exact` |
+|---|---|---|
+| 7 short texts, 119 tokens | 1.5 % | 0.1 % |
+| a text of 2,400 tokens | 3.1 % | 1.5 % |
+
+The default mode reads a prompt faster and rounds more. `--mode exact` reads it as it writes, a few tokens at a time.
 
 **NemoChonk Nano** writes the same text as the version before the other models came in.
 
@@ -104,7 +123,7 @@ The one that remains is 0.0021 apart; a tie is 0.002 at most. This model is sens
 | Norms, Activations, Engine, Latent space, Comet, Tapestry, Well, Race, Duel, Crossroads | yes | yes | yes |
 | Routes | no experts | yes | yes |
 | Memory and indexer, in Activations | – | not yet | yes |
-| Drafts | – | not yet | yes |
+| Drafts | – | yes, but no view of them yet | yes |
 | Galaxy, Compass, Steering, Districts | not yet | not yet | yes |
 
 A view that a model cannot fill is not offered.
@@ -112,7 +131,7 @@ A view that a model cannot fill is not offered.
 ## Known limits
 
 - **GPT-2** is computed on the processor, the two others on the GPU. It has no chat template: it continues the text it is given. It was not trained to answer questions.
-- **Qwen3.8** keeps the keys and values of its attention in half precision, where the published code keeps 32 bits. Compare it with `--loose 0.005`, and a long text with a reference made with `HALF=1`.
+- **Qwen3.8** keeps the keys and values of its attention in half precision, where the published code keeps 32 bits. Compare it with `--mode exact --loose 0.005`, and a long text with a reference made with `HALF=1`.
 - **Qwen3.8**, letters with accents typed as two characters (a letter, then its accent) are not joined before the text is cut into tokens, as the official code does. Most keyboards and files write a single character.
 - **Qwen3.8**, calls to tools come out as plain text; the API does not turn them into `tool_calls`.
 - **Qwen3.8**, in block 1, the first push shown by the views holds the write of the table and that of the memory. `match` compares the two apart.

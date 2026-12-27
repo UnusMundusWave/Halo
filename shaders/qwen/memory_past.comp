@@ -1,0 +1,6 @@
+#version 460
+// Author: UnusMundusWave
+// The last rows of a batch, for the convolution of the next one.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F raw; F past; uint T, pos, rs; } p;
+void main() { const uint t = p.T - 1 - gl_WorkGroupID.y, c = gl_WorkGroupID.x * 64 + LANE; p.past.v[(p.pos + t & 7) * 10240 + c] = p.raw.v[t * p.rs + c]; }

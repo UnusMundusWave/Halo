@@ -114,6 +114,8 @@ Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [d
 
 Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
+On Qwen3.8 Flash Next, [Strata](https://github.com/Niko1221/Strata) reads long prompts faster and writes faster on three texts out of four; Halo reads short prompts faster: [same files, same questions](docs/RESULTS.md#against-strata).
+
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 
 ## Is it right?

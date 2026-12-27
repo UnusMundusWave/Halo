@@ -1,6 +1,9 @@
 #version 460
 // Author: UnusMundusWave
-// Hidden units of the shared expert: silu(first half) * second half.
+// Hidden units of the shared expert: silu(first half) * second half. `low_`: in half precision.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
 #include "c.glsl"
-layout(push_constant, scalar) uniform P { F a; F h; uint n; } p;
-void main() { const uint t = gl_WorkGroupID.y, i = gl_WorkGroupID.x * 64 + LANE; const float g = p.a.v[t * 2 * p.n + i]; p.h.v[t * p.n + i] = g / (1 + exp(-g)) * p.a.v[(t * 2 + 1) * p.n + i]; }
+layout(buffer_reference, scalar, buffer_reference_align = 2) writeonly buffer H { float16_t v[]; };
+layout(push_constant, scalar) uniform P { F a; F h; uint n, low_; } p;
+void main() { const uint t = gl_WorkGroupID.y, i = gl_WorkGroupID.x * 64 + LANE; const float g = p.a.v[t * 2 * p.n + i]; const float v = g / (1 + exp(-g)) * p.a.v[(t * 2 + 1) * p.n + i]; if (p.low_ != 0) H(p.h).v[t * p.n + i] = float16_t(v); else p.h.v[t * p.n + i] = v; }

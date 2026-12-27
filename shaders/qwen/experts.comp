@@ -1,0 +1,43 @@
+#version 460
+// Author: UnusMundusWave
+// Experts for a batch of tokens, one list per group. First pass: silu(gate x) * (up x), 128 rows. Second pass (DOWN): what they write, 256 rows.
+#define LX 128
+#include "c.glsl"
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
+layout(push_constant, scalar) uniform P { W4 w; W4 up; W4 x; H y; U lists; U sorted; uint R; U grid; } p;
+#define GRID p.grid
+#include "w16.glsl"
+const uint TN = 64, CB = 4, M = 4;
+shared uvec4 xt[2 * TN * 4];
+void main() {
+    tables(); const uint me = gl_LocalInvocationIndex, l = gl_SubgroupInvocationID & 15, NK = C / 32, q4 = gl_WorkGroupID.y * 4, e = p.lists.v[q4], first = p.lists.v[q4 + 1], nt = p.lists.v[q4 + 2], slot = p.lists.v[q4 + 3], nb = (nt + 15) / 16, half_ = me / TN, tn = me % TN; const bool on = tn < nt;
+#ifdef DOWN
+    const uint r0 = gl_WorkGroupID.x * 256 + gl_SubgroupID * 64, x0 = (slot + tn) * (C / 8) + half_ * 2; W4 from[M] = {p.w, p.w, p.w, p.w}; uint row[M]; [[unroll]] for (uint r = 0; r < M; r++) row[r] = r0 + r * 16 + l;
+#else
+    const uint r0 = gl_WorkGroupID.x * 128 + gl_SubgroupID * 32, x0 = on ? p.sorted.v[first + tn] / 10 * (C / 8) + half_ * 2 : 0; W4 from[M] = {p.w, p.w, p.up, p.up}; uint row[M]; [[unroll]] for (uint r = 0; r < M; r++) row[r] = r0 + (r & 1) * 16 + l;
+#endif
+    [[unroll]] for (uint r = 0; r < M; r++) row[r] = (e * (p.R / 64) + row[r] / 64) * 64 * ROW + row[r] % 64;
+    ACC acc[M * CB]; [[unroll]] for (uint i = 0; i < M * CB; i++) acc[i] = ACC(0.0); uvec4 w[M], s[M];
+    for (uint k = 0; k <= NK; k++) {
+        uvec4 v[2] = {uvec4(0), uvec4(0)}, wn[M]; if (k < NK) { if (on) { v[0] = p.x.v[x0 + k * 4]; v[1] = p.x.v[x0 + k * 4 + 1]; } [[unroll]] for (uint r = 0; r < M; r++) wn[r] = codes(from[r], row[r], k / 8, k % 8); }
+        if (k > 0) {
+            const uint j = k - 1, b = j & 1; if (j % 8 == 0) [[unroll]] for (uint r = 0; r < M; r++) [[unroll]] for (uint i = 0; i < 4; i++) s[r][i] = (j / 8 * 8 + i * 2) * 32 < C ? scale(from[r], row[r], j / 8, i) : 0;
+            f16vec2 z[M]; [[unroll]] for (uint r = 0; r < M; r++) z[r] = f16vec2(scales(s[r][j % 8 / 2], j & 1));
+            [[unroll]] for (uint q = 0; q < 2; q++) {
+                MA a[M]; [[unroll]] for (uint r = 0; r < M; r++) [[unroll]] for (uint i = 0; i < 8; i++) { const f16vec2 d = unpackFloat2x16(pairs[w[r][q * 2 + i / 4] >> i % 4 * 8 & 255u]) * z[r][q]; a[r][2 * i] = d.x; a[r][2 * i + 1] = d.y; }
+                [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) { MB x; coopMatLoad(x, xt, (b * 4 + q * 2) * TN + n * 32, 2, gl_CooperativeMatrixLayoutColumnMajor); [[unroll]] for (uint r = 0; r < M; r++) acc[r * CB + n] = coopMatMulAdd(a[r], x, acc[r * CB + n]); }
+            }
+        }
+        w = wn; if (k < NK) [[unroll]] for (uint i = 0; i < 2; i++) xt[(k & 1) * TN * 4 + me * 2 + i] = v[i]; barrier();
+    }
+    [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
+        coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> h;
+#ifdef DOWN
+        [[unroll]] for (uint r = 0; r < M; r++) { [[unroll]] for (uint i = 0; i < h.length(); i++) h[i] = float16_t(acc[r * CB + n][i]); coopMatStore(h, p.y.v, (slot + n * 16) * p.R + r0 + r * 16, p.R, gl_CooperativeMatrixLayoutColumnMajor); }
+#else
+        [[unroll]] for (uint r = 0; r < 2; r++) { [[unroll]] for (uint i = 0; i < h.length(); i++) { const float g = acc[r * CB + n][i]; h[i] = float16_t(g / (1 + exp(-g)) * acc[(r + 2) * CB + n][i]); } coopMatStore(h, p.y.v, (slot + n * 16) * p.R + r0 + r * 16, p.R, gl_CooperativeMatrixLayoutColumnMajor); }
+#endif
+    }
+}

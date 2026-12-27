@@ -39,7 +39,7 @@ using namespace halo;
 class Live : public Source {
 public:
     Live(const app::Options& o, std::function<void(const Job&, u64)> begins) : options_(o), file_(Gguf::open(o.model)), size_(sizeOf(file_)), tok(file_), chat(file_, tok), begins_(std::move(begins)),
-        host([this] { return openModel(Gguf::open(options_.model), {.context = options_.ctx, .batch = options_.ub, .layers = options_.layers, .exact = options_.exact, .drafts = options_.drafts > 0}, [this](usize i, usize n) { done_ = i; total_ = n; }); }, options_.drafts,
+        host([this] { return openModel(Gguf::open(options_.model), {.context = options_.ctx, .batch = options_.ub, .layers = options_.layers, .exact = options_.exact, .drafts = options_.drafts > 0, .draft = options_.draft}, [this](usize i, usize n) { done_ = i; total_ = n; }); }, options_.drafts,
              [this](const Job& j) { begins_(j, host.engine()->published()); }) {}
     Description describe() override {
         Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk", .chats = chat.answers()}; d.error = host.failure();

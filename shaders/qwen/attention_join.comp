@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// One head, one token: joins its parts, then its gate.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 y; V4 from; VW o; uint ys, parts; } p;
+void main() {
+    const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, at = (t * 24 + h) * p.parts * 65; float top = -1e38, sum = 0; for (uint i = 0; i < p.parts; i++) top = max(top, p.from.v[at + i * 65 + 64].x);
+    vec4 v = vec4(0); for (uint i = 0; i < p.parts; i++) { const vec2 z = p.from.v[at + i * 65 + 64].xy; const float k = exp(z.x - top); sum += k * z.y; v += k * p.from.v[at + i * 65 + LANE]; }
+    p.o.v[(t * 24 + h) * 64 + LANE] = v / sum / (1 + exp(-p.y.v[t * (p.ys / 4) + h * 128 + 64 + LANE]));
+}

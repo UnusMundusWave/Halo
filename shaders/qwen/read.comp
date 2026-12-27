@@ -1,15 +1,14 @@
 #version 460
 // Author: UnusMundusWave
-// What a part of the model reads: the mean of the four streams, each value through its gate. With `inject`: how strongly the part will write into each stream.
+// What a part of the model reads: the mean of the four streams, each value through its gate. With `inject`: how strongly the part will write into each stream (flags 1), to be summed over the groups of a token. In half precision too, from streams and gates in half precision (2). One group: 256 values.
 #include "c.glsl"
 layout(constant_id = 0) const uint D = 2560;
-layout(push_constant, scalar) uniform P { V4 n; V4 u; V4 inject; VW x; F strength; uint flags; } p;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 n; V4 u; V4 inject; VW x; VW strength; W2O h; uint flags; } p;
+vec4 of(V4 a, uint i) { if ((p.flags & 2) == 0) return a.v[i]; const uvec2 h = W2(a).v[i]; return vec4(unpackHalf2x16(h.x), unpackHalf2x16(h.y)); }
 void main() {
-    const uint t = gl_WorkGroupID.x, Q = D / 4; vec4 a = vec4(0);
-    for (uint i = LANE; i < Q; i += 64) {
-        vec4 m = vec4(0);
-        [[unroll]] for (uint s = 0; s < 4; s++) { const uint b = (t * 4 + s) * Q + i; const vec4 v = p.n.v[b]; m += v / (1 + exp(-p.u.v[b])); if (p.flags != 0) [[unroll]] for (uint r = 0; r < 4; r++) a[r] += dot(v, p.inject.v[(r * 4 + s) * Q + i]); }
-        p.x.v[t * Q + i] = m * 0.25;
-    }
-    if (p.flags != 0) { a = subgroupAdd(a); if (LANE < 4) p.strength.v[t * 4 + LANE] = 2 / (1 + exp(-0.25 * a[LANE])); }
+    const uint t = gl_WorkGroupID.y, Q = D / 4, i = gl_WorkGroupID.x * 64 + LANE; vec4 a = vec4(0), m = vec4(0);
+    [[unroll]] for (uint s = 0; s < 4; s++) { const uint b = (t * 4 + s) * Q + i; const vec4 v = of(p.n, b); m += v / (1 + exp(-of(p.u, b))); if ((p.flags & 1) != 0) [[unroll]] for (uint r = 0; r < 4; r++) a[r] += dot(v, p.inject.v[(r * 4 + s) * Q + i]); }
+    m *= 0.25; p.x.v[t * Q + i] = m; if ((p.flags & 2) != 0) p.h.v[t * Q + i] = uvec2(packHalf2x16(m.xy), packHalf2x16(m.zw));
+    if ((p.flags & 1) != 0) { a = subgroupAdd(a); if (LANE == 0) p.strength.v[t * (D / 256) + gl_WorkGroupID.x] = a; }
 }

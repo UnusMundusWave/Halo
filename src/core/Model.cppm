@@ -56,6 +56,8 @@ public:
     virtual void reset() = 0;
     /// Advances by `tokens`. Gives the logits of the last `nlog` tokens (0 to 4); empty when the filter is on.
     virtual std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) = 0;
+    /// All that the next steps will read.
+    virtual void expect(std::span<const u32>) {}
     /// The logits of the last token read, once more.
     virtual std::span<const float> again() = 0;
     /// Whole logits of position `i` of the last call.
@@ -65,6 +67,8 @@ public:
 
     // --- drafts and filter: a model without them keeps these answers
     virtual usize drafts() const { return 0; }
+    /// Writes fewer drafts than asked when it is not sure of them: nobody else has to choose how many.
+    virtual bool paced() const { return false; }
     virtual std::vector<u32> spec(u32, usize, Profile* = nullptr) { fail("this model writes no draft"); }
     virtual void accept(std::span<const u32>, usize) { fail("this model writes no draft"); }
     virtual bool filtered() const { return false; }

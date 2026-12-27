@@ -1,0 +1,7 @@
+#version 460
+// Author: UnusMundusWave
+// silu(sum of the pieces of a product / 4), in half precision.
+#include "c.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 x; W2O y; uint n, pieces, apart; } p;
+void main() { const uint i = gl_WorkGroupID.x * 64 + LANE; if (i >= p.n) return; vec4 v = vec4(0); for (uint k = 0; k < p.pieces; k++) v += p.x.v[k * p.apart + i]; v *= 0.25; v = v / (1 + exp(-v)); p.y.v[i] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }

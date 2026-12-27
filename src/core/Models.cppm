@@ -21,13 +21,13 @@ import halo.qwen;
 export namespace halo {
 
 /// What is asked of a model when it is opened; each one keeps what it has a use for.
-struct Wanted { usize context = 32768, batch = 2048, layers = ~usize{0}; bool exact = false, head = true, drafts = true; };
+struct Wanted { usize context = 32768, batch = 2048, layers = ~usize{0}; bool exact = false, head = true, drafts = true; std::string draft = {}; };
 using Progress = std::function<void(usize done, usize total)>;
 
 inline std::unique_ptr<Model> openModel(Gguf g, const Wanted& w, const Progress& progress) {
     const auto name = g.text("general.architecture");
     if (name == "gpt2") return std::make_unique<Gpt2>(g, w.context);
-    if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, std::min<usize>(w.batch, 128), w.layers}, progress);
+    if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, std::min<usize>(w.batch, 2048), w.layers, w.drafts ? w.draft : "", w.exact}, progress);
     ensure(name == "nemochonk", "Halo has no code for the architecture “{}”: gpt2, nemochonk or qwen4exp expected", name);
     return std::make_unique<Engine>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts}, progress);
 }
