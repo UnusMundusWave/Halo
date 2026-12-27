@@ -31,8 +31,8 @@ export namespace halo {
 
 /// What is watched; -1: nothing.
 struct ProbeLevels {
-    bool routes = false, norms = false, timings = false, lens = false, choices = false, path = false; int units = -1, gdp = -1, indexer = -1, latent = -1, threads = -1, flows = -1;
-    bool any() const { return routes || norms || timings || lens || choices || path || units >= 0 || gdp >= 0 || indexer >= 0 || latent >= 0 || threads >= 0 || flows >= 0; }
+    bool routes = false, norms = false, timings = false, lens = false, choices = false, path = false, pushes = false; int units = -1, gdp = -1, indexer = -1, latent = -1, threads = -1, flows = -1;
+    bool any() const { return routes || norms || timings || lens || choices || path || pushes || units >= 0 || gdp >= 0 || indexer >= 0 || latent >= 0 || threads >= 0 || flows >= 0; }
     bool operator==(const ProbeLevels&) const = default;
 };
 struct ProbeShape { usize blocks, ub; };
@@ -47,7 +47,7 @@ struct Thread { u32 pos; float weight; std::array<float, 3> along; };
 
 /// One step, as the reader receives it. Rows of tokens are in order; those from `accepted` on are drafts that the engine refused.
 struct Frame {
-    static constexpr usize UNITS = 32, EXPERT_UNITS = 8, LENS = 10, HEADS = 16, THREADS = 8;
+    static constexpr usize UNITS = 32, EXPERT_UNITS = 8, LENS = 10, HEADS = 16, THREADS = 8, PUSHES = 14;
     u64 seq = 0; usize pos = 0, t = 0, accepted = 0, layers = 0, blocks = 0, width = 3072, heads = HEADS, streams = 3; bool speculative = false; ProbeLevels levels; StepInfo info; std::vector<u32> tokens;
     std::vector<u32> experts; std::vector<float> weights; // [MoE layer][token][10]
     std::vector<float> norms;                             // [block][token][RMS of each stream, then the L2 norm]
@@ -60,6 +60,7 @@ struct Frame {
     std::vector<float> path;                              // of `lensToken`: [block][after the mixer, after the block][3072], normalised as the head reads them
     std::vector<float> flows;                             // of `lensToken`: [flow][3072], as they are
     std::vector<Thread> threads;                          // of `lensToken`: [head][8]
+    std::vector<Unit> pushes; std::vector<float> pushed;  // of `lensToken`: [block][14] the units that write the most and the length each one adds; [block] the sum of all these lengths
 };
 
 class Probe {

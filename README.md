@@ -8,7 +8,7 @@
 
 The engine turned out to be very fast: on the machine it was written for, it reads and writes about twice as fast as llama.cpp ([speed](#speed)). Speeds from other machines are welcome: [issue #4](https://github.com/UnusMundusWave/Halo/issues/4).
 
-Halo runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, sixteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
+Halo runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, nineteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
 
 Halo also computes GPT-2 and Qwen3.8 Flash Next, with a probe after every write in the state: [how a model enters](docs/MODELS.md).
 
@@ -59,6 +59,7 @@ The window opens. An API that speaks the OpenAI and Anthropic formats answers on
 | `halo-mistral plan` | what each block writes, and where the probes read |
 | `halo-mistral match --ref file` | does Halo compute the model as its published code does? |
 | `halo-mistral galaxy`, `districts`, `meaning` | the figures behind the views |
+| `halo-mistral lab` | two experiments: mix two memories, silence experts |
 
 ## Build
 
@@ -86,12 +87,15 @@ The engine core and its tests also build on Linux with Clang and `HALO_UI=OFF` (
 
 - **Crossroads**: where the model hesitated, and what it would have written with another word.
 - **Race** and **Well**: the ten likeliest words after each block.
+- **Strands**: each word of the answer as a line that crosses zero where the word takes the lead for good.
+- **Two roads**: the model writes twice from the same place, after two different words. Do the two texts part inside it, more than by chance?
 - **Duel**: the two best words, and which half-blocks pushed for one or the other.
 
 **The machine at work**
 
 - **Routes**: the ten experts chosen out of 512 in each of the 28 layers.
 - **Districts**: do experts specialise by kind of text? The view measures it, and checks it on other texts.
+- **Accordion**: the blocks as pages, and on each page the neurons or the experts lit by the word.
 - **Drafts**: speculative decoding, guess by guess.
 - **Engine**, **Norms**, **Activations**: time of each stage, size of each addition, most active units.
 

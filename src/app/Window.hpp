@@ -27,6 +27,7 @@ struct Steps {
     std::vector<std::uint32_t> refused;    // [draft refused] step of this message, place in its cycle, word
     std::vector<std::uint32_t> lensTokens; // [step with a lens] run, position
     std::vector<std::uint32_t> lensIds; std::vector<float> lensValues;             // [step with a lens][block][5]
+    std::vector<std::uint32_t> pushTokens, pushIds; std::vector<float> pushValues; // [step] run, position; [step][block][14] units that write the most; [step][block][14 lengths, then the sum over every unit]
 };
 struct Text { std::uint32_t run = 0; std::vector<std::uint32_t> positions; std::vector<std::uint8_t> kinds; std::vector<std::string> pieces; }; // kinds: 0 answer, 1 reasoning
 struct Cloud { std::vector<std::uint32_t> head; std::vector<std::uint32_t> tokens; std::vector<float> points, shares; };                        // head: version, block, frozen; tokens: [point] run, position, id
@@ -62,6 +63,9 @@ struct Calls {
     std::function<std::string()> districts;                        // JSON: domains and figures
     std::function<std::vector<float>()> shares;                    // [domain][layer][512] part of the use of each expert
     std::function<std::string(std::uint32_t run, std::uint32_t position, std::uint32_t word, std::uint32_t count)> branch; // another word after this token: the number of the branch, or "error: …"
+    std::function<std::string(std::uint32_t run, std::uint32_t position, const std::vector<std::uint32_t>& words, std::uint32_t count)> roads; // two texts from the same place, one per word: the number of the pair, or "error: …"
+    std::function<std::vector<float>()> parting;                   // the last pair compared: pair, writes, words of each road, then the fields of halo::Parting; empty while it is written
+    std::function<std::vector<float>()> maps;                      // the units of every block on two axes: blocks, units, then for each block its number, the share the axes keep, and [unit][2]; empty while they are computed
     std::function<std::string()> galaxy;                           // JSON: its words, themes, pairs and series
     std::function<std::vector<float>(std::uint32_t kind, std::uint32_t index)> shot; // a view: see Galaxy::shot
     std::function<std::string(const std::vector<float>& strengths)> steer;

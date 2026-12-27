@@ -43,6 +43,9 @@ template <typename A> app::Pages join(A& a, const app::Calls& c) {
     a.cppFunction("halo.districts", [c] { return c.districts(); });
     a.cppFunction("halo.shares", [c] { return c.shares(); });
     a.cppFunction("halo.branch", [c](std::uint32_t run, std::uint32_t position, std::uint32_t word, std::uint32_t count) { return c.branch(run, position, word, count); });
+    a.cppFunction("halo.roads", [c](std::uint32_t run, std::uint32_t position, const std::vector<std::uint32_t>& words, std::uint32_t count) { return c.roads(run, position, words, count); });
+    a.cppFunction("halo.parting", [c] { return c.parting(); });
+    a.cppFunction("halo.maps", [c] { return c.maps(); });
     a.cppFunction("halo.galaxy", [c] { return c.galaxy(); });
     a.cppFunction("halo.shot", [c](std::uint32_t kind, std::uint32_t index) { return c.shot(kind, index); });
     a.cppFunction("halo.steer", [c](const std::vector<float>& strengths) { return c.steer(strengths); });
@@ -52,7 +55,7 @@ template <typename A> app::Pages join(A& a, const app::Calls& c) {
     p.status = [f = a.broadcast("haloPage.onStatus")](const std::string& s) { f(s); };
     p.event = [f = a.broadcast("haloPage.onEvent")](const std::string& s) { f(s); };
     p.text = [f = a.broadcast("haloPage.onText")](const app::Text& t) { f(t.run, t.positions, t.kinds, t.pieces); };
-    p.steps = [f = a.broadcast("haloPage.onSteps", latest)](const app::Steps& s) { f(s.head, s.tokens, s.steps, s.experts, s.weights, s.norms, s.stages, s.times, s.unitIds, s.unitValues, s.expertUnitIds, s.expertUnitValues, s.gdp, s.kept, s.choiceTokens, s.choiceIds, s.choiceValues, s.refused, s.lensTokens, s.lensIds, s.lensValues); };
+    p.steps = [f = a.broadcast("haloPage.onSteps", latest)](const app::Steps& s) { f(s.head, s.tokens, s.steps, s.experts, s.weights, s.norms, s.stages, s.times, s.unitIds, s.unitValues, s.expertUnitIds, s.expertUnitValues, s.gdp, s.kept, s.choiceTokens, s.choiceIds, s.choiceValues, s.refused, s.lensTokens, s.lensIds, s.lensValues, s.pushTokens, s.pushIds, s.pushValues); };
     p.cloud = [f = a.broadcast("haloPage.onCloud", latest)](const app::Cloud& s) { f(s.head, s.tokens, s.points, s.shares); };
     p.paths = [f = a.broadcast("haloPage.onPaths", latest)](const app::Paths& s) { f(s.head, s.tokens, s.jumps, s.comet, s.own, s.share, s.goals, s.places, s.pulls, s.needles, s.field, s.threadTokens, s.sources, s.threads); };
     p.thoughts = [f = a.broadcast("haloPage.onThoughts", latest)](const app::Thoughts& s) { f(s.head, s.points, s.nearest, s.closeness); };

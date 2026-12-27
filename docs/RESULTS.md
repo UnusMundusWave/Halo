@@ -130,6 +130,34 @@ Specialised experts: Code 1,508, Mathematics 1,138, Law 829, French 595, Cooking
 
 Two texts of each kind are few. "Kind of text" also means vocabulary and layout: this does not say that an expert *knows* law.
 
+## What does each memory keep?
+
+`halo-mistral lab`, 26 December 2026. NemoChonk Nano has two memories: that of its attention, and a recurrent one. The model reads a text ("The code is 4172. From now on, answer in French.") and a second one, with another code and another language. It is then given the attention memory of one and the recurrent memory of the other, and asked for the code. 12 pairs, no draft, always the likeliest word.
+
+| Memories given | Code of the attention memory | Code of the recurrent memory | Language of the attention memory | Language of the recurrent memory |
+|---|---|---|---|---|
+| Attention of the first, recurrent of the second | 12 out of 12 | 0 | 2 | 10 |
+| Attention of the second, recurrent of the first | 12 out of 12 | 0 | 3 | 9 |
+| Attention of the first, recurrent left empty | 12 out of 12 | | 2 | |
+
+- With both memories of the same text, the code and the language are right 12 times out of 12, for each of the two texts.
+- The five answers whose language does not follow the recurrent memory are in English, in pairs where one of the texts asks for English. With no recurrent memory, the model always answers in English.
+- Short texts, one kind of fact, one kind of instruction, one model: this does not say that every fact is in one memory and every instruction in the other.
+
+## Do a few experts hold the model together?
+
+`halo-mistral lab`, 26 December 2026. The 14,336 experts are listened to over 789 tokens, then some of them are silenced: the router takes the next ones instead. Mean surprise on other texts, in nats per token; lower is better.
+
+| Silenced | The loudest | The most called | By chance, same layers, two draws |
+|---|---|---|---|
+| 0 | 1.437 | 1.437 | 1.437 |
+| 3 | 1.437 | 1.451 | 1.437 and 1.437 |
+| 10 | 1.437 | 1.467 | 1.443 and 1.443 |
+| 30 | 1.444 | 1.519 | 1.434 and 1.441 |
+| 100 | 1.459 | 1.591 | 1.448 and 1.439 |
+
+No small group found this way: the text written afterwards stays correct in every trial. Silencing the most called costs more than chance, as expected, since they serve more often. "Loudest" is the largest value written; another choice could find other experts.
+
 ## Limits
 
 - One model, one machine. Nothing was checked elsewhere.

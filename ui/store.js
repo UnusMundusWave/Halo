@@ -1,12 +1,12 @@
 // Author: UnusMundusWave
 // What the page keeps of the measurements: the last tokens in flat arrays, and per run what its experts did. Memory only.
-export const CAP = 8192, LENS = 10, THREADS = 8;
+export const CAP = 8192, LENS = 10, THREADS = 8, PUSHES = 14;
 /// The shape of the model, given by C++ when it is ready. STREAMS: its residual streams; HEADS: those of its attention.
 export let PER = 10, EXPERTS = 512, VOCABULARY = 262144, STREAMS = 3, HEADS = 16;
 export const store = {
     layers: 28, blocks: 40, kinds: [], units_: [], probes: new Set(), meaning: true, count: 0, visible: 0, chosen: -1, missed: 0, lost: 0, last: 0,
     run: new Uint32Array(CAP), pos: new Uint32Array(CAP), id: new Uint32Array(CAP), measured: new Uint8Array(CAP), steered: new Uint8Array(CAP), steering: false, experts: null, weights: null, norms: null,
-    runs: new Map(), lens: new Map(), steps: [], units: null, expertUnits: null, gdp: null, kept: null, rain: [], cloud: null, where: new Map(), paths: new Map(), threads: new Map(), choices: new Map(), cycles: [], walked: -1,
+    runs: new Map(), lens: new Map(), steps: [], units: null, expertUnits: null, gdp: null, kept: null, rain: [], cloud: null, where: new Map(), paths: new Map(), threads: new Map(), choices: new Map(), pushes: new Map(), cycles: [], walked: -1,
 };
 const words = new Map(), wanted = new Set(); let asking = false, ask = null, ahead = VOCABULARY;
 /// Grows each time words arrive: a list drawn before that must be drawn again.
@@ -34,7 +34,7 @@ export function shape(d) {
     store.kinds = kinds; store.blocks = kinds.length; store.moe = kinds.flatMap((k, i) => k < 2 ? [i] : []); store.layers = store.moe.length;
     store.experts = new Uint16Array(CAP * store.layers * PER).fill(0xffff); store.weights = new Float32Array(CAP * store.layers * PER); store.norms = new Float32Array(CAP * store.blocks * (STREAMS + 1)); forget();
 }
-export function forget() { Object.assign(store, { count: 0, visible: 0, chosen: -1, units: null, expertUnits: null, gdp: null, kept: null, cloud: null, walked: -1 }); store.paths.clear(); store.threads.clear(); store.choices.clear(); store.cycles.length = 0; store.runs.clear(); store.lens.clear(); store.where.clear(); store.steps.length = store.rain.length = 0; }
+export function forget() { Object.assign(store, { count: 0, visible: 0, chosen: -1, units: null, expertUnits: null, gdp: null, kept: null, cloud: null, walked: -1 }); store.paths.clear(); store.threads.clear(); store.choices.clear(); store.pushes.clear(); store.cycles.length = 0; store.runs.clear(); store.lens.clear(); store.where.clear(); store.steps.length = store.rain.length = 0; }
 export const slot = i => i % CAP;
 /// Index of the first token still kept.
 export const oldest = () => Math.max(0, store.count - CAP);
@@ -51,7 +51,7 @@ export const normsOf = i => store.norms.subarray(slot(i) * store.blocks * (STREA
 export const ROUTES = 1, NORMS = 2;
 export const has = (i, what) => known(i) && (store.measured[slot(i)] & what) !== 0;
 
-export function onSteps(head, tokens, steps, experts, weights, norms, stages, times, unitIds, unitValues, expertUnitIds, expertUnitValues, gdp, kept, choiceTokens, choiceIds, choiceValues, refused, lensTokens, lensIds, lensValues) {
+export function onSteps(head, tokens, steps, experts, weights, norms, stages, times, unitIds, unitValues, expertUnitIds, expertUnitValues, gdp, kept, choiceTokens, choiceIds, choiceValues, refused, lensTokens, lensIds, lensValues, pushTokens, pushIds, pushValues) {
     const [number, lost, layers, blocks, n, m] = head; if (!store.experts || layers !== store.layers || blocks !== store.blocks) return;
     if (store.last && number > store.last + 1) store.missed += number - store.last - 1; store.last = number; store.lost = lost; const e = layers * PER, b = blocks * (STREAMS + 1);
     for (let k = 0; k < n; ++k) {
@@ -64,7 +64,8 @@ export function onSteps(head, tokens, steps, experts, weights, norms, stages, ti
     if (gdp.length) store.gdp = { token: last, values: gdp }; store.kept = kept.length ? { token: last, positions: kept } : null;
     for (let k = 0; k < choiceTokens.length / 2; ++k) { const i = indexOf(choiceTokens[k * 2], choiceTokens[k * 2 + 1]); if (i >= 0) store.choices.set(i, { ids: choiceIds.slice(k * LENS, (k + 1) * LENS), values: choiceValues.slice(k * LENS, (k + 1) * LENS) }); } while (store.choices.size > 6000) store.choices.delete(store.choices.keys().next().value);
     for (let k = 0; k < m; ++k) { const o = k * 9; if (steps[o + 4] !== 1) continue; const no = []; for (let q = 0; q < refused.length; q += 3) if (refused[q] === k) no.push(refused[q + 2]); store.cycles.push({ run: steps[o], pos: steps[o + 1], read: steps[o + 2], kept: steps[o + 3], refused: no, ms: times.slice(k * w, (k + 1) * w).reduce((a, x) => a + x, 0), at: now }); } if (store.cycles.length > 1500) store.cycles.splice(0, store.cycles.length - 1500);
-    for (let k = 0; k < lensTokens.length / 2; ++k) { const i = indexOf(lensTokens[k * 2], lensTokens[k * 2 + 1]), z = blocks * LENS; if (i >= 0) store.lens.set(i, { ids: lensIds.slice(k * z, (k + 1) * z), values: lensValues.slice(k * z, (k + 1) * z) }); } while (store.lens.size > 3000) store.lens.delete(store.lens.keys().next().value); if (late.length) settle();
+    for (let k = 0; k < lensTokens.length / 2; ++k) { const i = indexOf(lensTokens[k * 2], lensTokens[k * 2 + 1]), z = blocks * LENS; if (i >= 0) store.lens.set(i, { ids: lensIds.slice(k * z, (k + 1) * z), values: lensValues.slice(k * z, (k + 1) * z) }); } while (store.lens.size > 3000) store.lens.delete(store.lens.keys().next().value);
+    for (let k = 0; k < pushTokens.length / 2; ++k) { const i = indexOf(pushTokens[k * 2], pushTokens[k * 2 + 1]), z = blocks * PUSHES, y = blocks * (PUSHES + 1); if (i >= 0) store.pushes.set(i, { ids: pushIds.slice(k * z, (k + 1) * z), values: pushValues.slice(k * y, (k + 1) * y) }); } while (store.pushes.size > 3000) store.pushes.delete(store.pushes.keys().next().value); if (late.length) settle();
 }
 export function onCloud(head, tokens, points, shares) { store.cloud = { version: head[0], block: head[1], frozen: head[2] === 1, tokens, points, shares, count: tokens.length / 3 }; }
 /// Steps arrive in another message than their tokens: what comes first waits for the other in `late`.

@@ -3,6 +3,7 @@
 // Halo — models: the architecture named in the file decides who computes it. A new model adds one line here; docs/MODELS.md tells the rest.
 module;
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <functional>
 #include <memory>
@@ -36,6 +37,13 @@ inline Size sizeOf(const Gguf& g) { const auto& t = g.t("token_embd.weight"); re
 
 /// Row of the head: the direction of a word. A file without a head uses the words themselves for it.
 inline std::vector<float> wordOf(const Gguf& g, u32 id) { return g.rows(g.t(g.has("output.weight") ? "output.weight" : "token_embd.weight"), id, 1); }
+
+/// The units of a block, one direction of length 1 each: what a neuron writes in the state or, in a block with experts, what the router looks for before it calls one.
+inline std::vector<float> patternsOf(const Gguf& g, usize block) {
+    const usize D = sizeOf(g).width; const auto router = std::format("blk.{}.ffn_gate_inp.weight", block), down = std::format("blk.{}.ffn_down.weight", block); std::vector<float> o;
+    if (g.has(router)) o = g.all(router); else if (g.has(down) && g.text("general.architecture") == "gpt2") { const auto w = g.all(down); const usize n = w.size() / D; o.resize(w.size()); for (usize r = 0; r < D; ++r) for (usize k = 0; k < n; ++k) o[k * D + r] = w[r * n + k]; }
+    for (usize k = 0; k + D <= o.size(); k += D) { double s = 0; for (usize i = 0; i < D; ++i) s += static_cast<double>(o[k + i]) * o[k + i]; if (s > 0) for (usize i = 0; i < D; ++i) o[k + i] = static_cast<float>(o[k + i] / std::sqrt(s)); } return o;
+}
 
 /// How the answers of the API name the model.
 inline std::string idOf(const Gguf& g) { const auto name = g.text("general.architecture"); return name == "gpt2" ? "gpt2" : name == "qwen4exp" ? "qwen3.8-flash-next" : "mistral-5-nano"; }

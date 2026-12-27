@@ -43,6 +43,20 @@ describe("the views of the Halo page", () => {
         haloView.show(15); await ask("Duel"); const v = haloView.views[15]; await until("a duel", () => v.seen()); const d = v.seen(), p = haloView.store.paths.get(d.i); expect(d.push.length).toBe(80); expect(d.push.reduce((a, x) => a + x, 0)).toBeCloseTo(d.gap[79], 2); expect(d.gap[79]).toBeCloseTo(p.pulls[79] - p.pulls[159], 3); expect(d.a).toBe(p.goals[0]); await until("the bars", () => v.root.querySelectorAll(".pull").length === 4); await until("end", () => !id("send").hidden);
     });
 
+    it("follows how far each word is ahead of its rivals", async () => {
+        haloView.show(16); await ask("Strands"); const v = haloView.views[16]; await until("end", () => !id("send").hidden); await until("strands", () => v.seen()); const { strandOf } = await import("/strands.js"), store = haloView.store, s = v.seen(), p = store.paths.get(s.i), n = p.goals.length, w = p.pulls.length / n, k = p.goals.indexOf(s.id); expect(k).toBeGreaterThanOrEqual(0);
+        for (let h = 0; h < w; ++h) { let best = -Infinity; for (let r = 0; r < n; ++r) if (r !== k) best = Math.max(best, p.pulls[r * w + h]); expect(s.y[h]).toBeCloseTo(p.pulls[k * w + h] - best, 3); } if (s.lead >= 0) { for (let h = s.lead; h < w; ++h) expect(s.y[h]).toBeGreaterThan(0); if (s.lead > 0) expect(s.y[s.lead - 1]).not.toBeGreaterThan(0); } else expect(s.y[w - 1]).not.toBeGreaterThan(0); expect(strandOf(p, -1)).toBeFalsy();
+    });
+
+    it("writes the two roads that leave one place, and compares them with chance", async () => {
+        haloView.show(17); await ask("Two roads"); const v = haloView.views[17]; await until("end", () => !id("send").hidden); await until("close calls", () => v.seen().calls.length > 0); const x = v.seen().calls[0]; await v.write(x); await until("the comparison", () => v.seen().pair?.data || v.seen().pair?.error, 30000); const p = v.seen().pair; expect(p.error).toBe("");
+        expect(p.words.map(w => w[0].id)).toEqual([x.id, x.other]); expect(p.words.every(w => w.length >= 3)).toBeTrue(); expect(new Set(p.runs).size).toBe(2); await until("both texts and the graph", () => v.root.querySelectorAll(".road").length >= 2 && v.root.querySelector("canvas")); expect(v.table().rows.length).toBeGreaterThan(3); expect(v.root.innerText).not.toMatch(/undefined|NaN/);
+    });
+
+    it("opens the book at a page, with what the model used most on it", async () => {
+        haloView.show(18); await ask("Pages"); const v = haloView.views[18]; await until("end", () => !id("send").hidden); await until("the pages", () => v.seen().maps && v.seen().head, 30000); v.turnTo(3); await until("the page", () => v.seen().page === 3 && v.table().rows.length > 3); expect(v.seen().maps.count).toBeGreaterThan(3); expect(v.seen().maps.kept.every(x => x > 0 && x <= 1)).toBeTrue(); expect(v.root.innerText).not.toMatch(/undefined|NaN/);
+    });
+
     it("draws the hesitations as crossroads, and takes another road on demand", async () => {
         haloView.show(12); await ask("Roads"); const v = haloView.views[12]; await until("end", () => !id("send").hidden); await until("a fork", () => v.seen().road.some(x => x.o > 1.6 && x.others.length)); const road = v.seen().road, k = road.findIndex(x => x.o > 1.6 && x.others.length), x = road[k]; expect(x.others.every(o => o[0] !== x.id && o[1] > 0.04)).toBeTrue();
         await v.take({ i: x.i, id: x.others[0][0], k }); await until("the other road", () => v.seen().branch.over); expect(v.seen().branch.error).toBe(""); await until("its words", () => v.seen().branch.words.length > 10); expect(v.seen().road[k].i).toBe(x.i); await until("its text", () => v.root.querySelector(".whatif p").textContent.length > 20); expect(v.root.querySelector(".whatif").hidden).toBeFalse(); expect(id("send").hidden).toBeFalse();
