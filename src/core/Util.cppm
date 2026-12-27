@@ -33,8 +33,13 @@ template <typename... A> void ensure(bool ok, std::format_string<A...> f, A&&...
 constexpr usize ceilDiv(usize a, usize b) { return (a + b - 1) / b; }
 constexpr usize roundUp(usize a, usize b) { return ceilDiv(a, b) * b; }
 
+#ifdef _WIN32
 inline bool hasEnv(const char* name) { char b[2]; usize n = 0; return getenv_s(&n, nullptr, 0, name) == 0 && n > 0 && ((void)b, true); }
 inline std::string env(const char* name) { usize n = 0; getenv_s(&n, nullptr, 0, name); if (n == 0) return {}; std::string s(n, '\0'); getenv_s(&n, s.data(), s.size(), name); s.resize(n - 1); return s; }
+#else
+inline bool hasEnv(const char* name) { const char* v = std::getenv(name); return v != nullptr && *v != '\0'; }
+inline std::string env(const char* name) { const char* v = std::getenv(name); return v ? std::string(v) : std::string{}; }
+#endif
 
 template <typename T> std::span<const u8> bytesOf(std::span<const T> v) { return {reinterpret_cast<const u8*>(v.data()), v.size_bytes()}; }
 template <typename T> std::span<const u8> bytesOf(const std::vector<T>& v) { return bytesOf(std::span<const T>(v)); }

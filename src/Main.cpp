@@ -6,13 +6,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fcntl.h>
 #include <filesystem>
 #include <format>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#ifdef _WIN32
 #include <io.h>
+#include <windows.h>
+#endif
 #include <map>
 #include <memory>
 #include <numeric>
@@ -21,7 +25,6 @@
 #include <span>
 #include <string>
 #include <vector>
-#include <windows.h>
 #include "app/App.hpp"
 import halo.util;
 import halo.gguf;
@@ -231,6 +234,8 @@ int run(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
     SetConsoleOutputCP(CP_UTF8); _setmode(_fileno(stdout), _O_BINARY); _setmode(_fileno(stderr), _O_BINARY);
+#endif
     try { return run(argc, argv); } catch (const std::exception& e) { std::fflush(stdout); std::println(stderr, "Error: {}", e.what()); return 1; }
 }

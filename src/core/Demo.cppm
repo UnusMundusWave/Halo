@@ -22,6 +22,7 @@ module;
 #include <vector>
 export module halo.demo;
 import halo.util;
+import halo.tokenizer;
 import halo.json;
 import halo.engine;
 import halo.session;
