@@ -25,6 +25,7 @@ struct Job {
     std::vector<u32> prompt; usize max = 1 << 20; Sampling sampling; u32 eos = ~0u; Thought thought;
     std::function<void()> started; std::function<bool(u32)> token; std::function<void(const Stats&, const std::string& error)> done; // on the engine thread: they must return at once
     std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false); bool fromPage = false;
+    bool plain = false; // written word by word, without drafts: every word is then measured
     std::function<void(Model&)> task; // instead of a generation: something else to do with the engine alone; the conversation is forgotten
 };
 
@@ -65,7 +66,7 @@ private:
         const auto push = [&](bool page) { std::shared_ptr<const Push> p; if (page) { const std::scoped_lock l(m_); p = push_; } if (p == applied_) return; if (p) engine_->steer(p->block, p->v, 1); else engine_->straight(); applied_ = std::move(p); };
         while (!stop.stop_requested()) {
             std::optional<Job> j; { std::unique_lock l(m_); wake_.wait(l, [&] { return stop.stop_requested() || !jobs_.empty() || wanted_ || !soon_.empty(); }); if (stop.stop_requested()) return; if (!jobs_.empty()) { j = std::move(jobs_.front()); jobs_.pop_front(); running_ = j->cancelled; } }
-            probes(); if (!j) continue; if (const usize d = drafts_; d <= 3) s.drafts = std::min(d, drafts); Stats st; std::string error; const auto off = j->cancelled;
+            probes(); if (!j) continue; s.drafts = j->plain ? 0 : std::min(drafts_.load(), drafts); Stats st; std::string error; const auto off = j->cancelled;
             if (j->task) { push(false); try { if (!*off) j->task(*engine_); } catch (const std::exception& e) { error = e.what(); } s.forget(); engine_->look(levels_); { const std::scoped_lock l(m_); running_.reset(); } j->done(st, error); continue; }
             push(j->fromPage); s.between = [&] { probes(); push(j->fromPage); return !*off; };
             try { if (*off) st.stop = "abort"; else { if (begins_) begins_(*j); if (j->started) j->started(); st = s.run(j->prompt, j->max, j->sampling, j->eos, nullptr, [&](u32 t) { return j->token(t) && !*off; }, j->thought); } } catch (const std::exception& e) { error = e.what(); s.forget(); }

@@ -13,6 +13,7 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <source_location>
 #include <stdexcept>
 #include <set>
@@ -38,6 +39,8 @@ import halo.sense;
 import halo.galaxy;
 import halo.districts;
 import halo.demo;
+import halo.roads;
+import halo.lab;
 import halo.pca;
 import halo.feed;
 
@@ -190,6 +193,35 @@ const Scenario districts{"The kinds of text and the experts", [] {
         then("each of these experts goes to its kind, and the second texts confirm it", [&] { const auto& s = d.shares(); const usize n = 2 * Districts::EXPERTS; expect(s.size() == Districts::COUNT * n, "one share per kind and expert"); bool ok = true; for (usize e = 0; e < n; ++e) { double t = 0; for (usize q = 0; q < Districts::COUNT; ++q) t += s[q * n + e]; ok &= std::abs(t - 1) < 1e-4; } expect(ok, "the shares add up to one"); expect(s[2 * n + 45] > .5f && s[2 * n + Districts::EXPERTS + 45] > .5f, "expert 45 belongs to the third kind, in both layers"); expect(s[2 * n + 400] < .2f, "an expert never used belongs to nobody"); expect(d.named() == Districts::COUNT && d.holds() > .9f, "all recognised"); });
         then("second texts that disagree are said so", [&] { expect(no.named() == 0 && no.holds() < .2f, "nothing is recognised"); });
         then("incomplete routes are refused", [&] { expect(throws([] { Districts x(2); x.take(0, 9, std::vector<u32>(10), std::vector<float>(10)); }), "too short"); });
+    });
+}};
+
+const Scenario roads{"Two texts that leave the same place", [] {
+    // 12 and 9 words, 3 writes, 32 numbers: chance alone, then two groups that part at the last write
+    const auto made = [](float apart, u32 seed = 7) { std::mt19937 r(seed); std::normal_distribution<float> n; std::vector<float> s; for (usize i = 0; i < 21; ++i) for (usize w = 0; w < 3; ++w) { std::vector<float> x(32); double l = 0; for (usize k = 0; k < 32; ++k) { x[k] = n(r) + (w == 2 && k == 5 ? (i < 12 ? apart : -apart) : 0.f); l += x[k] * x[k]; } for (const float v : x) s.push_back(v / static_cast<float>(std::sqrt(l))); } return s; };
+    given("two groups of words that part at the last write only", [&] {
+        const auto states = made(6); const auto p = part(states, 32, 3, 12, 9);
+        then("only the last write leaves chance", [&] { expect(p.gap[2] > p.high[2] && p.right[2] == 1.f, "all on their own side"); expect(p.gap[0] < p.high[0] * 1.2f && p.right[0] < .8f, "nothing before"); });
+        then("the first road is above zero, the second one below", [&] { bool ok = true; for (usize i = 0; i < 21; ++i) ok &= (p.along[2 * 21 + i] > 0) == (i < 12); expect(ok, "sides"); });
+        then("the place of a word is computed without it, nor its twin", [&] { // by hand, for the first word of the first road and the last write; its twin is word 12
+            std::vector<double> ma(32), mb(32); for (usize i = 1; i < 21; ++i) if (i != 12) for (usize k = 0; k < 32; ++k) (i < 12 ? ma : mb)[k] += states[(i * 3 + 2) * 32 + k] / (i < 12 ? 11. : 8.); double d = 0, s = 0; for (usize k = 0; k < 32; ++k) { const double v = ma[k] - mb[k]; d += v * v; s += (states[2 * 32 + k] - (ma[k] + mb[k]) / 2) * v; } expect(std::abs(s / std::sqrt(d) - p.along[2 * 21]) < 1e-4, std::format("{:.5f} by hand, {:.5f}", s / std::sqrt(d), p.along[2 * 21]));
+        });
+    });
+    given("words drawn from one group", [&] {
+        usize out = 0; bool band = true; for (u32 seed = 0; seed < 100; ++seed) { const auto p = part(made(0, seed), 32, 3, 12, 9, 200); for (usize w = 0; w < 3; ++w) { out += p.gap[w] > p.high[w]; band &= p.low[w] < p.mid[w] && p.mid[w] < p.high[w]; } }
+        then("the gap leaves the band about once in twenty, as it should", [&] { expect(out >= 5 && out <= 27, std::to_string(out) + " writes out of 300"); expect(band, "the band of chance"); });
+        then("two roads that meet again are drawn at the same place", [&] {
+            const auto one = made(0); constexpr usize S = 32 * 3; std::vector<float> both(one.begin(), one.begin() + 10 * S); both.insert(both.end(), one.begin(), one.begin() + 10 * S); std::mt19937 r(5); std::normal_distribution<float> small(0, 0.01f); for (float& x : both) x += small(r);
+            const auto p = part(both, 32, 3, 10, 10); for (usize w = 0; w < 3; ++w) { float first = 0, second = 0; for (usize i = 0; i < 10; ++i) { first += p.along[w * 20 + i] / 10; second += p.along[w * 20 + 10 + i] / 10; } expect(std::abs(first - second) < 0.05f, "the same place"); expect(p.gap[w] < p.low[w], "closer than chance"); expect(p.right[w] > 0.2f && p.right[w] < 0.8f, "no side"); }
+        });
+        then("too few words are refused", [&] { expect(throws([&] { part(made(0), 32, 3, 2, 19); }), "two words"); });
+    });
+}};
+
+const Scenario lab{"The language of an answer", [] {
+    given("short sentences in six languages", [&] {
+        const std::pair<const char*, int> said[] = {{"Le code est 4172.", 0}, {"Der Code lautet 8365.", 1}, {"El código es 5914.", 2}, {"Il codice è 2703.", 3}, {"O código é 7604.", 4}, {"The code is 6237.", 5}, {"4172", -1}, {"", -1}};
+        then("each one is told, and a bare number is not", [&] { for (const auto& [s, k] : said) expect(tongueOf(s) == k, s); });
     });
 }};
 

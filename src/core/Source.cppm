@@ -28,7 +28,7 @@ export namespace halo {
 struct Description {
     bool simulated = false, ready = false; std::string model, device, formats, error; usize ctx = 0, drafts = 0, done = 0, total = 0; double gib = 0;
     std::vector<u32> kinds; // of each block: see Plan::kind
-    usize width = 3072, words = 262144, experts = 512, chosen = 10, heads = 16, streams = 3; Signs signs; std::string memory = "GDP"; std::string probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"; std::vector<u32> units; bool meaning = true; // `meaning`: its directions can be studied and steered
+    usize width = 3072, words = 262144, experts = 512, chosen = 10, heads = 16, streams = 3; Signs signs; std::string memory = "GDP"; std::string probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"; std::vector<u32> units; bool meaning = true, chats = true; // `meaning`: its directions can be studied and steered; `chats`: it answers, rather than only going on with a text
 };
 
 class Source {
@@ -51,6 +51,8 @@ public:
     virtual void stars(usize block, std::function<void(usize, usize)> progress, std::function<void(std::shared_ptr<const Galaxy>, const std::string& error)> done) = 0;
     /// Reads the texts of the domains; same rules.
     virtual void domains(std::function<void(usize, usize)> progress, std::function<void(std::shared_ptr<const Districts>, const std::string& error)> done) = 0;
+    /// What tells the units of a block apart, one direction each: what a neuron writes, or what the router looks for before it calls an expert. Empty: this block has none.
+    virtual std::vector<float> patterns(usize block) = 0;
     virtual void steer(usize block, std::vector<float> flows) = 0;  // [3][3072] added after a block; empty: nothing
     virtual void aim(usize block, std::vector<float> directions) = 0; // [3][3072]: what the attention probe of this block measures along
 };
@@ -59,7 +61,7 @@ public:
 inline ProbeLevels levelsOf(std::string_view s) {
     ProbeLevels v; while (!s.empty()) {
         const auto c = s.find(','); const auto x = s.substr(0, c); s = c == s.npos ? std::string_view{} : s.substr(c + 1); if (x.empty()) continue; const auto e = x.find('='); const auto k = x.substr(0, e); int n = 0; if (e != x.npos) { const std::string d(x.substr(e + 1)); ensure(!d.empty() && d.size() < 4 && std::ranges::all_of(d, [](char q) { return q >= '0' && q <= '9'; }), "block number: {}", d); n = std::stoi(d); }
-        if (k == "routes") v.routes = true; else if (k == "norms") v.norms = true; else if (k == "timings") v.timings = true; else if (k == "words") v.lens = true; else if (k == "choices") v.choices = true; else if (k == "units") v.units = n; else if (k == "state") v.gdp = n; else if (k == "indexer") v.indexer = n; else if (k == "latent") v.latent = n; else if (k == "path") v.path = true; else if (k == "attention") v.threads = n; else if (k == "streams") v.flows = n; else fail("unknown probe: {}", k);
+        if (k == "routes") v.routes = true; else if (k == "norms") v.norms = true; else if (k == "timings") v.timings = true; else if (k == "words") v.lens = true; else if (k == "choices") v.choices = true; else if (k == "units") v.units = n; else if (k == "state") v.gdp = n; else if (k == "indexer") v.indexer = n; else if (k == "latent") v.latent = n; else if (k == "path") v.path = true; else if (k == "pushes") v.pushes = true; else if (k == "attention") v.threads = n; else if (k == "streams") v.flows = n; else fail("unknown probe: {}", k);
     } return v;
 }
 

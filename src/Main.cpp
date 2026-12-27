@@ -38,6 +38,7 @@ import halo.bench;
 import halo.server;
 import halo.source;
 import halo.watch;
+import halo.lab;
 
 using namespace halo;
 namespace {
@@ -194,7 +195,7 @@ void suite(const Args& a, const Gguf& g, const Loader& load) {
 /// Levels given as "routes,norms,timings,words,units=8,state=0,indexer=3,latent=20".
 int run(int argc, char** argv) {
     const Args a(argc, argv); const auto& c = a.cmd; if (c == "experts") return bench::experts(), 0; if (c == "gemm") return bench::gemm(a.n("rows", 21504), a.n("cols", 3072)), 0; if (c == "micro") return bench::dense(a.n("rows", 21504), a.n("cols", 3072)), 0;
-    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|head|parity|plan|match|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..3] [--prof 1] [--reading 1] [--temp x] [--min-p x] [--seed n]\n             serve and ui: [--port 8090] [--temp x] [--top-p x] [--top-k n] [--min-p x] [--seed n] [--think on|off]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "plan", "match", "probes", "meaning", "galaxy", "districts", "head", "cycles"};
+    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|memories|pillars|lab|head|parity|plan|match|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..3] [--prof 1] [--reading 1] [--temp x] [--min-p x] [--seed n]\n             serve and ui: [--port 8090] [--temp x] [--top-p x] [--top-k n] [--min-p x] [--seed n] [--think on|off]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "plan", "match", "probes", "meaning", "galaxy", "districts", "memories", "pillars", "lab", "head", "cycles"};
     if (!std::ranges::contains(known, c)) { std::println("{}", usage); return 0; }
     const Loader load{a, a.s("model", usualModel()), a.s("mode", "q8") == "exact" ? Mode::Exact : Mode::Q8, c != "check" || a.n("head", 1) == 1, a.n("mtp", c != "check") > 0};
     const auto demo = a.s("demo") == "0" ? std::string() : a.s("demo"); // 1, or the architecture it copies
@@ -212,6 +213,7 @@ int run(int argc, char** argv) {
         const auto t = tokenizer(); const auto all = controlTexts(t); const auto name = a.s("name", "capitale"); const auto i = std::ranges::find(all, name, &Control::name); ensure(i != all.end(), "unknown text: {}", name); auto ids = i->ids; ids.resize(std::min(ids.size(), a.n("n", ALL))); std::vector<usize> lots; for (const auto& x : split(a.s("batches", "2048"), ",")) lots.push_back(std::stoull(x));
         const auto e = load(a.n("ctx", 8192), a.n("ub", 2048), a.n("layers", ALL)); e->look(levelsOf(a.s("probes"))); streamsCommand(*e, ids, lots, a.s("out"));
     } else if (c == "districts") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); districtsCommand(*e, t);
+    } else if (c == "memories" || c == "pillars" || c == "lab") { const auto t = tokenizer(); const Chat ch(g, t); const auto e = load(4096, 2048, a.n("layers", ALL)); const auto save = [&](const char* what) { return [&, what](const std::string& s) { std::fflush(stdout); if (const auto to = a.s("out"); !to.empty()) std::ofstream(to + "-" + what + ".json", std::ios::binary) << s; }; }; if (c != "pillars") memoriesCommand(*e, t, ch, save("memories")); if (c != "memories") pillarsCommand(*e, t, ch, save("pillars"));
     } else if (c == "galaxy") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); std::vector<usize> blocks; for (const auto& x : split(a.s("blocks"), ",")) if (!x.empty()) blocks.push_back(std::stoull(x)); galaxyCommand(*e, t, blocks, a.n("dust", 4096));
     } else if (c == "parity") { const auto t = tokenizer(); const auto e = load(a.n("ctx", 8192), a.n("ub", 2048), a.n("layers", ALL)); Session s(*e, a.n("mtp", 1) > 0 ? 3 : 0); e->look(levelsOf(a.s("probes"))); std::optional<Control> more;
         if (const auto f = a.s("file"); !f.empty()) { const auto b = readFile(f); const usize from = a.n("from", 0), many = std::min(a.n("count", ALL), b.size() / 4 - std::min(from, b.size() / 4)); ensure(many > 0, "no token in {}", f); std::vector<u32> ids(many); std::memcpy(ids.data(), b.data() + from * 4, many * 4); more = Control{"file", ids, ~0u}; }

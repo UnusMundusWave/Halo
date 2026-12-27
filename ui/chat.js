@@ -4,9 +4,11 @@ import { $, el, n0, n1, pct } from "/base.js";
 import { CAP, indexOf, known, runOf, seen, store, word } from "/store.js";
 
 const IDEAS = ["Explain in five sentences why the sky is blue.", "Write a C++ function that computes the Fibonacci sequence.", "Tell a story about sailors in ten sentences."];
+/// For a model that does not answer, but goes on with a text.
+const STARTS = ["The old sailor looked at the sea and said that the storm would", "The queen of France was", "In the year 2050, scientists discovered that"];
 export function create(bridge, open, cleared) {
-    const box = $("messages"), form = $("composer"), text = $("prompt"), history = [], asks = new Map(), runs = new Map(), spans = new Map(), order = []; let bared = 0, forked = null, live = null, ready = false;
-    function hint() { box.replaceChildren(el("div", { class: "hint" }, el("p", {}, "Ask a question. While the model answers, the views on the right show what it computes. Click a word to follow its token."), ...IDEAS.map(t => el("button", { type: "button", onclick: () => { text.value = t; text.focus(); } }, t)))); }
+    const box = $("messages"), form = $("composer"), text = $("prompt"), history = [], asks = new Map(), runs = new Map(), spans = new Map(), order = []; let bared = 0, forked = null, live = null, ready = false, chats = true, warm = false; $("temperature").addEventListener("input", () => { warm = true; });
+    function hint() { box.replaceChildren(el("div", { class: "hint" }, el("p", {}, `${chats ? "Ask a question. While the model answers" : "This model does not answer questions: it goes on with a text. Give it a beginning. While it writes"}, the views on the right show what it computes. Click a word to follow its token.`), ...(chats ? IDEAS : STARTS).map(t => el("button", { type: "button", onclick: () => { text.value = t; text.focus(); } }, t)))); }
     const bottom = () => box.scrollHeight - box.scrollTop - box.clientHeight < 60; function buttons() { $("send").hidden = !!live; $("stop").hidden = !live; $("send").disabled = !ready; $("clear").disabled = !!live; document.body.classList.toggle("busy", !!live); }
     async function send() {
         const content = text.value.trim(); if (!content || live || !ready) return; if (!history.length) box.replaceChildren(); history.push({ role: "user", content }); text.value = ""; const asked = el("div", { class: "message user" }, content); box.append(asked); const node = el("div", { class: "message assistant" }), think = el("div", { class: "think", hidden: true }), body = el("div"), foot = el("div", { class: "foot" }, "reading the message…"); node.append(think, body, foot); box.append(node); box.scrollTop = box.scrollHeight;
@@ -24,6 +26,8 @@ export function create(bridge, open, cleared) {
     /// Where a word is on the page, or null when it is scrolled away.
     function seenAt(s) { const r = s?.getClientRects()[0]; if (!r) return null; const b = box.getBoundingClientRect(); return r.bottom > b.top + 4 && r.top < b.bottom - 4 ? r : null; }
     return {
+        /// Without chance, a model that only goes on with a text soon repeats itself: it starts at 0.8, unless another value was chosen.
+        chats(on) { if (chats === on) return; chats = on; text.placeholder = on ? "Write a message. Enter to send, Shift+Enter for a new line." : "Write the beginning of a text. Enter to send."; if (!warm) $("temperature").value = on ? 0 : 0.8; if (!history.length && !live) hint(); },
         ready(on) { if (ready !== on) { ready = on; buttons(); } },
         /// Asks the last question again, alone, so that two answers can be compared.
         again() { const last = history.findLast(m => m.role === "user"); if (!last || live) return; const kept = last.content; history.length = 0; text.value = kept; send(); history.length = 0; history.push({ role: "user", content: kept }); },

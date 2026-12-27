@@ -42,12 +42,13 @@ public:
         host([this] { return openModel(Gguf::open(options_.model), {.context = options_.ctx, .batch = options_.ub, .layers = options_.layers, .exact = options_.exact, .drafts = options_.drafts > 0}, [this](usize i, usize n) { done_ = i; total_ = n; }); }, options_.drafts,
              [this](const Job& j) { begins_(j, host.engine()->published()); }) {}
     Description describe() override {
-        Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk"}; d.error = host.failure();
+        Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk", .chats = chat.answers()}; d.error = host.failure();
         if (auto* e = host.engine()) { const auto& p = e->plan(); d.ready = true; d.ctx = e->context(); d.drafts = std::min(d.drafts, e->drafts()); d.device = e->device(); d.formats = e->formats(); d.gib = e->gib(); d.experts = p.experts; d.chosen = p.chosen; d.heads = p.heads; d.streams = p.streams; d.probes = p.probes; d.memory = p.memory; d.units = p.units; for (usize i = 0; i < p.blocks; ++i) d.kinds.push_back(p.kind(i)); } return d;
     }
     bool frame(Frame& f) override { const std::scoped_lock l(m_); auto* e = studying_ ? nullptr : host.engine(); return e && e->frame(f); }
     std::vector<u32> tokens(const std::string& s) override { return tok.encode(s, false); }
     std::vector<float> wordVector(u32 i) override { return wordOf(file_, i); }
+    std::vector<float> patterns(usize block) override { return patternsOf(file_, block); }
     void steer(usize block, std::vector<float> v) override { host.steer(block, std::move(v)); }
     /// The directions are carried back through the output projection here, off the engine thread, which only receives the result.
     void aim(usize block, std::vector<float> d) override { auto* e = dynamic_cast<Engine*>(host.engine()); if (!e) return; std::vector<float> o; for (usize a = 0; a < 3; ++a) { const auto x = e->fromValues(block, std::span(d).subspan(a * Engine::D, Engine::D)); o.insert(o.end(), x.begin(), x.end()); } host.soon([o = std::move(o)](Model& x) { if (auto* y = dynamic_cast<Engine*>(&x)) y->aim(o); }); }
@@ -64,7 +65,11 @@ public:
     void look(const ProbeLevels& v) override { host.look(v); }
     void drafts(usize n) override { host.drafts(std::min(n, options_.drafts)); }
     void submit(Job j) override { host.submit(std::move(j)); }
-    std::vector<u32> encode(const Json& b) override { return tok.encode(chat.render(b), true); }
+    /// "none": the reasoning is closed before it starts, as in the API.
+    std::vector<u32> encode(const Json& b) override {
+        const auto* level = b["reasoning_effort"].str(); if (!level || *level != "none") return tok.encode(chat.render(b), true);
+        auto ids = tok.encode(chat.render(JsonObject{{"messages", b["messages"]}, {"reasoning_effort", "low"}, {"enable_thinking", false}}), true); if (tailOf(ids, tok.signs) == Tail::None && tok.signs.think != Signs::NONE) { ids.push_back(tok.signs.think); ids.push_back(tok.signs.thinkEnd); } return ids;
+    }
     std::string word(u32 i) override { return i < tok.size() ? utf8Lossy(tok.piece(i)) : std::string("?"); }
     u32 eos() override { return tok.eos; }
     std::string id() const { return idOf(file_); }

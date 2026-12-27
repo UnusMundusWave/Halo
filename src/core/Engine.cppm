@@ -202,6 +202,16 @@ public:
         ensure(direction.size() == D, "direction"); const auto w = g.all(std::format("blk.{}.attn_output.weight", block)); ensure(w.size() == D * 4096, "output projection"); std::vector<float> out(4096); const auto& l = layers_.at(block); float k = 0; for (usize f = 0; f < 3; ++f) k += oread_[f] * l.write[f];
         for (usize r = 0; r < D; ++r) { const float d = direction[r] * k; const float* x = &w[r * 4096]; for (usize c = 0; c < 4096; ++c) out[c] += d * x[c]; } return out;
     }
+    /// A recurrent state that has read nothing, in a slot. The caches of the attention are left alone.
+    void blank(usize k) { ensure(k < SNAPS, "snapshot {}", k); for (const auto& l : layers_) if (l.gdp) { std::memset(l.gdp->state.map + (5 + k) * STATE, 0, STATE); std::memset(l.gdp->ring.map + (1 + k) * CH * 32, 0, CH * 32); } }
+    /// Experts the router may no longer call, by layer with experts and number; it takes the next ones instead. None: every expert again. Between two steps.
+    void silence(std::span<const std::pair<usize, u32>> who) {
+        usize k = 0; for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; if (!l.ffn || !l.ffn->moe) continue; const bool on = std::ranges::contains(who, k, &std::pair<usize, u32>::first); if (on || quiet_.contains(k)) { auto b = g.all(std::format("blk.{}.exp_probs_b.bias", i + o.first)); for (const auto& [layer, x] : who) if (layer == k) b.at(x) = -1e20f; l.ffn->moe->bias.write(0, bytesOf(b)); if (on) quiet_.insert(k); else quiet_.erase(k); } ++k; }
+    }
+    /// Keeps what each expert writes before the weighted sum, for the steps of one token.
+    void listen(bool on) { if (!on) { if (ear_.buf) gpu.release(ear_); ear_ = {}; return; } usize k = 0; for (const auto& l : layers_) k += l.ffn && l.ffn->moe; if (!ear_.buf) ear_ = gpu.alloc(k * 10 * 4 * 768 * 4, Kind::Host); }
+    /// Largest value, either sign, written by each expert of the last token: [layer with experts][rank].
+    std::vector<float> heard() const { const usize n = ear_.size / (4 * 768 * 4), P = partsOf(Fmt::Mxfp4, 1); const auto x = ear_.floats(n * 4 * 768); std::vector<float> peak(n); for (usize i = 0; i < n; ++i) { const float* v = &x[(i / 10 * 40 + i % 10 * P) * 768]; for (usize c = 0; c < 768; ++c) { float s = 0; for (usize q = 0; q < P; ++q) s += v[q * 768 + c]; peak[i] = std::max(peak[i], std::fabs(s)); } } return peak; }
     /// Directions followed by the attention probe: [axis][head][256]. Between two steps; kept when the levels change.
     void aim(std::vector<float> v) { aims_ = std::move(v); if (probe) probe->axes(aims_); }
     /// Weights with which the head reads the three flows, and the gains of its norm.
@@ -219,7 +229,7 @@ public:
     u64 lostFrames() override { const std::scoped_lock l(reading_); return probe ? probe->lost() : 0; }
 
 private:
-    Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_;
+    Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_; std::set<usize> quiet_; Buf ear_;
 
     // --- loading ---------------------------------------------------------------------------------------------------------
     Buf vec(const std::string& n) { const auto d = g.all(n); const auto b = gpu.alloc(d.size() * 4, Kind::Vram); b.write(0, bytesOf(d)); return b; }
@@ -430,7 +440,7 @@ private:
     void record(Phases& out, usize t, usize nlog) {
         const auto& b = tmp_; auto lab = labels_; lab.resize(out.size(), "mtp"); const auto push = [&](std::string_view n, Phase&& c) { out.push_back(std::move(c)); lab.push_back(n); };
         if (mtp_) push("streams", {go(pipes_["embed"], Pc().p(b.tok.addr).p(mtp_->emb.addr).p(b.emb.addr), t, 1)});
-        std::optional<Write> pending = Write{b.emb.addr, {}, Vec3{}, Vec3{1, 1, 1}}; usize sp = 1; Probe* look = probing_ ? probe.get() : nullptr;
+        std::optional<Write> pending = Write{b.emb.addr, {}, Vec3{}, Vec3{1, 1, 1}}; usize sp = 1; Probe* look = probing_ ? probe.get() : nullptr; usize ear = 0;
         // the state after block i is in `st` from the stream command of the next block until its second one: the probes read it in between
         const auto after = [&](Phase& to, usize i) { if (look) { look->state(to, i, b.st.addr); if (const auto x = look->hidden(i)) to.push_back(stream(t, 1, {}, Read{onorm_.addr, *x, oread_}, {})); if (const auto x = look->lensRow(i)) to.push_back(stream(1, 1, {}, Read{onorm_.addr, *x, oread_}, {}, look->lensToken())); if (const auto x = look->pathRow(i, 1)) to.push_back(stream(1, 1, {}, Read{onorm_.addr, *x, oread_}, {}, look->lensToken())); look->flows(to, i, b.st.addr); if (i + 1 == layers_.size()) for (usize k = 0; k < look->choiceRows(); ++k) to.push_back(stream(1, 1, {}, Read{onorm_.addr, look->choiceRow(k), oread_}, {}, look->choiceToken(k))); } };
         for (usize il = 0; il < layers_.size(); ++il) {
@@ -470,7 +480,7 @@ private:
                 if (d) { const u64 hh = hx(b.h.addr, f.up.rows); for (const auto& [from, n] : packets(t)) { add("ffn", gemm(f.up, hx(b.xf.addr, D) + from * D * 2, hh, n, f.up.rows, true)); add("ffn", gemm(*d, hh, b.us.addr + from * D * 4, n, D, false)); if (look && from + n == t) look->units(a.back().second, il, hh, f.up.rows, n, true); } }
                 else { add("ffn", {mul(f.up, b.xf.addr, b.h.addr, t, f.up.rows, true)}); add("ffn", {mul(f.down, b.h.addr, b.us.addr, t, D, false)}); if (look) look->units(a.back().second, il, b.h.addr, f.up.rows, t, false); }
                 if (look) if (const auto x = look->pathRow(il, 0)) a[next].second.push_back(stream(1, 1, {}, Read{onorm_.addr, *x, oread_}, {}, look->lensToken()));
-                if (moe) { m = experts(*moe, b.xm.addr, t, batched(moe->down, t)); if (look) { look->routes(m.back(), il, b.ids.addr, b.w.addr); if (t <= 4) look->expertUnits(m.back(), il, b.eh.addr); } }
+                if (moe) { m = experts(*moe, b.xm.addr, t, batched(moe->down, t)); if (ear_.buf && t == 1) m.back().push_back(copy(b.ed.addr, ear_.addr + ear * 40 * 768 * 4, 40 * 768)); ++ear; if (look) { look->routes(m.back(), il, b.ids.addr, b.w.addr); if (t <= 4) look->expertUnits(m.back(), il, b.eh.addr); } }
                 sp = f.down.byColumn && !d ? partsOf(f.down.fmt, t) : 1; pending = Write{b.us.addr, f.moe ? std::optional(b.ur.addr) : std::nullopt, f.keep, f.write};
             } else { sp = 1; pending = Write{b.ua.addr, {}, l.keep, l.write}; }
             if (serial_) { // measurement: experts after the mixer, one label per stage

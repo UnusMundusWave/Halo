@@ -17,6 +17,7 @@ class Chat {
 public:
     /// A model without a template only continues a text.
     Chat(const Gguf& g, const Tokenizer& t) : bos_(t.text({{t.bos}})), eos_(t.text({{t.eos}})) { if (g.get("tokenizer.chat_template")) { const auto s = g.text("tokenizer.chat_template"); max_ = s.contains("'max'") || s.contains("\"max\""); template_.emplace(s); } }
+    bool answers() const { return template_.has_value(); }
     std::string render(const Json& b) const {
         if (!template_) { std::string s; if (const auto* a = b["messages"].array()) for (const auto& m : *a) if (const auto* x = m["content"].str()) { if (!s.empty()) s += '\n'; s += *x; } return s; }
         JsonObject v{{"messages", b["messages"]}, {"tools", b["tools"]}, {"bos_token", bos_}, {"eos_token", eos_}, {"add_generation_prompt", true}}; const auto* effort = b["reasoning_effort"].str(); if (effort) v.emplace_back("reasoning_effort", !max_ && *effort == "max" ? std::string("xhigh") : *effort); else if (max_) v.emplace_back("reasoning_effort", b["reasoning_effort"]);
