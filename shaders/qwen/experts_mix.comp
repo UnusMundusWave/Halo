@@ -1,0 +1,10 @@
+#version 460
+// Author: UnusMundusWave
+// What the experts called by a token write, each with its share, then the shared expert through its own gate.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 x; V4 gate; V4 shared_; W2 from; F share; U place; VW y; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, l = LANE; float s = 0; vec4 v[10]; [[unroll]] for (uint i = 0; i < 10; i++) { s += dot(p.x.v[t * 640 + i * 64 + l], p.gate.v[i * 64 + l]); v[i] = vec4(0); }
+    for (uint r = 0; r < 10; r++) { const uint at = p.place.v[t * 10 + r] * 640 + l; const float k = p.share.v[t * 10 + r]; [[unroll]] for (uint i = 0; i < 10; i++) { const uvec2 h = p.from.v[at + i * 64]; v[i] += k * vec4(unpackHalf2x16(h.x), unpackHalf2x16(h.y)); } }
+    s = 1 / (1 + exp(-subgroupAdd(s))); [[unroll]] for (uint i = 0; i < 10; i++) p.y.v[t * 640 + i * 64 + l] = v[i] + p.shared_.v[t * 640 + i * 64 + l] * s;
+}

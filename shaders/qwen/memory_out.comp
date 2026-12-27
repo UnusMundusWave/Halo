@@ -1,10 +1,13 @@
 #version 460
 // Author: UnusMundusWave
-// Answer of each head at unit size, through its gate.
+// Answer of each head at unit size, through its gate. `low_`: in half precision.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
 #include "c.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 2) writeonly buffer H { float16_t v[]; };
 layout(constant_id = 0) const uint GATE = 0; // 0 sigmoid, 1 silu
-layout(push_constant, scalar) uniform P { F o; F z; F gain; F y; uint zs; } p;
+layout(push_constant, scalar) uniform P { F o; F z; F gain; F y; uint zs, low_; } p;
 void main() {
     const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, b = t * 6144 + h * 128 + LANE, c = t * p.zs + h * 128 + LANE; vec2 v = vec2(p.o.v[b], p.o.v[b + 64]), z = vec2(p.z.v[c], p.z.v[c + 64]);
-    v *= inversesqrt(subgroupAdd(dot(v, v)) / 128 + 1e-6) * vec2(p.gain.v[LANE], p.gain.v[LANE + 64]); z = (GATE == 1 ? z : vec2(1)) / (1 + exp(-z)); p.y.v[b] = v.x * z.x; p.y.v[b + 64] = v.y * z.y;
+    v *= inversesqrt(subgroupAdd(dot(v, v)) / 128 + 1e-6) * vec2(p.gain.v[LANE], p.gain.v[LANE + 64]); z = (GATE == 1 ? z : vec2(1)) / (1 + exp(-z)); v *= z; if (p.low_ != 0) { H(p.y).v[b] = float16_t(v.x); H(p.y).v[b + 64] = float16_t(v.y); } else { p.y.v[b] = v.x; p.y.v[b + 64] = v.y; }
 }

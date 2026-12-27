@@ -1,0 +1,9 @@
+#version 460
+// Author: UnusMundusWave
+// Of 4096 words: the likeliest, its score, and the sum of exp(score - best).
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { F x; W4O o; uint n, first; } p;
+void main() {
+    const uint g = p.first + gl_WorkGroupID.x, b = g * 4096 + LANE, many = min(4096, p.n - g * 4096); float top = -1e38, sum = 0; uint at = 0; for (uint i = 0; i < 4096; i += 64) if (LANE + i < many) { const float v = p.x.v[b + i]; if (v > top) { top = v; at = b + i; } }
+    const float m = subgroupMax(top); for (uint i = 0; i < 4096; i += 64) if (LANE + i < many) sum += exp(p.x.v[b + i] - m); sum = subgroupAdd(sum); at = subgroupMin(top == m ? at : ~0u); if (LANE == 0) p.o.v[gl_WorkGroupID.x] = uvec4(floatBitsToUint(m), at, floatBitsToUint(sum), 0);
+}

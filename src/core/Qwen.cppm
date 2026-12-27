@@ -20,6 +20,7 @@ module;
 #include <deque>
 #include <format>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -41,84 +42,90 @@ import halo.vk;
 extern "C++" std::span<const std::uint32_t> haloSpirv(std::string_view name); // cmake/Shaders.cmake
 
 namespace halo {
-constexpr usize D = 2560, S = 4 * D, LOW = 320, MOST = 2112, KEEP = 2048, VALUES = 6144, CHANNELS = 10240, STATE = 48 * 128 * 128 * 4, BACK = 9;
+constexpr usize D = 2560, S = 4 * D, LOW = 320, MOST = 2112, KEEP = 2048, VALUES = 6144, CHANNELS = 10240, STATE = 48 * 128 * 128 * 4, BACK = 9, FEW = 5, PLACES = FEW + 1; // FEW: the tokens of a small step, one written and the drafts after it; PLACES: the states of a memory, one more
 struct Weights { Buf w; usize rows = 0, cols = 0; u32 fmt = 0; };
-struct Mixer { Buf gain; Weights down, up; Buf inject; };
-struct Memory { Weights in, gates, out; Buf conv, a, dt, gain, state, past; };
-struct Attention { Weights in, index, out; Buf qn, kn, iqn, ikn, keys, values, raw, groups; };
-struct Block { Mixer first, second; std::optional<Memory> memory; std::optional<Attention> attention; Weights route, shared, sharedDown, gate, up, down; Buf sharedGate; };
-struct Table { Weights in; Buf kn, qn, cn, conv, past; std::array<u64, 3> mix{}; std::vector<u64> sizes, offsets; const Tensor* rows = nullptr; };
+/// Matrices one under the other; the file may hold them in several formats.
+struct Stack { std::vector<Weights> parts; usize rows = 0, cols = 0; };
+struct Mixer { Buf gain; Stack down, up; Buf inject; };
+struct Memory { Stack in, gates, out; Buf conv, a, dt, gain, state, past; };
+struct Attention { Stack in, index, out; Buf qn, kn, iqn, ikn, keys, values, raw, groups; };
+struct Block { Mixer first, second; std::optional<Memory> memory; std::optional<Attention> attention; Stack route, shared, sharedDown; Weights gate, up, down; Buf sharedGate; };
+/// The layer that writes drafts: a word and the state before it give the next word.
+struct Draft { Block block; Mixer exit; Stack word, hidden; Buf wordGain, hiddenGain, emb, states, start, saved, e, h, eLow, hLow, eOut, hOut, hid, scores, best; };
+struct Table { Stack in; Buf kn, qn, cn, conv, past; std::array<u64, 3> mix{}; std::vector<u64> sizes, offsets; const Tensor* rows = nullptr; };
 /// What the last part has computed and not yet written into the streams.
 struct Pending { u32 how = 0; u64 y = 0, strength = 0; };
 u32 u(usize x) { return static_cast<u32>(x); }
+Phase join(Phase a, Phase b) { for (auto& c : b) a.push_back(std::move(c)); return a; }
+bool held(const Weights& w) { return w.fmt == 42 || (w.fmt >= 18 && w.fmt <= 23); }
 } // namespace halo
 
 export namespace halo {
 
 class Qwen final : public Model {
 public:
-    struct Options { usize ctx = 8192, batch = 128, layers = ~usize{0}; };
+    struct Options { usize ctx = 8192, batch = 2048, layers = ~usize{0}; std::string draft; bool exact = false; }; // draft: the file of its draft layer, if any; exact: a prompt is read as an answer is written, a few tokens at a time, never in half precision
 
-    Qwen(Gguf file, Options o, const std::function<void(usize, usize)>& progress) : g(std::move(file)), ctx_(roundUp(o.ctx, 256)), ub_(roundUp(o.batch, 4)) {
+    Qwen(Gguf file, Options o, const std::function<void(usize, usize)>& progress) : g(std::move(file)), ctx_(roundUp(o.ctx, 256)), ub_(roundUp(std::max<usize>(o.batch, 32), 16)), exact_(o.exact) {
         const auto n = [&](const char* k) { return g.num(std::format("qwen4exp.{}", k)); }; ensure(g.text("general.architecture") == "qwen4exp", "a Qwen3.8 Flash Next file expected (qwen4exp architecture)");
         ensure(n("embedding_length") == D && n("attention.head_count") == 24 && n("attention.head_count_kv") == 2 && n("attention.key_length") == 256 && n("expert_count") == 512 && n("expert_used_count") == 10 && n("expert_feed_forward_length") == 640 && n("ssm.group_count") == 16 && n("ssm.time_step_rank") == 48 && n("ssm.state_size") == 128 && n("ssm.conv_kernel") == 4 && n("hyper_connection.count") == 4 && n("hyper_connection.low_rank") == LOW && n("attention.indexer.top_k") == KEEP && n("attention.indexer.head_count") == 4 && n("attention.indexer.key_length") == 128 && n("rope.dimension_count") == 64, "dimensions other than those of Qwen3.8 Flash Next");
         const usize all = n("block_count"), count = std::min(all, o.layers), table = g.get("qwen4exp.ple.layers")->a()->at(0).u().value(); auto& p = plan_; p = {.architecture = "qwen4exp", .title = g.text("general.name"), .width = D, .words = g.t("output.weight").rows(), .blocks = count, .context = ctx_, .heads = 24, .streams = 4, .experts = 512, .chosen = 10, .probes = "routes,norms,timings,words,choices,units,latent,path,attention"};
         usize need = 0; for (const auto& [k, t] : g.tensors) if (!k.starts_with("per_layer") && !k.starts_with("token_embd")) if (const auto b = blockOf(k); !b || *b < count) need += t.rowBytes() * t.rows(); const usize room = gpu.freeVram(); ensure(need + (usize{2} << 30) < room, "{:.1f} GB of weights, {:.1f} GB free on the GPU: close what else uses it", static_cast<double>(need) / 1e9, static_cast<double>(room) / 1e9);
         head_ = load({"output.weight"}); exit_ = mixer("output_hc", false);
         for (usize i = 0; i < count; ++i) { progress(i, count); if (i == table) { loadTable(i); p.writes.push_back({i, Part::Table, 2 * count}); } blocks_.push_back(loadBlock(i)); p.writes.push_back({i, blocks_[i].attention ? Part::Attention : Part::Memory, 2 * i}); p.writes.push_back({i, Part::Experts, 2 * i + 1}); p.units.push_back(640); }
-        progress(count, count); at_ = table; allocate(g.real("qwen4exp.rope.freq_base")); reset();
+        progress(count, count); at_ = table; allocate(g.real("qwen4exp.rope.freq_base")); if (!o.draft.empty()) loadDraft(o.draft); reset(); if (count > table) warm();
     }
     const Plan& plan() const override { return plan_; }
     usize context() const override { return ctx_; }
-    usize batch() const override { return ub_; }
+    usize batch() const override { return exact_ ? FEW : ub_; }
 
-    void reset() override { pos = 0; before_ = {ends_, ends_}; for (const auto& b : blocks_) if (b.memory) std::memset(b.memory->state.map, 0, STATE); }
+    void reset() override { pos = fed_ = base_ = 0; slot_ = 0; if (draft_) std::memset(draft_->states.map, 0, S * 4); before_ = {ends_, ends_}; for (const auto& b : blocks_) if (b.memory) std::memset(b.memory->state.map, 0, STATE); }
     std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) override {
-        const usize t = tokens.size(); ensure(t >= 1 && t <= ub_ && nlog <= std::min<usize>(t, 4), "batch of {} tokens", t); ensure(pos + t <= ctx_, "context full ({} tokens)", ctx_); ensure(std::ranges::all_of(tokens, [&](u32 k) { return k < plan_.words; }), "token outside the vocabulary");
-        const auto& te = g.t("token_embd.weight"); parallelFor(t, [&](usize i) { b_.emb.write(i * D * 4, bytesOf(g.rows(te, tokens[i], 1))); }); if (table_) lookUp(tokens);
+        const usize t = tokens.size(); ensure(t >= 1 && t <= ub_ && nlog <= std::min(t, FEW), "batch of {} tokens", t); ensure(pos + t <= ctx_, "context full ({} tokens)", ctx_); ensure(std::ranges::all_of(tokens, [&](u32 k) { return k < plan_.words; }), "token outside the vocabulary");
+        const auto before = [&](std::array<u32, 2> b) { for (const u32 k : tokens) b = {k, b[0]}; return b; };
+        if (!ahead(tokens)) fetch(tokens, before_, b_.emb, b_.grams); if (read_ + t <= coming_.size() && std::ranges::equal(tokens, std::span(coming_).subspan(read_, t))) { read_ += t; if (coming_.size() > read_) foresee(before(before_), t); } else coming_.clear();
         watched_ = levels_.any() ? t - 1 : ~usize{0}; heavy_ = t > 16; prof_ = prof; if (levels_.timings && !prof) { times_.clear(); prof_ = &times_; } const auto P = [](u64 a) { return Pc().p(a); };
-        phase("streams", {cmd("start", P(b_.emb.addr).p(b_.st.addr), t)}); Pending w; usize points = 0;
+        const bool wide = t > FEW; const auto low = [&](const Buf& b) { return wide ? b.addr : 0; };
+        if (draft_ && fed_ < pos) catchUp(); if (draft_) { if (pos > base_) phase("copy", {copy(state(pos), state(base_), S)}); base_ = pos; recent_.assign(tokens.begin(), tokens.end()); } base0_ = pos; came_ = before_; st_ = b_.st.addr;
+        phase("streams", {cmd("start", P(b_.emb.addr).p(st_), t)}); Pending w; usize points = 0;
         for (usize i = 0; i < blocks_.size(); ++i) {
             const auto& l = blocks_[i];
             if (table_ && i == at_) {
-                phase("table", {streams(w, nullptr, t), mul(table_->in, b_.grams.addr, D, b_.y.addr, 5 * D, t)}); capture(points);
-                phase("table", {cmd("table", P(b_.y.addr).p(b_.st.addr).p(table_->kn.addr).p(table_->qn.addr).p(table_->cn.addr).p(b_.wide.addr).p(table_->past.addr).u(u(pos)).u(u(ub_ + 16)), t)});
+                Phase first = streams(w, nullptr, t); if (wide) { first.push_back(half(b_.grams.addr, b_.gramsLow.addr, D, t)); phase("table", std::move(first)); first.clear(); } phase("table", join(std::move(first), prod(table_->in, b_.grams.addr, low(b_.gramsLow), D, b_.y.addr, 5 * D, t))); capture(points);
+                phase("table", {cmd("table", P(b_.y.addr).p(st_).p(table_->kn.addr).p(table_->qn.addr).p(table_->cn.addr).p(b_.wide.addr).p(table_->past.addr).u(u(pos)).u(u(ub_ + 16)), t)});
                 phase("table", {cmd("table_conv", P(table_->conv.addr).p(table_->past.addr).p(b_.wide.addr).u(u(pos)).u(u(ub_ + 16)).u(u(S)), S / 256, t)}); w = {2, b_.wide.addr, 0};
             }
-            read(l.first, w, points, t);
-            if (l.memory) {
-                const auto& m = *l.memory; phase("memory", {mul(m.in, b_.x.addr, D, b_.y.addr, 16384, t), mul(m.gates, b_.x.addr, D, b_.gates.addr, 128, t)});
-                phase("memory", {cmd("memory_in", P(b_.y.addr).p(m.conv.addr).p(m.past.addr).p(b_.conv.addr).u(u(t)).u(u(pos)).u(16384), 80)});
-                phase("memory", {cmd("memory", P(b_.conv.addr).p(b_.gates.addr).p(m.a.addr).p(m.dt.addr).p(m.state.addr).p(b_.o.addr).u(u(t)).u(128), 1536)});
-                phase("memory", {cmd("memory_out", P(b_.o.addr).p(b_.y.addr + CHANNELS * 4).p(m.gain.addr).p(b_.on.addr).u(16384), 48, t)}); phase("memory", {mul(m.out, b_.on.addr, VALUES, b_.mixed.addr, D, t)});
-            } else {
-                const auto& a = *l.attention; const usize done = pos / 4, whole = (pos + t) / 4; const bool pick = whole > KEEP / 4, seen = levels_.threads == static_cast<int>(i);
-                phase("attention", {mul(a.in, b_.x.addr, D, b_.y.addr, 13312, t), mul(a.index, b_.x.addr, D, b_.idx.addr, 640, t)});
-                phase("attention", {cmd("attention_in", P(b_.y.addr).p(a.qn.addr).p(a.kn.addr).p(b_.turn.addr).p(b_.q.addr).p(a.keys.addr).p(a.values.addr).u(u(pos)).u(13312).u(u(ctx_)), 28, t), cmd("index_in", P(b_.idx.addr).p(a.iqn.addr).p(b_.turn.addr).p(b_.iq.addr).p(a.raw.addr).u(u(pos)).u(640), 5, t)});
-                if (whole > done) phase("indexer", {cmd("index_key", P(a.raw.addr).p(a.ikn.addr).p(b_.turn.addr).p(a.groups.addr).u(u(done)), whole - done)});
-                if (pick) phase("indexer", {cmd("index_pick", P(b_.iq.addr).p(a.groups.addr).p(b_.score.addr).p(b_.pick.addr).p(b_.count.addr).u(u(pos)).u(u(ctx_ / 4)), t)});
-                phase("attention", {cmd("attention", P(b_.q.addr).p(b_.y.addr).p(a.keys.addr).p(a.values.addr).p(b_.pick.addr).p(b_.count.addr).p(b_.on.addr).p(b_.seen.addr).u(u(pos)).u(13312).u(u(ctx_)).u(pick).u(seen ? u(watched_) : ~0u), 24, t)});
-                phase("attention", {mul(a.out, b_.on.addr, VALUES, b_.mixed.addr, D, t)}); if (seen) { picked_ = pick; if (pick) phase("probes", {copy(b_.pick.addr + watched_ * MOST * 4, b_.list.addr, MOST)}); }
-            }
-            w = {1, b_.mixed.addr, b_.strength.addr}; read(l.second, w, points, t);
-            phase("experts", {mul(l.route, b_.x.addr, D, b_.g.addr, 512, t), mul(l.shared, b_.x.addr, D, b_.sh.addr, 1280, t)}); phase("experts", {cmd("qwen_route", P(b_.g.addr).p(b_.ids.addr).p(b_.share.addr), t), cmd("glu", P(b_.sh.addr).p(b_.hidden.addr).u(640), 10, t)});
-            Phase up{{pipe("expert_up", {l.gate.fmt, D}), Pc().p(l.gate.w.addr).p(l.up.w.addr).p(b_.x.addr).p(b_.units.addr).p(b_.ids.addr).u(640), 10, u(t * 10)}, mul(l.sharedDown, b_.hidden.addr, 640, b_.fromShared.addr, D, t)};
-            if (levels_.routes) { up.push_back(copy(b_.ids.addr, b_.routes.addr + i * ub_ * 128, t * 10)); up.push_back(copy(b_.share.addr, b_.routes.addr + i * ub_ * 128 + ub_ * 64, t * 10)); } if (levels_.units == static_cast<int>(i)) up.push_back(copy(b_.hidden.addr + watched_ * 640 * 4, b_.watchedUnits.addr, 640)); phase("experts", std::move(up));
-            phase("experts", {{pipe("expert_down", {l.down.fmt, 640}), Pc().p(l.down.w.addr).p(b_.units.addr).p(b_.mixed.addr).p(b_.ids.addr).p(b_.share.addr).u(D), 40, u(t)}});
-            phase("experts", {cmd("experts_sum", P(b_.x.addr).p(l.sharedGate.addr).p(b_.fromShared.addr).p(b_.mixed.addr), t)}); if (heavy_ && i % 4 == 3) submit();
+            read(l.first, w, points, t); if (l.memory) remember(*l.memory, t); else attend(*l.attention, pos, t, static_cast<int>(i));
+            w = {1, b_.mixed.addr, b_.strength.addr}; read(l.second, w, points, t); work(l, t, static_cast<int>(i));
+            if (heavy_ && i % 4 == 3) submit();
         }
-        const usize keep = std::max<usize>(nlog, 1), from = t - keep; phase("streams", {streams(w, &exit_, t)}); capture(points); gather(exit_, b_.n.addr + from * S * 4, b_.hid.addr, 0, keep); Phase last{copy(b_.hid.addr + (keep - 1) * D * 4, b_.last.addr, D)}; if (nlog) last.push_back(mul(head_, b_.hid.addr, D, b_.logits.addr, plan_.words, nlog)); phase("head", std::move(last));
+        const usize keep = std::max<usize>(nlog, 1), from = t - keep; phase("streams", streams(w, &exit_, t)); capture(points); gather(exit_, b_.n.addr + from * S * 4, b_.hid.addr, 0, keep); last_ = b_.hid.addr + (keep - 1) * D * 4; Phase end; if (nlog) end = mul(head_, b_.hid.addr, D, b_.logits.addr, plan_.words, nlog); if (draft_) end.push_back(copy(b_.st.addr, state(base_ + 1), t * S)); if (!end.empty()) phase("head", std::move(end));
         if (watched_ != ~usize{0}) states(points, t); submit(); if (watched_ != ~usize{0}) publish(tokens, points);
-        for (const u32 k : tokens) before_ = {k, before_[0]}; pos += t; return b_.logits.floats(nlog * plan_.words);
+        before_ = before(before_); pos += t; slot_ = (slot_ + (wide ? 1 : t)) % PLACES; if (draft_ && wide) feed(base_, t, b_.emb.addr, state(base_), true); return b_.logits.floats(nlog * plan_.words);
     }
-    std::span<const float> again() override { ensure(pos > 0, "nothing read yet"); phase("head", {mul(head_, b_.last.addr, D, b_.logits.addr, plan_.words, 1)}); prof_ = nullptr; submit(); return b_.logits.floats(plan_.words); }
+    void expect(std::span<const u32> tokens) override { coming_.assign(tokens.begin(), tokens.end()); read_ = 0; }
+    std::span<const float> again() override { ensure(pos > 0, "nothing read yet"); phase("head", mul(head_, last_, D, b_.logits.addr, plan_.words, 1)); prof_ = nullptr; submit(); return b_.logits.floats(plan_.words); }
     std::span<const float> logitsOf(usize i) const override { return b_.logits.floats((i + 1) * plan_.words).subspan(i * plan_.words); }
     /// The cache of the attentions is written by position: only the memories, the short past of the convolutions and the last state are to be kept.
     void snapshot(usize k, std::optional<usize> restore) override {
-        ensure(k < SNAPS, "snapshot {}", k); if (restore) { pos = *restore; before_ = saved_[k]; } else saved_[k] = before_; Phase v; const auto c = [&](u64 a, u64 b, usize n) { v.push_back(restore ? copy(b, a, n) : copy(a, b, n)); };
-        for (const auto& b : blocks_) if (b.memory) { const auto& m = *b.memory; c(m.state.addr, m.state.addr + (1 + k) * STATE, STATE / 4); c(m.past.addr, m.past.addr + (1 + k) * CHANNELS * 16, CHANNELS * 4); }
-        if (table_) for (usize i = 1; i <= std::min(pos, BACK); ++i) c(table_->past.addr + (pos - i) % (ub_ + 16) * S * 4, table_->past.addr + (ub_ + 16 + k * BACK + i - 1) * S * 4, S); c(b_.last.addr, b_.last.addr + (1 + k) * D * 4, D); phase("copy", std::move(v)); prof_ = nullptr; submit();
+        ensure(k < SNAPS, "snapshot {}", k); if (restore) { pos = fed_ = base_ = *restore; slot_ = 0; before_ = saved_[k]; last_ = b_.last.addr; } else { saved_[k] = before_; if (draft_ && fed_ < pos) catchUp(); } Phase v; const auto c = [&](u64 a, u64 b, usize n) { v.push_back(restore ? copy(b, a, n) : copy(a, b, n)); };
+        for (const auto& b : blocks_) if (b.memory) { const auto& m = *b.memory; c(m.state.addr + slot_ * STATE, m.state.addr + (PLACES + k) * STATE, STATE / 4); c(m.past.addr, m.past.addr + (1 + k) * CHANNELS * 32, CHANNELS * 8); }
+        if (table_) for (usize i = 1; i <= std::min(pos, BACK); ++i) c(table_->past.addr + (pos - i) % (ub_ + 16) * S * 4, table_->past.addr + (ub_ + 16 + k * BACK + i - 1) * S * 4, S); c(last_, b_.last.addr + (1 + k) * D * 4, D); if (draft_) c(state(pos), draft_->saved.addr + k * S * 4, S); phase("copy", std::move(v)); prof_ = nullptr; submit();
     }
+
+    usize drafts() const override { return draft_ && !levels_.any() ? FEW - 1 : 0; }
+    bool paced() const override { return true; }
+    /// Writes up to `nd` drafts after `next`, as long as the layer is sure enough of them, then reads them all at once.
+    std::vector<u32> spec(u32 next, usize nd, Profile* prof = nullptr) override {
+        auto& d = *draft_; const auto& te = g.t("token_embd.weight"); const auto word = [&](usize i, u32 k) { d.emb.write(i * D * 4, bytesOf(g.rows(te, k, 1))); }; prof_ = prof; heavy_ = false; std::vector<u32> all{next};
+        const usize n = pos - fed_ + 1; for (usize i = 0; i + 1 < n; ++i) word(i, recent_[fed_ - base_ + i]); word(n - 1, next); feed(fed_, n, d.emb.addr, state(fed_), false); usize row = n - 1;
+        float chain = 1; for (usize i = 0; i < nd; ++i) { const auto [k, sure] = likeliest(); if ((chain *= sure) < sureness) break; all.push_back(k); if (i + 1 == nd) break; word(0, k); feed(pos + 1 + i, 1, d.emb.addr, d.start.addr + row * S * 4, false); row = 0; }
+        fed_ = pos + 1; step(all, all.size(), prof); all.erase(all.begin()); return all; // what the layer read after `next` came from its own states: it reads it again, with the true ones
+    }
+    void accept(std::span<const u32> drafts, usize a) override {
+        const usize t = drafts.size() + 1, kept = a + 1; pos = base0_ + kept; slot_ = (slot_ + PLACES - (t - kept)) % PLACES; before_ = came_; for (usize i = 0; i < kept; ++i) before_ = {recent_[i], before_[0]}; last_ = b_.hid.addr + a * D * 4;
+    }
+    float sureness = 0.4f; /// a draft is not written when it and all those before it are less likely than this
 
     void look(const ProbeLevels& v) override { const std::scoped_lock l(reading_); levels_ = v; frames_.clear(); if (v.any() && !b_.points.buf) probes(); if (levels_.threads >= static_cast<int>(blocks_.size()) || (levels_.threads >= 0 && !blocks_[static_cast<usize>(levels_.threads)].attention)) levels_.threads = -1; }
     bool frame(Frame& f) override { const std::scoped_lock l(reading_); if (frames_.empty()) return false; f = std::move(frames_.front()); frames_.pop_front(); return true; }
@@ -132,27 +139,35 @@ public:
     Gpu gpu; Gguf g;
 
 private:
-    struct Buffers { Buf emb, st, n, low, up, x, strength, y, gates, idx, conv, o, on, mixed, g, ids, share, units, sh, hidden, fromShared, q, iq, score, pick, count, seen, hid, last, logits, wide, grams, turn, routes, watchedUnits, list, points, pn, plow, pup, px, path, rows, scores, best, whole; };
-    Plan plan_; usize ctx_, ub_, at_ = 0; std::vector<Block> blocks_; Weights head_; Mixer exit_; std::optional<Table> table_; Buffers b_; std::map<std::pair<std::string, std::vector<u32>>, VkPipeline> pipes_; u32 ends_ = 0; std::array<u32, 2> before_{}; std::array<std::array<u32, 2>, SNAPS> saved_{};
-    Phases ph_; std::vector<std::string_view> labels_; Profile* prof_ = nullptr; Profile times_; bool heavy_ = false, picked_ = false; usize watched_ = ~usize{0}; ProbeLevels levels_; std::mutex reading_; std::deque<Frame> frames_; u64 seq_ = 0, lost_ = 0;
+    struct Buffers { Buf emb, st, n, low, up, x, strength, y, gates, idx, conv, o, on, mixed, g, ids, share, units, sh, hidden, fromShared, q, iq, score, pick, count, seen, hid, last, logits, wide, grams, gramsLow, lowHalf, nLow, xLow, lists, sorted, place, ind, wrote, parts, turn, routes, watchedUnits, list, points, pn, plow, pup, px, path, rows, scores, best, whole; };
+    Plan plan_; usize ctx_, ub_; bool exact_; usize at_ = 0, slot_ = 0; std::vector<Block> blocks_; Stack head_; Mixer exit_; std::optional<Table> table_; std::optional<Draft> draft_; Buffers b_; u64 st_ = 0, last_ = 0; usize fed_ = 0, base_ = 0, base0_ = 0; std::vector<u32> recent_; std::array<u32, 2> came_{}; std::vector<u32> coming_; usize read_ = 0; std::map<u32, Buf> groups_; struct Ahead { std::vector<u32> tokens; std::array<u32, 2> before{}; Buf emb, grams; std::future<void> done; } next_; std::map<std::pair<std::string, std::vector<u32>>, VkPipeline> pipes_; u32 ends_ = 0; std::array<u32, 2> before_{}; std::array<std::array<u32, 2>, SNAPS> saved_{};
+    Phases ph_; std::vector<std::string_view> labels_; Profile* prof_ = nullptr; Profile times_; bool heavy_ = false, picked_ = false, lowUnits_ = false; usize watched_ = ~usize{0}; ProbeLevels levels_; std::mutex reading_; std::deque<Frame> frames_; u64 seq_ = 0, lost_ = 0;
 
     // --- loading ---------------------------------------------------------------------------------------------------------
     static std::optional<usize> blockOf(const std::string& n) { if (!n.starts_with("blk.")) return {}; return std::stoul(n.substr(4)); }
     Buf vec(const std::string& n) { const auto d = g.all(n); const auto b = gpu.alloc(d.size() * 4, Kind::Vram); b.write(0, bytesOf(d)); return b; }
-    /// Stacks tensors of one format by rows.
-    Weights load(const std::vector<std::string>& names) {
-        std::vector<const Tensor*> ts; usize rows = 0; for (const auto& n : names) { ts.push_back(&g.t(n)); rows += ts.back()->rows(); } const auto& f = *ts[0]; ensure(std::ranges::all_of(ts, [&](auto* t) { return t->ty == f.ty && t->cols() == f.cols(); }), "{}: formats that differ", names[0]);
-        const usize rb = f.rowBytes(), tile = rawTile(f.ty, f.cols()), tiles = ceilDiv(rows, 64); Weights m{gpu.alloc(tile * tiles, Kind::Vram), rows, f.cols(), rawFormat(f.ty)};
-        parallelFor(ceilDiv(tiles, 16), [&](usize c) {
-            for (usize i = c * 16; i < std::min(tiles, (c + 1) * 16); ++i) { const usize r0 = i * 64, r1 = std::min(rows, r0 + 64); std::vector<u8> b((r1 - r0) * rb); usize base = 0;
-                for (const auto* t : ts) { const usize a = std::max(r0, base), e = std::min(r1, base + t->rows()); if (a < e) g.readAt(*t, (a - base) * rb, std::span(b).subspan((a - r0) * rb, (e - a) * rb)); base += t->rows(); } m.w.write(i * tile, packRaw(f.ty, b, f.cols())); } }); return m;
+    Weights one(const std::string& n) { return one(g, n); }
+    /// `every`: the experts of the file have that many rows, of which 640 are kept, from the row `first`.
+    Weights one(const Gguf& from, const std::string& n, usize every = 0, usize first = 0) {
+        const auto& f = from.t(n); const usize rows = every ? f.rows() / every * 640 : f.rows(), rb = f.rowBytes(), tile = rawTile(f.ty, f.cols()), tiles = ceilDiv(rows, 64); Weights m{gpu.alloc(tile * roundUp(tiles, 2), Kind::Vram), rows, f.cols(), rawFormat(f.ty)}; // the products of a batch take 128 rows at a time
+        parallelFor(ceilDiv(tiles, 16), [&](usize c) { const usize r0 = c * 1024, r1 = std::min(rows, r0 + 1024); std::vector<u8> b((r1 - r0) * rb); if (!every) from.readAt(f, r0 * rb, b); else for (usize r = r0; r < r1; r += 64) from.readAt(f, (r / 640 * every + first + r % 640) * rb, std::span(b).subspan((r - r0) * rb, 64 * rb)); for (usize r = r0; r < r1; r += 64) m.w.write(r / 64 * tile, packRaw(f.ty, std::span(b).subspan((r - r0) * rb, std::min<usize>(64, r1 - r) * rb), f.cols())); }); return m;
     }
+    Stack load(const std::vector<std::string>& names) { Stack s; for (const auto& n : names) { s.parts.push_back(one(n)); const auto& w = s.parts.back(); ensure(s.cols == 0 || s.cols == w.cols, "{}: {} columns", n, w.cols); s.cols = w.cols; s.rows += w.rows; } return s; }
     Mixer mixer(const std::string& n, bool writes) { Mixer m{vec(n + "_norm.weight"), load({n + "_down.weight"}), load({n + "_up.weight"}), {}}; if (writes) m.inject = vec(n + "_inject.weight"); return m; }
     Block loadBlock(usize i) {
         const auto n = [i](const char* s) { return std::format("blk.{}.{}", i, s); }; Block b; b.first = mixer(n("hc_attn"), true); b.second = mixer(n("hc_ffn"), true);
-        if (g.has(n("ssm_a"))) { Memory m; m.in = load({n("attn_qkv.weight"), n("attn_gate.weight")}); m.gates = load({n("ssm_alpha.weight"), n("ssm_beta.weight")}); m.out = load({n("ssm_out.weight")}); m.conv = vec(n("ssm_conv1d.weight")); m.a = vec(n("ssm_a")); m.dt = vec(n("ssm_dt.bias")); m.gain = vec(n("ssm_norm.weight")); m.state = gpu.alloc(STATE * (1 + SNAPS), Kind::Vram); m.past = gpu.alloc(CHANNELS * 16 * (1 + SNAPS), Kind::Vram); b.memory = m; }
+        if (g.has(n("ssm_a"))) { Memory m; m.in = load({n("attn_qkv.weight"), n("attn_gate.weight")}); m.gates = load({n("ssm_alpha.weight"), n("ssm_beta.weight")}); m.out = load({n("ssm_out.weight")}); m.conv = vec(n("ssm_conv1d.weight")); m.a = vec(n("ssm_a")); m.dt = vec(n("ssm_dt.bias")); m.gain = vec(n("ssm_norm.weight")); m.state = gpu.alloc(STATE * (PLACES + SNAPS), Kind::Vram); m.past = gpu.alloc(CHANNELS * 32 * (1 + SNAPS), Kind::Vram); b.memory = m; }
         else { Attention a; a.in = load({n("attn_q.weight"), n("attn_k.weight"), n("attn_v.weight")}); a.index = load({n("indexer.q_proj.weight"), n("indexer.k_proj.weight")}); a.out = load({n("attn_output.weight")}); a.qn = vec(n("attn_q_norm.weight")); a.kn = vec(n("attn_k_norm.weight")); a.iqn = vec(n("indexer.q_norm.weight")); a.ikn = vec(n("indexer.k_norm.weight")); a.keys = gpu.alloc(ctx_ * 1024, Kind::Vram); a.values = gpu.alloc(ctx_ * 1024, Kind::Vram); a.raw = gpu.alloc(ctx_ * 512, Kind::Vram); a.groups = gpu.alloc(ctx_ * 128, Kind::Vram); b.attention = a; }
-        b.route = load({n("ffn_gate_inp.weight")}); b.shared = load({n("ffn_gate_shexp.weight"), n("ffn_up_shexp.weight")}); b.sharedDown = load({n("ffn_down_shexp.weight")}); b.sharedGate = vec(n("ffn_gate_inp_shexp.weight")); b.gate = load({n("ffn_gate_exps.weight")}); b.up = load({n("ffn_up_exps.weight")}); b.down = load({n("ffn_down_exps.weight")}); ensure(b.gate.fmt == b.up.fmt, "block {}: experts in two formats", i); return b;
+        b.route = load({n("ffn_gate_inp.weight")}); b.shared = load({n("ffn_gate_shexp.weight"), n("ffn_up_shexp.weight")}); b.sharedDown = load({n("ffn_down_shexp.weight")}); b.sharedGate = vec(n("ffn_gate_inp_shexp.weight")); b.gate = one(n("ffn_gate_exps.weight")); b.up = one(n("ffn_up_exps.weight")); b.down = one(n("ffn_down_exps.weight")); ensure(b.gate.fmt == b.up.fmt, "block {}: experts in two formats", i); return b;
+    }
+    void loadDraft(const std::string& path) {
+        const auto f = Gguf::open(path); ensure(f.text("general.architecture") == "qwen4exp-mtp", "{}: a draft layer of Qwen3.8 expected (qwen4exp-mtp)", path); const auto n = [](const char* s) { return std::format("mtp.layers.0.{}", s); };
+        const auto norm = [&](const std::string& n) { auto v = f.all(n + ".weight"); for (float& x : v) x += 1; const auto b = gpu.alloc(v.size() * 4, Kind::Vram); b.write(0, bytesOf(v)); return b; }; const auto stack = [&](const std::vector<std::string>& names) { Stack s; for (const auto& k : names) { s.parts.push_back(one(f, k + ".weight")); s.cols = s.parts.back().cols; s.rows += s.parts.back().rows; } return s; };
+        const auto plain = [&](const std::string& n) { const auto v = f.all(n + ".weight"); const auto b = gpu.alloc(v.size() * 4, Kind::Vram); b.write(0, bytesOf(v)); return b; }; const auto mixer = [&](const std::string& k, bool writes) { Mixer m{norm(k + ".hc_norm"), stack({k + ".input_mix_weight_down"}), stack({k + ".input_mix_weight_up"}), {}}; if (writes) m.inject = plain(k + ".block_inject_weight"); return m; };
+        Draft d; auto& b = d.block; b.first = mixer(n("attn_hyper_connection"), true); b.second = mixer(n("mlp_hyper_connection"), true); d.exit = mixer("mtp.hyper_connection_mixer", false); d.word = stack({"mtp.fc_embedding"}); d.hidden = stack({"mtp.fc_hidden"}); d.wordGain = norm("mtp.pre_fc_norm_embedding"); d.hiddenGain = norm("mtp.pre_fc_norm_hidden");
+        Attention a; a.in = stack({n("self_attn.q_proj"), n("self_attn.k_proj"), n("self_attn.v_proj")}); a.index = stack({n("self_attn.indexer.index_qk_proj")}); a.out = stack({n("self_attn.o_proj")}); a.qn = norm(n("self_attn.q_norm")); a.kn = norm(n("self_attn.k_norm")); a.iqn = norm(n("self_attn.indexer.q_layernorm")); a.ikn = norm(n("self_attn.indexer.k_layernorm")); a.keys = gpu.alloc(ctx_ * 1024, Kind::Vram); a.values = gpu.alloc(ctx_ * 1024, Kind::Vram); a.raw = gpu.alloc(ctx_ * 512, Kind::Vram); a.groups = gpu.alloc(ctx_ * 128, Kind::Vram); b.attention = a;
+        b.route = stack({n("mlp.gate")}); b.shared = stack({n("mlp.shared_expert.gate_proj"), n("mlp.shared_expert.up_proj")}); b.sharedDown = stack({n("mlp.shared_expert.down_proj")}); b.sharedGate = plain(n("mlp.shared_expert_gate")); b.gate = one(f, n("mlp.experts.gate_up_proj"), 1280, 0); b.up = one(f, n("mlp.experts.gate_up_proj"), 1280, 640); b.down = one(f, n("mlp.experts.down_proj"));
+        const auto v = [&](usize n, usize bytes = 4) { return gpu.alloc(ub_ * n * bytes, Kind::Vram); }; d.emb = gpu.alloc(8 * D * 4, Kind::Host); d.states = gpu.alloc((ub_ + 1) * S * 4, Kind::Vram); d.start = v(S); d.saved = gpu.alloc(SNAPS * S * 4, Kind::Vram); d.e = v(D); d.h = v(S); d.eLow = v(D, 2); d.hLow = v(S, 2); d.eOut = v(D); d.hOut = v(S); d.hid = gpu.alloc(D * 4, Kind::Vram); d.scores = gpu.alloc(plan_.words * 4, Kind::Vram); d.best = gpu.alloc(4096, Kind::Host); draft_ = std::move(d);
     }
     void loadTable(usize i) {
         const auto n = [i](const char* s) { return std::format("blk.{}.ple_{}.weight", i, s); }; const auto list = [&](const char* k) { std::vector<u64> v; for (const auto& x : *g.get(std::format("qwen4exp.ple.{}", k))->a()) v.push_back(x.u().value()); return v; };
@@ -160,42 +175,133 @@ private:
         ensure(m.size() == 3 && t.sizes.size() == 16 && t.offsets.size() == 16 && t.rows->cols() == 160 && g.num("qwen4exp.ple.ngram_size") == 3, "table of n-grams"); std::ranges::copy(m, t.mix.begin()); table_ = std::move(t);
     }
     void allocate(double base) {
-        const auto v = [&](usize n) { return gpu.alloc(ub_ * n * 4, Kind::Vram); }; const auto h = [&](usize n) { return gpu.alloc(ub_ * n * 4, Kind::Host); }; auto& b = b_; b.emb = h(D); b.grams = h(D); b.st = v(S); b.n = v(S); b.low = v(LOW); b.up = v(S); b.x = v(D); b.strength = v(64); b.y = v(16384); b.gates = v(128); b.idx = v(640); b.conv = v(CHANNELS); b.o = v(VALUES); b.on = v(VALUES); b.mixed = v(D); b.g = v(512); b.ids = v(64); b.share = v(64);
-        b.units = v(6400); b.sh = v(1280); b.hidden = v(640); b.fromShared = v(D); b.q = v(VALUES); b.iq = v(512); b.score = v(ctx_ / 4); b.pick = v(MOST); b.count = v(1); b.hid = gpu.alloc(4 * D * 4, Kind::Vram); b.last = gpu.alloc((1 + SNAPS) * D * 4, Kind::Vram); b.logits = gpu.alloc(4 * plan_.words * 4, Kind::Host); b.wide = v(S); b.seen = gpu.alloc(24 * MOST * 4, Kind::Host); b.list = gpu.alloc(MOST * 4, Kind::Host);
+        const auto v = [&](usize n) { return gpu.alloc(ub_ * n * 4, Kind::Vram); }; const auto h = [&](usize n) { return gpu.alloc(ub_ * n * 4, Kind::Host); }; auto& b = b_; b.emb = h(D); b.grams = h(D); b.st = v(S); b.n = v(S); b.low = v(LOW * 8); b.up = v(S); b.x = v(D); b.strength = v(64); b.y = v(16384); b.gates = v(128); b.idx = v(640); b.conv = v(CHANNELS); b.o = v(VALUES); b.on = v(VALUES); b.mixed = v(D); b.g = v(512); b.ids = v(64); b.share = v(64);
+        const usize places = ub_ * 10 + 512 * 15; const auto w = [&](usize n) { return gpu.alloc(n, Kind::Vram); }; b.lowHalf = w(ub_ * LOW * 2); b.gramsLow = w(ub_ * D * 2); b.nLow = w(ub_ * S * 2); b.xLow = w(ub_ * D * 2); b.lists = w((512 + places / 64) * 16); b.sorted = v(10); b.place = v(10); b.ind = w(256); b.wrote = w(std::max(places * D * 2, ub_ * 2 * D * 4)); b.parts = w(FEW * 24 * 4 * 65 * 16); b.units = w(std::max(ub_ * 6400 * 4, places * 640 * 2)); b.sh = v(1280); b.hidden = v(640); b.fromShared = v(D); b.q = v(VALUES); b.iq = v(512); b.score = v(ctx_ / 4); b.pick = v(MOST); b.count = v(1); b.hid = gpu.alloc(FEW * D * 4, Kind::Vram); b.last = gpu.alloc((1 + SNAPS) * D * 4, Kind::Vram); b.logits = gpu.alloc(FEW * plan_.words * 4, Kind::Host); b.wide = v(S); b.seen = gpu.alloc(24 * MOST * 4, Kind::Host); b.list = gpu.alloc(MOST * 4, Kind::Host);
         std::vector<float> turn(ctx_ * 64); parallelFor(ctx_, [&](usize p) { for (usize i = 0; i < 32; ++i) { const float a = static_cast<float>(p) * (1.f / std::pow(static_cast<float>(base), static_cast<float>(i) / 32)); turn[p * 64 + i] = std::cos(a); turn[p * 64 + 32 + i] = std::sin(a); } }); b.turn = gpu.alloc(turn.size() * 4, Kind::Vram); b.turn.write(0, bytesOf(turn));
     }
     static constexpr usize PADDED = 249856; /// words of a row of scores, up to the multiple of 4096 that `probe_best` reads
     void probes() {
-        const usize n = plan_.writes.size() + 4, m = plan_.blocks + 4; auto& b = b_; b.points = gpu.alloc(n * S * 4, Kind::Vram); b.pn = gpu.alloc(n * S * 4, Kind::Vram); b.plow = gpu.alloc(n * LOW * 4, Kind::Vram); b.pup = gpu.alloc(n * S * 4, Kind::Vram); b.px = gpu.alloc(n * D * 4, Kind::Vram); b.path = gpu.alloc(n * D * 4, Kind::Host); b.whole = gpu.alloc(n * S * 4, Kind::Host);
+        const usize n = plan_.writes.size() + 4, m = plan_.blocks + FEW; auto& b = b_; b.points = gpu.alloc(n * S * 4, Kind::Vram); b.pn = gpu.alloc(n * S * 4, Kind::Vram); b.plow = gpu.alloc(n * LOW * 4, Kind::Vram); b.pup = gpu.alloc(n * S * 4, Kind::Vram); b.px = gpu.alloc(n * D * 4, Kind::Vram); b.path = gpu.alloc(n * D * 4, Kind::Host); b.whole = gpu.alloc(n * S * 4, Kind::Host);
         b.rows = gpu.alloc(m * D * 4, Kind::Vram); b.scores = gpu.alloc(m * PADDED * 4, Kind::Vram); for (usize i = 0; i < m; ++i) { const std::vector<float> none(PADDED - plan_.words, -1e30f); b.scores.write((i * PADDED + plan_.words) * 4, bytesOf(none)); } b.best = gpu.alloc(m * Frame::LENS * 8, Kind::Host); b.routes = gpu.alloc(plan_.blocks * ub_ * 128, Kind::Host); b.watchedUnits = gpu.alloc(640 * 4, Kind::Host);
     }
 
     // --- commands --------------------------------------------------------------------------------------------------------
-    VkPipeline pipe(const std::string& n, std::initializer_list<u32> spec) { auto& p = pipes_[{n, spec}]; if (!p) p = gpu.pipe(haloSpirv(n), spec); return p; }
+    VkPipeline pipe(const std::string& n, std::initializer_list<u32> spec, u32 lanes = 64) { auto& p = pipes_[{n, spec}]; if (!p) p = gpu.pipe(haloSpirv(n), spec, lanes); return p; }
     Cmd cmd(const char* n, Pc&& pc, usize x, usize y = 1) { return {pipe(n, {}), std::move(pc), u(x), u(y)}; }
     Cmd copy(u64 a, u64 b, usize n) { return cmd("copy", Pc().p(a).p(b), ceilDiv(n, 64)); }
-    Cmd mul(const Weights& m, u64 x, usize xs, u64 y, usize ys, usize t, bool act = false) { const u32 n = t >= 4 ? 4 : 1; return {pipe(n == 4 ? "mat4" : "mat1", {m.fmt, u(m.cols), act}), Pc().p(m.w.addr).p(x).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), u(ceilDiv(m.rows, 64)), u(ceilDiv(t, n))}; }
+    Cmd half(u64 a, u64 b, usize n, usize t) { return cmd("tohalf", Pc().p(a).p(b).u(u(t * n / 4)), ceilDiv(t * n / 4, 512)); }
+    static constexpr const char* MAT[] = {"", "mat1", "mat2", "mat3", "mat4", "mat5"};
+    /// y = W x, up to five tokens per group.
+    Phase mul(const Stack& s, u64 x, usize xs, u64 y, usize ys, usize t, bool act = false) {
+        const usize n = std::min(t, FEW); Phase v; for (const auto& m : s.parts) { v.push_back({pipe(MAT[n], {m.fmt, u(m.cols), act, 1, 1}), Pc().p(m.w.addr).p(x).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), u(ceilDiv(m.rows, 64)), u(ceilDiv(t, n))}); y += m.rows * 4; } return v;
+    }
+    /// The same, for the many tokens of a batch, when their vectors are at hand in half precision (`low`).
+    Phase prod(const Stack& s, u64 x, u64 low, usize xs, u64 y, usize ys, usize t) {
+        if (!low) return mul(s, x, xs, y, ys, t); Phase v; for (const auto& m : s.parts) { v.push_back({pipe("qwen_gemm", {m.fmt, u(m.cols), 0, 1}, 32), Pc().p(m.w.addr).p(low).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), u(ceilDiv(t, 128)), u(ceilDiv(m.rows, 128))}); y += m.rows * 4; } return v;
+    }
     void phase(std::string_view label, Phase&& p) { ph_.push_back(std::move(p)); labels_.push_back(label); }
     void submit() { const auto us = gpu.run(ph_, prof_ != nullptr); if (prof_) for (usize i = 0; i < us.size(); ++i) (*prof_)[labels_[i]] += us[i]; ph_.clear(); labels_.clear(); }
+    static u64 low(const Buf& b, bool wide) { return wide ? b.addr : 0; }
     /// Writes what is pending into the streams; with a mixer, normalises them for it.
-    Cmd streams(const Pending& w, const Mixer* m, usize t) { return cmd("streams", Pc().p(b_.st.addr).p(w.y).p(w.strength).p(m ? m->gain.addr : 0).p(b_.n.addr).u(w.how | (m ? 4 : 0)), t); }
+    Phase streams(const Pending& w, const Mixer* m, usize t, u64 low = 0) { return {cmd("streams", Pc().p(st_).p(w.y).p(w.strength).p(m ? m->gain.addr : 0).p(b_.n.addr).p(low).u(w.how | (m ? 4 : 0) | (low ? 8 : 0)), 1, 4 * t)}; }
     /// Normalised streams `n` -> what a part reads.
-    void gather(const Mixer& m, u64 n, u64 x, u64 strength, usize t, u64 low = 0, u64 up = 0) { if (!low) low = b_.low.addr; if (!up) up = b_.up.addr; phase("streams", {mul(m.down, n, S, low, LOW, t, true)}); phase("streams", {mul(m.up, low, LOW, up, S, t)}); phase("streams", {cmd("read", Pc().p(n).p(up).p(m.inject.addr).p(x).p(strength).u(m.inject.buf != nullptr), t)}); }
-    void read(const Mixer& m, const Pending& w, usize& points, usize t) { phase("streams", {streams(w, &m, t)}); if (w.how) capture(points); gather(m, b_.n.addr, b_.x.addr, b_.strength.addr, t); }
-    /// Three n-gram positions per token, 16 rows of the table: the end of a text forgets what came before it.
-    void lookUp(std::span<const u32> tokens) {
-        const auto& t = *table_; auto [one, two] = before_; std::vector<u64> rows; for (const u32 k : tokens) { const u64 a = one, b = one == ends_ ? ends_ : two, x = k * t.mix[0] ^ a * t.mix[1], y = x ^ b * t.mix[2]; for (usize h = 0; h < 16; ++h) rows.push_back((h < 8 ? x : y) % t.sizes[h] + t.offsets[h]); two = one; one = k; }
-        parallelFor(rows.size(), [&](usize i) { b_.grams.write(i * 640, bytesOf(g.rows(*t.rows, rows[i], 1))); });
+    void gather(const Mixer& m, u64 n, u64 x, u64 strength, usize t, u64 low = 0, u64 up = 0, u64 nLow = 0, u64 xLow = 0) {
+        if (!low) low = b_.low.addr; if (!up) up = b_.up.addr; const u32 k = u(std::min(t, FEW)), cut = 8; const auto &a = m.down.parts[0], &b = m.up.parts[0];
+        if (t == 1) { phase("streams", {{pipe("mat1", {a.fmt, u(S), 0, cut, 1}), Pc().p(a.w.addr).p(n).p(low).u(LOW).u(1).u(u(S)).u(LOW), LOW / 64, cut}}); phase("streams", {{pipe("mat1", {b.fmt, LOW, 0, 1, cut}), Pc().p(b.w.addr).p(low).p(up).u(u(S)).u(1).u(LOW).u(u(S)), S / 64, 1}}); }
+        else if (t <= FEW) { phase("streams", {{pipe(MAT[k], {a.fmt, u(S), 0, cut, 1}), Pc().p(a.w.addr).p(n).p(low).u(LOW).u(k).u(u(S)).u(LOW), LOW / 64, cut}}); phase("streams", {{pipe(MAT[k], {b.fmt, LOW, 0, 1, cut}), Pc().p(b.w.addr).p(low).p(up).u(u(S)).u(k).u(LOW * cut).u(u(S)), S / 64, 1}}); }
+        else if (!nLow) { phase("streams", mul(m.down, n, S, low, LOW, t, true)); phase("streams", mul(m.up, low, LOW, up, S, t)); }
+        else {
+            phase("streams", {{pipe("qwen_gemm", {a.fmt, u(S), 0, cut}, 32), Pc().p(a.w.addr).p(nLow).p(low).u(LOW).u(u(t)).u(u(S)).u(LOW), u(ceilDiv(t, 128)) * cut, u(ceilDiv(LOW, 128))}}); phase("streams", {cmd("qwen_join", Pc().p(low).p(b_.lowHalf.addr).u(u(t * LOW / 4)).u(cut).u(u(roundUp(t, 16) * LOW / 4)), ceilDiv(t * LOW / 4, 64))});
+            phase("streams", {{pipe("qwen_gemm", {b.fmt, LOW, 1, 1}, 32), Pc().p(b.w.addr).p(b_.lowHalf.addr).p(up).u(u(S)).u(u(t)).u(LOW).u(u(S)), u(ceilDiv(t, 128)), u(ceilDiv(S, 128))}}); n = nLow;
+        }
+        phase("streams", {cmd("read", Pc().p(n).p(up).p(m.inject.addr).p(x).p(strength).p(xLow).u((m.inject.buf ? 1 : 0) | (xLow ? 2 : 0)), D / 256, t)});
     }
+    void read(const Mixer& m, const Pending& w, usize& points, usize t) { const bool wide = t > FEW; phase("streams", streams(w, &m, t, wide ? b_.nLow.addr : 0)); if (w.how) capture(points); gather(m, b_.n.addr, b_.x.addr, b_.strength.addr, t, 0, 0, wide ? b_.nLow.addr : 0, wide ? b_.xLow.addr : 0); }
+    void remember(const Memory& m, usize t) {
+        const bool wide = t > FEW; const auto P = [](u64 a) { return Pc().p(a); }; phase("memory", join(prod(m.in, b_.x.addr, low(b_.xLow, wide), D, b_.y.addr, 16384, t), prod(m.gates, b_.x.addr, low(b_.xLow, wide), D, b_.gates.addr, 128, t)));
+        phase("memory", {cmd("memory_in", P(b_.y.addr).p(m.conv.addr).p(m.past.addr).p(b_.conv.addr).u(u(t)).u(u(pos)).u(16384), 80, ceilDiv(t, 32))});
+        phase("memory", {{wide ? pipe("memory", {}, 32) : pipe("memory_few", {}), P(b_.conv.addr).p(b_.gates.addr).p(m.a.addr).p(m.dt.addr).p(m.state.addr).p(b_.o.addr).u(u(t)).u(128).u(u(slot_)), wide ? 192u : 1536u, 1}, cmd("memory_past", P(b_.y.addr).p(m.past.addr).u(u(t)).u(u(pos)).u(16384), 160, std::min(t, FEW))});
+        phase("memory", {cmd("memory_out", P(b_.o.addr).p(b_.y.addr + CHANNELS * 4).p(m.gain.addr).p(b_.on.addr).u(16384).u(wide), 48, t)}); phase("memory", prod(m.out, b_.on.addr, low(b_.on, wide), VALUES, b_.mixed.addr, D, t));
+    }
+    /// `block`: -1 for the draft layer; `keys`: only what the next tokens will read of these.
+    void attend(const Attention& a, usize at, usize t, int block, bool keys = false) {
+        const auto P = [](u64 a) { return Pc().p(a); }; const usize done = at / 4, whole = (at + t) / 4; const bool wide = t > FEW, pick = whole > KEEP / 4, seen = block >= 0 && levels_.threads == block, together = wide && !seen;
+        phase("attention", join(prod(a.in, b_.x.addr, low(b_.xLow, wide), D, b_.y.addr, 13312, t), prod(a.index, b_.x.addr, low(b_.xLow, wide), D, b_.idx.addr, 640, t)));
+        phase("attention", {cmd("attention_in", P(b_.y.addr).p(a.qn.addr).p(a.kn.addr).p(b_.turn.addr).p(b_.q.addr).p(a.keys.addr).p(a.values.addr).u(u(at)).u(13312).u(u(ctx_)), 28, t), cmd("index_in", P(b_.idx.addr).p(a.iqn.addr).p(b_.turn.addr).p(b_.iq.addr).p(a.raw.addr).u(u(at)).u(640), 5, t)});
+        if (whole > done) phase("indexer", {cmd("index_key", P(a.raw.addr).p(a.ikn.addr).p(b_.turn.addr).p(a.groups.addr).u(u(done)), whole - done)}); if (keys) return;
+        if (pick) phase("indexer", {cmd("index_pick", P(b_.iq.addr).p(a.groups.addr).p(b_.score.addr).p(b_.pick.addr).p(b_.count.addr).u(u(at)).u(u(ctx_ / 4)), t)});
+        if (together) phase("attention", {{pipe("attention_batch", {}, 32), P(b_.q.addr).p(b_.y.addr).p(a.keys.addr).p(a.values.addr).p(b_.pick.addr).p(b_.count.addr).p(b_.on.addr).u(u(at)).u(u(t)).u(13312).u(u(ctx_)).u(pick), u(t), 2}});
+        else if (seen) phase("attention", {cmd("attention", P(b_.q.addr).p(b_.y.addr).p(a.keys.addr).p(a.values.addr).p(b_.pick.addr).p(b_.count.addr).p(b_.on.addr).p(b_.seen.addr).u(u(at)).u(13312).u(u(ctx_)).u(pick).u(u(watched_)), 24, t)});
+        else { const usize parts = pick ? 4 : std::min<usize>(ceilDiv(at + t, 576), 4); phase("attention", {cmd("attention_part", P(b_.q.addr).p(a.keys.addr).p(a.values.addr).p(b_.pick.addr).p(b_.count.addr).p(b_.parts.addr).u(u(at)).u(u(ctx_)).u(pick).u(u(parts)), 24, t * parts)}); phase("attention", {cmd("attention_join", P(b_.y.addr).p(b_.parts.addr).p(b_.on.addr).u(13312).u(u(parts)), 24, t)}); }
+        phase("attention", prod(a.out, b_.on.addr, together ? b_.on.addr : 0, VALUES, b_.mixed.addr, D, t)); if (seen) { picked_ = pick; if (pick) phase("probes", {copy(b_.pick.addr + watched_ * MOST * 4, b_.list.addr, MOST)}); }
+    }
+    /// The groups of codes that a format names, once per format.
+    u64 groups(u32 fmt) {
+        if (fmt != 18 && fmt != 21 && fmt != 22) return 0; auto& b = groups_[fmt]; if (!b.buf) { const auto v = groupsOf(fmt == 22 ? Ty::Iq2S : fmt == 21 ? Ty::Iq3S : Ty::Iq3Xxs); b = gpu.alloc(v.size() * 4, Kind::Vram); b.write(0, bytesOf(v)); } return b.addr;
+    }
+    void work(const Block& l, usize t, int block) {
+        const auto P = [](u64 a) { return Pc().p(a); }; const bool wide = t > FEW, sorted = wide && held(l.gate) && held(l.down); const usize i = static_cast<usize>(std::max(block, 0));
+        phase("experts", join(prod(l.route, b_.x.addr, low(b_.xLow, wide), D, b_.g.addr, 512, t), prod(l.shared, b_.x.addr, low(b_.xLow, wide), D, b_.sh.addr, 1280, t))); phase("experts", {cmd("qwen_route", P(b_.g.addr).p(b_.ids.addr).p(b_.share.addr), t), cmd("glu", P(b_.sh.addr).p(b_.hidden.addr).u(640).u(wide), 10, t)});
+        Phase next = prod(l.sharedDown, b_.hidden.addr, low(b_.hidden, wide), 640, b_.fromShared.addr, D, t);
+        if (sorted) next.push_back({pipe("qwen_lists", {5, 10}), P(b_.ids.addr).p(b_.lists.addr).p(b_.sorted.addr).p(b_.place.addr).p(b_.ind.addr).u(u(t * 10)), 1, 1}); else next.push_back({pipe("expert_up", {l.gate.fmt, D}), P(l.gate.w.addr).p(l.up.w.addr).p(b_.x.addr).p(b_.units.addr).p(b_.ids.addr).u(640).u(0).p(groups(l.gate.fmt)), 10, u(t * 10)});
+        if (block >= 0 && levels_.routes) { next.push_back(copy(b_.ids.addr, b_.routes.addr + i * ub_ * 128, t * 10)); next.push_back(copy(b_.share.addr, b_.routes.addr + i * ub_ * 128 + ub_ * 64, t * 10)); } if (block >= 0 && levels_.units == block) { lowUnits_ = wide; next.push_back(copy(b_.hidden.addr + watched_ * 640 * (wide ? 2 : 4), b_.watchedUnits.addr, wide ? 320 : 640)); } phase("experts", std::move(next));
+        if (sorted) {
+            const auto pass = [&](const char* n, const Weights& a, const Weights& b, u64 x, u64 y, usize rows, u64 off) { Cmd c{pipe(n, {a.fmt, u(a.cols)}, 32), P(a.w.addr).p(b.w.addr).p(x).p(y).p(b_.lists.addr).p(b_.sorted.addr).u(u(rows)).u(0).p(groups(a.fmt))}; c.indirect = b_.ind.buf; c.offset = off; phase("experts", {std::move(c)}); };
+            pass("experts_up", l.gate, l.up, b_.xLow.addr, b_.units.addr, 640, 0); pass("experts_down", l.down, l.down, b_.units.addr, b_.wrote.addr, D, 12);
+            phase("experts", {cmd("experts_mix", P(b_.x.addr).p(l.sharedGate.addr).p(b_.fromShared.addr).p(b_.wrote.addr).p(b_.share.addr).p(b_.place.addr).p(b_.mixed.addr), t)});
+        } else {
+            phase("experts", {{pipe("expert_down", {l.down.fmt, 640}), P(l.down.w.addr).p(b_.units.addr).p(b_.wrote.addr).p(b_.ids.addr).p(b_.share.addr).u(D), 40, u(t * 2)}});
+            phase("experts", {cmd("experts_sum", P(b_.x.addr).p(l.sharedGate.addr).p(b_.fromShared.addr).p(b_.wrote.addr).p(b_.mixed.addr), t)});
+        }
+    }
+
+    /// One step of each size.
+    void warm() { const std::vector<u32> k(32, 0); for (const usize t : {1u, 2u, 3u, 4u, 5u, 32u}) step(std::span(k).first(t), std::min(t, FEW)); if (draft_) { const auto x = std::exchange(sureness, 0.f); for (const usize n : {1u, 2u, 3u, 4u}) { spec(0, n); accept(std::span(k).first(n), n); } sureness = x; } reset(); }
+
+    // --- drafts ----------------------------------------------------------------------------------------------------------
+    /// The state before position `p`: that of the last step, and the one before it.
+    u64 state(usize p) const { return draft_->states.addr + (p - base_) * S * 4; }
+    /// The draft layer reads `n` words from position `at`, each with the state before it. Only its keys, or up to the scores of the word after the last one.
+    void feed(usize at, usize n, u64 emb, u64 states, bool keys) {
+        auto& d = *draft_; const bool wide = n > FEW; const auto P = [](u64 a) { return Pc().p(a); }; usize none = 0; const usize seen = std::exchange(watched_, ~usize{0}); st_ = d.start.addr;
+        phase("draft", {cmd("draft_in", P(emb).p(states).p(d.wordGain.addr).p(d.hiddenGain.addr).p(d.e.addr).p(d.h.addr).p(d.eLow.addr).p(d.hLow.addr).u(wide), n)}); phase("draft", join(prod(d.word, d.e.addr, low(d.eLow, wide), D, d.eOut.addr, D, n), prod(d.hidden, d.h.addr, low(d.hLow, wide), D, d.hOut.addr, D, 4 * n))); phase("draft", {cmd("draft_start", P(d.eOut.addr).p(d.hOut.addr).p(st_), n)});
+        read(d.block.first, {}, none, n); attend(*d.block.attention, at, n, -1, keys);
+        if (!keys) { Pending w{1, b_.mixed.addr, b_.strength.addr}; read(d.block.second, w, none, n); work(d.block, n, -1); phase("streams", streams(w, &d.exit, n)); gather(d.exit, b_.n.addr + (n - 1) * S * 4, d.hid.addr, 0, 1); const auto& h = head_.parts[0]; const usize tile = h.w.size / roundUp(ceilDiv(h.rows, 64), 2); const auto part = [&](usize from, usize to) { return Cmd{pipe("mat1", {h.fmt, D, 0, 1, 1}), P(h.w.addr + from / 64 * tile).p(d.hid.addr).p(d.scores.addr + from * 4).u(u(to - from)).u(1).u(D).u(0), u(ceilDiv(to - from, 64)), 1}; };
+            phase("draft", {part(0, COMMON), part(rare(), plan_.words)}); phase("draft", {cmd("draft_best", P(d.scores.addr).p(d.best.addr).u(u(plan_.words)).u(0), COMMON / 4096), cmd("draft_best", P(d.scores.addr).p(d.best.addr + COMMON / 4096 * 16).u(u(plan_.words)).u(u(rare() / 4096)), 1)}); }
+        submit(); fed_ = at + n; watched_ = seen;
+    }
+    /// The words a draft can be: the first ones of the vocabulary, the most common, and the last 4096 at most, where the marks are.
+    static constexpr usize COMMON = 24 * 4096;
+    usize rare() const { return (plan_.words - 1) / 4096 * 4096; }
+    /// The words read since the draft layer last read.
+    void catchUp() { auto& d = *draft_; const usize n = pos - fed_; const auto& te = g.t("token_embd.weight"); for (usize i = 0; i < n; ++i) d.emb.write(i * D * 4, bytesOf(g.rows(te, recent_[fed_ - base_ + i], 1))); feed(fed_, n, d.emb.addr, state(fed_), true); }
+    std::pair<u32, float> likeliest() const {
+        struct Best { float score; u32 word; float sum; u32 none; }; const auto* v = reinterpret_cast<const Best*>(draft_->best.map); const usize n = COMMON / 4096 + 1; const auto& b = *std::max_element(v, v + n, [](const Best& x, const Best& y) { return x.score < y.score; }); float all = 0; for (usize i = 0; i < n; ++i) all += v[i].sum * std::exp(v[i].score - b.score); return {b.word, 1 / all};
+    }
+    /// What the processor reads in the file for some tokens: their words, and three n-gram positions each, 16 rows of the table: the end of a text forgets what came before it.
+    void fetch(std::span<const u32> tokens, std::array<u32, 2> before, Buf& words, Buf& grams) const {
+        const auto take = [&](const Tensor& t, std::span<const u64> rows, Buf& to) {
+            const usize n = t.cols(); g.scattered(t, rows, [&](usize i, const u8* p) { decode(t.ty, p, n, reinterpret_cast<float*>(to.map) + i * n); });
+        };
+        take(g.t("token_embd.weight"), std::vector<u64>(tokens.begin(), tokens.end()), words); if (!table_) return;
+        const auto& t = *table_; auto [one, two] = before; std::vector<u64> rows; for (const u32 k : tokens) { const u64 a = one, b = one == ends_ ? ends_ : two, x = k * t.mix[0] ^ a * t.mix[1], y = x ^ b * t.mix[2]; for (usize h = 0; h < 16; ++h) rows.push_back((h < 8 ? x : y) % t.sizes[h] + t.offsets[h]); two = one; one = k; }
+        take(*t.rows, rows, grams);
+    }
+    /// Fetches the tokens that follow.
+    void foresee(std::array<u32, 2> before, usize t) {
+        auto& n = next_; if (!n.emb.buf) { n.emb = gpu.alloc(ub_ * D * 4, Kind::Host); n.grams = gpu.alloc(ub_ * D * 4, Kind::Host); } const auto v = std::span(coming_).subspan(read_, std::min(t, coming_.size() - read_)); n.tokens.assign(v.begin(), v.end()); n.before = before;
+        n.done = std::async(std::launch::async, [this] { fetch(next_.tokens, next_.before, next_.emb, next_.grams); });
+    }
+    bool ahead(std::span<const u32> tokens) { auto& n = next_; if (!n.done.valid()) return false; n.done.get(); if (n.before != before_ || !std::ranges::equal(n.tokens, tokens)) return false; std::swap(n.emb, b_.emb); std::swap(n.grams, b_.grams); return true; }
 
     // --- probes ----------------------------------------------------------------------------------------------------------
     /// The streams of the watched token as they are after a write, until the next one.
     void capture(usize& points) { if (watched_ == ~usize{0}) return; ph_.push_back({copy(b_.st.addr + watched_ * S * 4, b_.points.addr + points++ * S * 4, S)}); labels_.push_back("probes"); }
     void states(usize points, usize t) {
-        const usize extra = t <= 4 ? t - 1 : 0, n = points + extra; if (extra) phase("probes", {copy(b_.st.addr, b_.points.addr + points * S * 4, extra * S)}); // the other tokens of a small step, after the last write
-        phase("probes", {cmd("streams", Pc().p(b_.points.addr).p(0).p(0).p(exit_.gain.addr).p(b_.pn.addr).u(4), n)}); gather(exit_, b_.pn.addr, b_.px.addr, 0, n, b_.plow.addr, b_.pup.addr); Phase v{copy(b_.px.addr, b_.path.addr, points * D)}; usize r = 0; const auto row = [&](usize point) { v.push_back(copy(b_.px.addr + point * D * 4, b_.rows.addr + r++ * D * 4, D)); };
+        const usize extra = t <= FEW ? t - 1 : 0, n = points + extra; if (extra) phase("probes", {copy(b_.st.addr, b_.points.addr + points * S * 4, extra * S)}); // the other tokens of a small step, after the last write
+        phase("probes", {cmd("streams", Pc().p(b_.points.addr).p(0).p(0).p(exit_.gain.addr).p(b_.pn.addr).p(0).u(4), 1, 4 * n)}); gather(exit_, b_.pn.addr, b_.px.addr, 0, n, b_.plow.addr, b_.pup.addr); Phase v{copy(b_.px.addr, b_.path.addr, points * D)}; usize r = 0; const auto row = [&](usize point) { v.push_back(copy(b_.px.addr + point * D * 4, b_.rows.addr + r++ * D * 4, D)); };
         if (levels_.lens) for (usize i = 0; i < plan_.writes.size(); ++i) if (plan_.writes[i].part == Part::Experts) row(i); if (levels_.choices) { for (usize i = 0; i < extra; ++i) row(points + i); row(points - 1); } if (levels_.norms) v.push_back(copy(b_.points.addr, b_.whole.addr, points * S)); phase("probes", std::move(v));
-        if (r) { phase("probes", {mul(head_, b_.rows.addr, D, b_.scores.addr, PADDED, r)}); phase("probes", {cmd("probe_best", Pc().p(b_.scores.addr).p(b_.best.addr).u(u(PADDED)), r)}); }
+        if (r) { phase("probes", mul(head_, b_.rows.addr, D, b_.scores.addr, PADDED, r)); phase("probes", {cmd("probe_best", Pc().p(b_.scores.addr).p(b_.best.addr).u(u(PADDED)), r)}); }
     }
     void publish(std::span<const u32> tokens, usize points) {
         Frame f; const usize t = tokens.size(), B = plan_.blocks; const auto& v = levels_; f.pos = pos; f.t = f.accepted = t; f.layers = f.blocks = B; f.width = D; f.heads = 24; f.levels = v; f.tokens.assign(tokens.begin(), tokens.end()); f.lensToken = t - 1; if (v.timings && prof_) for (const auto& [k, us] : *prof_) f.info.add(k, us);
@@ -204,10 +310,10 @@ private:
         if (v.norms) { // of the watched token: the root mean square of each stream, then the length of the whole state
             f.streams = 4; f.norms.assign(B * t * 5, 0); const auto x = b_.whole.floats(points * S); for (usize i = 0; i < points; ++i) if (const auto& w = plan_.writes[i]; w.part == Part::Experts) { float* o = &f.norms[(w.block * t + t - 1) * 5]; double all = 0; for (usize k = 0; k < 4; ++k) { const auto y = x.subspan(i * S + k * D, D); double e = 0; for (const float a : y) e += static_cast<double>(a) * a; o[k] = static_cast<float>(std::sqrt(e / D)); all += e; } o[4] = static_cast<float>(std::sqrt(all)); }
         }
-        const usize rows = v.choices ? (t <= 4 ? t : 1) : 0; const auto* best = reinterpret_cast<const Unit*>(b_.best.map); usize at = 0; if (v.lens) { f.lens.assign(best, best + B * Frame::LENS); at = B * Frame::LENS; } if (rows) { f.choices.assign(best + at, best + at + rows * Frame::LENS); f.choiceFrom = t - rows; }
+        const usize rows = v.choices ? (t <= FEW ? t : 1) : 0; const auto* best = reinterpret_cast<const Unit*>(b_.best.map); usize at = 0; if (v.lens) { f.lens.assign(best, best + B * Frame::LENS); at = B * Frame::LENS; } if (rows) { f.choices.assign(best + at, best + at + rows * Frame::LENS); f.choiceFrom = t - rows; }
         if (v.routes) { f.experts.resize(B * t * 10); f.weights.resize(B * t * 10); for (usize i = 0; i < B; ++i) { std::memcpy(&f.experts[i * t * 10], b_.routes.map + i * ub_ * 128, t * 40); std::memcpy(&f.weights[i * t * 10], b_.routes.map + i * ub_ * 128 + ub_ * 64, t * 40); } }
         const auto top = [](std::span<const float> x, usize k, auto&& key) { std::vector<u32> o(x.size()); std::iota(o.begin(), o.end(), 0u); std::ranges::partial_sort(o, o.begin() + static_cast<std::ptrdiff_t>(k), std::greater{}, [&](u32 i) { return key(x[i]); }); o.resize(k); return o; };
-        if (v.units >= 0) { const auto x = b_.watchedUnits.floats(640); for (const u32 i : top(x, Frame::UNITS, [](float a) { return std::fabs(a); })) f.units.push_back({i, x[i]}); }
+        if (v.units >= 0) { std::vector<float> x(640); if (lowUnits_) { std::vector<u16> y(640); std::memcpy(y.data(), b_.watchedUnits.map, 1280); std::ranges::transform(y, x.begin(), [](u16 k) { return halo::half(k); }); } else std::memcpy(x.data(), b_.watchedUnits.map, 2560); for (const u32 i : top(x, Frame::UNITS, [](float a) { return std::fabs(a); })) f.units.push_back({i, x[i]}); }
         if (v.threads >= 0) for (usize h = 0; h < 24; ++h) { const auto x = b_.seen.floats((h + 1) * MOST).subspan(h * MOST); for (const u32 i : top(x, Frame::THREADS, [](float a) { return a; })) f.threads.push_back({picked_ ? b_.list.uints(MOST)[i] : i, x[i], {}}); }
         const std::scoped_lock l(reading_); f.seq = ++seq_; if (frames_.size() >= 16) { frames_.pop_front(); ++lost_; } frames_.push_back(std::move(f));
     }

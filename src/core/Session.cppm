@@ -125,16 +125,16 @@ public:
         }
         hist_.clear(); Stats st; st.prompt = prompt.size(); st.reused = from; Rng rng(s.seed); const usize ub = e.batch(); const auto go = [&] { return !between || between(); };
         // snapshot taken at the end of the prompt: the next turn often removes the reasoning from the history
-        for (usize i = from; i < end; i += ub) { if (!go()) { e.reset(); e.margin.reset(); st.stop = "abort"; return st; } e.step(prompt.subspan(i, std::min(ub, end - i)), i + ub >= end); }
+        e.expect(prompt.subspan(from)); for (usize i = from; i < end; i += ub) { if (!go()) { e.reset(); e.margin.reset(); st.stop = "abort"; return st; } e.step(prompt.subspan(i, std::min(ub, end - i)), i + ub >= end); }
         if (end - from >= 32) { ++clock_; usize k = 0; for (usize i = 1; i < Model::SNAPS; ++i) if ((snaps_[i] ? snaps_[i]->second : 0) < (snaps_[k] ? snaps_[k]->second : 0)) k = i; snaps_[k].reset(); e.snapshot(k, {}); snaps_[k] = {std::vector(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(end)), clock_}; }
         go(); if (!th.lead.empty()) e.step(th.lead, 1); else if (from == end) e.again(); /* the same prompt again */ Said said(s, th); u32 next = choose(0, s, rng, said); st.promptS = since(t0); std::vector<u32> hist(prompt.begin(), prompt.end()); hist.insert(hist.end(), th.lead.begin(), th.lead.end()); t0 = Clock::now();
         // `hist`: tokens read by the engine; `next` is chosen and sent out, but not read yet
         for (bool on = true; on;) {
             if (next == eos) { st.stop = "stop"; break; } ++st.gen; if (!cb(next) || !go()) { st.stop = "abort"; break; } if (st.gen >= max) break;
-            const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 ? pace_.best(3) : most, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) break;
-            if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng, said); pace_.add(0, 0, since(c0)); continue; }
-            const auto d = e.spec(next, nd, prof); usize a = 0; u32 fresh = choose(0, s, rng, said); while (a < nd && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng, said); }
-            pace_.add(nd, a, since(c0)); e.accept(d, a); hist.push_back(next); hist.insert(hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += nd; st.accepted += a;
+            const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 && !e.paced() ? pace_.best(3) : most, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) break;
+            if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng, said); if (!e.paced()) pace_.add(0, 0, since(c0)); continue; }
+            const auto d = e.spec(next, nd, prof); const usize n = d.size(); usize a = 0; u32 fresh = choose(0, s, rng, said); while (a < n && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng, said); }
+            if (!e.paced()) pace_.add(n, a, since(c0)); e.accept(d, a); hist.push_back(next); hist.insert(hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += n; st.accepted += a;
             for (usize i = 0; i < a && on; ++i) { ++st.gen; if (!cb(d[i])) { st.stop = "abort"; on = false; } else if (st.gen >= max) on = false; } next = fresh;
         }
         e.margin.reset(); hist_ = std::move(hist); st.genS = since(t0); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } return st;

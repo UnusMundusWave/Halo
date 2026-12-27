@@ -1,0 +1,14 @@
+#version 460
+// Author: UnusMundusWave
+// Entry of the draft layer: the word and the state of the four streams before it, each at unit size. In half precision too (flags 1).
+#include "c.glsl"
+layout(constant_id = 0) const uint D = 2560;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 e; V4 h; V4 eg; V4 hg; VW eo; VW ho; W2O el; W2O hl; uint flags; } p;
+void main() {
+    const uint t = gl_WorkGroupID.x, Q = D / 4, N = D / 256; vec4 e[N], h[4 * N]; float a = 0, b = 0;
+    [[unroll]] for (uint i = 0; i < N; i++) { e[i] = p.e.v[t * Q + i * 64 + LANE]; a += dot(e[i], e[i]); } [[unroll]] for (uint i = 0; i < 4 * N; i++) { h[i] = p.h.v[t * 4 * Q + i * 64 + LANE]; b += dot(h[i], h[i]); }
+    a = inversesqrt(subgroupAdd(a) / D + 1e-6); b = inversesqrt(subgroupAdd(b) / (4 * D) + 1e-6);
+    [[unroll]] for (uint i = 0; i < N; i++) { const uint c = i * 64 + LANE; const vec4 v = e[i] * a * p.eg.v[c]; p.eo.v[t * Q + c] = v; if (p.flags != 0) p.el.v[t * Q + c] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+    [[unroll]] for (uint i = 0; i < 4 * N; i++) { const uint c = i * 64 + LANE; const vec4 v = h[i] * b * p.hg.v[c]; p.ho.v[t * 4 * Q + c] = v; if (p.flags != 0) p.hl.v[t * 4 * Q + c] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+}

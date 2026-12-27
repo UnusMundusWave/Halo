@@ -25,6 +25,7 @@
 #include <webfront/testing/bdd/Core.hpp>
 #include "Window.hpp"
 import halo.util;
+import halo.blocks;
 import halo.json;
 import halo.jinja;
 import halo.tokenizer;
@@ -55,6 +56,17 @@ template <typename F> bool throws(F&& f) { try { f(); return false; } catch (con
 template <typename F> bool soon(F&& f) { for (int i = 0; i < 500; ++i) { if (f()) return true; std::this_thread::sleep_for(std::chrono::milliseconds(10)); } return false; }
 
 const Scenario json{"JSON", [] {
+    given("the same bytes, read as blocks of each format", [&] {
+        struct Known { Ty type; std::array<usize, 2> ones; double sum, size; }; // `ones`: where the scales of a block are, set to 1. The two totals come from the Python package of ggml
+        const std::array<Known, 10> all{{{Ty::Q8_0, {0, 0}, -1682, 32696}, {Ty::Q5_1, {0, 2}, 33881, 8528}, {Ty::Q4_K, {0, 2}, 393891, 103889}, {Ty::Q5_K, {0, 2}, 842727, 218855}, {Ty::Q6_K, {208, 208}, 77600, 512638}, {Ty::Iq4, {0, 0}, -12538, 28632}, {Ty::Iq4Xs, {0, 0}, 28570, 514918}, {Ty::Iq3Xxs, {0, 0}, 7658, 54573}, {Ty::Iq3S, {0, 0}, 9455, 52634}, {Ty::Iq2S, {0, 0}, 4824.75, 22454.375}}};
+        for (const auto& k : all) then(std::format("{} gives the numbers of the reference", name(k.type)), [&] {
+            const usize per = info(k.type).per, bytes = info(k.type).bytes; std::vector<u8> b(512 / per * bytes); for (usize i = 0; i < b.size(); ++i) b[i] = static_cast<u8>(i * 151 + (i >> 3) * 29 + 17);
+            for (usize i = 0; i < b.size(); i += bytes) for (const usize d : k.ones) { b[i + d] = 0; b[i + d + 1] = 0x3C; }
+            std::vector<float> v(512); decode(k.type, b.data(), 512, v.data()); double sum = 0, size = 0; for (usize i = 0; i < 512; ++i) { sum += v[i] * static_cast<double>(i % 7 + 1); size += std::abs(v[i]); }
+            expect(std::abs(sum - k.sum) < 1e-2 && std::abs(size - k.size) < 1e-2, std::format("{} and {}", sum, size));
+        });
+        then("two bits per weight give four levels", [&] { std::vector<u8> b(18, 0xE4); b[0] = 0; b[1] = 0x3C; std::vector<float> v(64); decode(Ty::Q2_0, b.data(), 64, v.data()); bool ok = true; for (usize i = 0; i < 64; ++i) ok &= v[i] == static_cast<float>(i % 4) - 1; expect(ok, "-1, 0, 1, 2, and again"); });
+    });
     given("a text with nested values, escapes and a surrogate pair", [&] {
         const std::string text = R"({"b":[1,-2,2.5,true,null],"a":{"é":"x\n\"\ud83d\ude00"}})";
         then("the values, their order and the text itself come back", [&] { const auto j = parseJson(text); expect(j["b"].array()->size() == 5, "length of the array"); expect(*j["a"]["é"].str() == "x\n\"\xf0\x9f\x98\x80", "escapes"); expect((*j.object())[0].first == "b", "order of the keys"); expect(dump(parseJson(dump(j))) == dump(j), "round trip"); });

@@ -1,0 +1,17 @@
+#version 460
+// Author: UnusMundusWave
+// One head, one token, 576 of the positions it can read: their weighted sum, the best score and the total of the weights, for `attention_join`. y: token and part.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 q; W2 kc; W2 vc; U pick; U count; VW o; uint pos, ctx, picked, parts; } p;
+const uint MOST = 2112, MANY = 576; shared float w[MANY];
+void main() {
+    const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y / p.parts, part = gl_WorkGroupID.y % p.parts, l = LANE, side = h / 12 * p.ctx, all = p.picked != 0 ? p.count.v[t] : p.pos + t + 1, from = part * MANY, n = all > from ? min(all - from, MANY) : 0, rounds = (n + 63) / 64, o = ((t * 24 + h) * p.parts + part) * 65; float top = -1e38, sum = 0; vec4 q[8];
+    for (uint r = 0; r < rounds; r++) {
+        const uint i = r * 64 + l; float d = -1e38;
+        if (i < n) { const uint j = (side + (p.picked != 0 ? p.pick.v[t * MOST + from + i] : from + i)) * 64; d = 0; for (uint c = 0; c < 64; c += 8) { [[unroll]] for (uint e = 0; e < 8; e++) { const uvec2 k = p.kc.v[j + c + e]; d += dot(p.q.v[(t * 24 + h) * 64 + c + e], vec4(unpackHalf2x16(k.x), unpackHalf2x16(k.y))); } } d *= 0.0625; top = max(top, d); }
+        w[i] = d;
+    }
+    barrier(); top = subgroupMax(top); for (uint r = 0; r < rounds; r++) { const uint i = r * 64 + l; const float e = i < n ? exp(w[i] - top) : 0; w[i] = e; sum += e; } barrier(); sum = subgroupAdd(sum);
+    vec4 v = vec4(0); for (uint i = 0; i < n; i += 8) { [[unroll]] for (uint e = 0; e < 8; e++) { const uint a = min(i + e, n - 1); const uvec2 k = p.vc.v[(side + (p.picked != 0 ? p.pick.v[t * MOST + from + a] : from + a)) * 64 + l]; v += (i + e < n ? w[a] : 0) * vec4(unpackHalf2x16(k.x), unpackHalf2x16(k.y)); } }
+    p.o.v[o + l] = v; if (l == 0) p.o.v[o + 64] = vec4(top, sum, 0, 0);
+}

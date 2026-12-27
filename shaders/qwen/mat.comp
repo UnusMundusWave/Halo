@@ -1,12 +1,21 @@
 #version 460
 // Author: UnusMundusWave
-// y = W x.
+// y = W x. A product may be cut by columns: each piece gives a vector, and the next product reads their sum.
 #include "c.glsl"
-#include "w.glsl"
-layout(constant_id = 2) const uint ACT = 0; // 1: silu(y / 4)
+layout(constant_id = 2) const uint ACT = 0;  // 1: silu(y / 4)
+layout(constant_id = 3) const uint CUT = 1;  // pieces of the columns, one per group in y (then one group of tokens only)
+layout(constant_id = 4) const uint SUM = 1;  // more than 1: x is silu(sum of that many vectors / 4)
 layout(push_constant, scalar) uniform P { W4 w; V4 x; F y; uint R, T, xs, ys; } p;
+#define VEC(t, i) vec_(x, xi[t], i)
+#define LO (CUT > 1 ? gl_WorkGroupID.y * (C / CUT) : 0)
+#define HI (CUT > 1 ? (gl_WorkGroupID.y + 1) * (C / CUT) : C)
+layout(constant_id = 1) const uint C = 2560;
+vec4 vec_(V4 x, uint at, uint i) { vec4 v = x.v[at + i]; if (SUM > 1) { [[unroll]] for (uint j = 1; j < SUM; j++) v += x.v[at + j * (C / 4) + i]; v *= 0.25; v = v / (1 + exp(-v)); } return v; }
+#define HAVE_C
+#include "w.glsl"
 void main() {
-    const uint tile = gl_WorkGroupID.x, t0 = gl_WorkGroupID.y * NT, row = tile * 64 + LANE; uint xi[NT]; [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = min(t0 + t, p.T - 1) * p.xs / 4;
+    tables();
+    const uint tile = gl_WorkGroupID.x, t0 = CUT > 1 ? 0 : gl_WorkGroupID.y * NT, piece = CUT > 1 ? gl_WorkGroupID.y : 0, row = tile * 64 + LANE; uint xi[NT]; [[unroll]] for (uint t = 0; t < NT; t++) xi[t] = min(t0 + t, p.T - 1) * p.xs / 4;
     float r[NT]; r = product(p.w, tile * 64 * ROW + LANE, p.x, xi);
-    if (row < p.R) [[unroll]] for (uint t = 0; t < NT; t++) if (t0 + t < p.T) { float v = r[t]; if (ACT == 1) { v *= 0.25; v = v / (1 + exp(-v)); } p.y.v[(t0 + t) * p.ys + row] = v; }
+    if (row < p.R) [[unroll]] for (uint t = 0; t < NT; t++) if (t0 + t < p.T) { float v = r[t]; if (ACT == 1) { v *= 0.25; v = v / (1 + exp(-v)); } p.y.v[((t0 + t) * CUT + piece) * p.ys + row] = v; }
 }

@@ -73,6 +73,24 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 - Drafts: 2 for Halo; Gufo with `--speculative mtp` and its own settings.
 - `gufo bench` shows 170 to 177 tokens per second with drafts, on a text of its own that was not compared.
 
+## Against Strata
+
+27 December 2026, same machine, nothing else on the GPU. [Strata](https://github.com/Niko1221/Strata) 0.1.94 and Halo read the same files: Qwen3.8 Flash Next in its [smaller version](MODELS.md#files), and the same draft layer. Tokens per second, median (minimum to maximum).
+
+| Measure | Halo | Strata | Halo against Strata |
+|---|---|---|---|
+| Reading 622 to 695 tokens | 819 (756 to 938) | 691 (627 to 701) | +19 % |
+| Reading 5,910 to 6,003 tokens | 1,047 (952 to 1,058) | 1,456 (1,382 to 1,476) | -28 % |
+| Writing: why the sky is blue | 43.1 (38.3 to 45.5) | 48.3 (47.3 to 49.3) | -11 % |
+| Writing: a list | 68.0 (64.7 to 70.3) | 62.1 (61.3 to 62.8) | +9 % |
+| Writing: code | 62.3 (61.1 to 69.0) | 77.7 (75.5 to 80.0) | -20 % |
+| Writing: a story | 35.8 (32.4 to 37.7) | 39.9 (39.8 to 42.3) | -10 % |
+
+- Same questions for both, sent to their server by the same program: temperature 0, no thinking, 200 tokens at most. Each engine is timed by its own clock.
+- 5 passes for Halo, 3 for Strata. They were not measured in turn: Strata ran four hours earlier. From one run to the next, Halo moves by 5 to 15 %, so the small gaps mean little.
+- Halo: context of 16,384 tokens, up to 4 drafts, default mode. Strata: the settings of its launcher, with a context of 262,144 tokens, room for 4 requests at a time, and up to 4 drafts.
+- In its default mode, Halo rounds more when it reads a prompt: [what it changes](MODELS.md#what-is-proved).
+
 ## Cost of the probes
 
 2 drafts, 48 tokens, each level in turn with no probe, median of 5 passes (`halo-mistral probes --n 48 --passes 5`). The tokens are the same at every level.

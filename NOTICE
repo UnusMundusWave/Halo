@@ -13,13 +13,15 @@ This program uses the following components, which keep their own licences. They 
 - Microsoft Edge WebView2 SDK: Microsoft's BSD-style licence, in the package.
 - Vulkan headers and loader, by The Khronos Group: Apache-2.0 (headers: Apache-2.0 OR MIT).
 
-Part of this repository is adapted from another project, which keeps its own licence:
+Parts of this repository are adapted from other projects, which keep their own licence:
 
 - Gufo, by the gufo contributors: MIT. The head of the drafts (`shaders/sign_head.comp`, and the code that prepares its data) is adapted from it. https://github.com/gufo-org/gufo
+- ggml, by the ggml authors: MIT. The three tables of codes in `src/core/Blocks.cppm` are its own, and the formats of the weights are read as it defines them. https://github.com/ggml-org/ggml
 
     MIT License
 
     Copyright (c) 2026 gufo contributors
+    Copyright (c) 2023-2024 The ggml authors
 
     Permission is hereby granted, free of charge, to any person obtaining a copy
     of this software and associated documentation files (the "Software"), to deal
