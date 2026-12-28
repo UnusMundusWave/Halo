@@ -115,7 +115,7 @@ public:
 
     usize drafts() const override { return draft_ && !levels_.any() ? FEW - 1 : 0; }
     bool paced() const override { return true; }
-    /// Writes up to `nd` drafts after `next`, as long as the layer is sure enough of them, then reads them all at once.
+    /// Writes up to `nd` drafts after `next`, then reads them.
     std::vector<u32> spec(u32 next, usize nd, Profile* prof = nullptr) override {
         auto& d = *draft_; const auto& te = g.t("token_embd.weight"); const auto word = [&](usize i, u32 k) { d.emb.write(i * D * 4, bytesOf(g.rows(te, k, 1))); }; prof_ = prof; heavy_ = false; std::vector<u32> all{next};
         const usize n = pos - fed_ + 1; for (usize i = 0; i + 1 < n; ++i) word(i, recent_[fed_ - base_ + i]); word(n - 1, next); feed(fed_, n, d.emb.addr, state(fed_), false); usize row = n - 1;
@@ -149,7 +149,7 @@ private:
     Weights one(const std::string& n) { return one(g, n); }
     /// `every`: the experts of the file have that many rows, of which 640 are kept, from the row `first`.
     Weights one(const Gguf& from, const std::string& n, usize every = 0, usize first = 0) {
-        const auto& f = from.t(n); const usize rows = every ? f.rows() / every * 640 : f.rows(), rb = f.rowBytes(), tile = rawTile(f.ty, f.cols()), tiles = ceilDiv(rows, 64); Weights m{gpu.alloc(tile * roundUp(tiles, 2), Kind::Vram), rows, f.cols(), rawFormat(f.ty)}; // the products of a batch take 128 rows at a time
+        const auto& f = from.t(n); const usize rows = every ? f.rows() / every * 640 : f.rows(), rb = f.rowBytes(), tile = rawTile(f.ty, f.cols()), tiles = ceilDiv(rows, 64); Weights m{gpu.alloc(tile * roundUp(tiles, 2), Kind::Vram), rows, f.cols(), rawFormat(f.ty)};
         parallelFor(ceilDiv(tiles, 16), [&](usize c) { const usize r0 = c * 1024, r1 = std::min(rows, r0 + 1024); std::vector<u8> b((r1 - r0) * rb); if (!every) from.readAt(f, r0 * rb, b); else for (usize r = r0; r < r1; r += 64) from.readAt(f, (r / 640 * every + first + r % 640) * rb, std::span(b).subspan((r - r0) * rb, 64 * rb)); for (usize r = r0; r < r1; r += 64) m.w.write(r / 64 * tile, packRaw(f.ty, std::span(b).subspan((r - r0) * rb, std::min<usize>(64, r1 - r) * rb), f.cols())); }); return m;
     }
     Stack load(const std::vector<std::string>& names) { Stack s; for (const auto& n : names) { s.parts.push_back(one(n)); const auto& w = s.parts.back(); ensure(s.cols == 0 || s.cols == w.cols, "{}: {} columns", n, w.cols); s.cols = w.cols; s.rows += w.rows; } return s; }
@@ -191,11 +191,11 @@ private:
     Cmd copy(u64 a, u64 b, usize n) { return cmd("copy", Pc().p(a).p(b), ceilDiv(n, 64)); }
     Cmd half(u64 a, u64 b, usize n, usize t) { return cmd("tohalf", Pc().p(a).p(b).u(u(t * n / 4)), ceilDiv(t * n / 4, 512)); }
     static constexpr const char* MAT[] = {"", "mat1", "mat2", "mat3", "mat4", "mat5"};
-    /// y = W x, up to five tokens per group.
+    /// y = W x.
     Phase mul(const Stack& s, u64 x, usize xs, u64 y, usize ys, usize t, bool act = false) {
         const usize n = std::min(t, FEW); Phase v; for (const auto& m : s.parts) { v.push_back({pipe(MAT[n], {m.fmt, u(m.cols), act, 1, 1}), Pc().p(m.w.addr).p(x).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), u(ceilDiv(m.rows, 64)), u(ceilDiv(t, n))}); y += m.rows * 4; } return v;
     }
-    /// The same, for the many tokens of a batch, when their vectors are at hand in half precision (`low`).
+    /// The same, for the many tokens of a batch.
     Phase prod(const Stack& s, u64 x, u64 low, usize xs, u64 y, usize ys, usize t) {
         if (!low) return mul(s, x, xs, y, ys, t); Phase v; for (const auto& m : s.parts) { v.push_back({pipe("qwen_gemm", {m.fmt, u(m.cols), 0, 1}, 32), Pc().p(m.w.addr).p(low).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), u(ceilDiv(t, 128)), u(ceilDiv(m.rows, 128))}); y += m.rows * 4; } return v;
     }

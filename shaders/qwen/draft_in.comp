@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Entry of the draft layer: the word and the state of the four streams before it, each at unit size. In half precision too (flags 1).
+// Entry of the draft layer: the word and the state of the four streams before it, each at unit size.
 #include "c.glsl"
 layout(constant_id = 0) const uint D = 2560;
 layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };

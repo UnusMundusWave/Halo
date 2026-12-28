@@ -1,7 +1,7 @@
 #version 460
 // Author: UnusMundusWave
 // Gated delta rule: the state fades, learns value - what it answered to the key, then answers the query. 48 value heads, 16 heads of keys and queries.
-// The same as `memory`, for five tokens at most, with the state kept after each. One group: four rows (one value each) of the state of a head.
+// The same as `memory`, with the state kept after each token.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { F x; F gates; F a; F dt; F s; F o; uint T, gs, slot; } p;
 const uint CH = 10240, WHOLE = 48 * 128 * 128;

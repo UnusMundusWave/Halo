@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// The tokens of a batch, sorted by the expert they call: lists of at most 64 tokens, and the place of each result.
+// The tokens of a batch, by the expert they call.
 #include "c.glsl"
 layout(constant_id = 0) const uint UP = 5;    // groups of a list, for the two passes
 layout(constant_id = 1) const uint DOWN = 10;

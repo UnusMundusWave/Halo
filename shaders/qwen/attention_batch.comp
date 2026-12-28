@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Attention for a batch of tokens. One group: one token, the twelve heads that share the same keys. The positions it can read: all of them, or those the indexer picked. Result in half precision, through the gates.
+// Attention for a batch of tokens. The positions each one can read: all of them, or those the indexer picked.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
