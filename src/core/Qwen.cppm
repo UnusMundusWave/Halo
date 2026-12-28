@@ -181,7 +181,7 @@ private:
     }
     static constexpr usize PADDED = 249856; /// words of a row of scores, up to the multiple of 4096 that `probe_best` reads
     void probes() {
-        const usize n = plan_.writes.size() + 4, m = plan_.blocks + FEW; auto& b = b_; b.points = gpu.alloc(n * S * 4, Kind::Vram); b.pn = gpu.alloc(n * S * 4, Kind::Vram); b.plow = gpu.alloc(n * LOW * 4, Kind::Vram); b.pup = gpu.alloc(n * S * 4, Kind::Vram); b.px = gpu.alloc(n * D * 4, Kind::Vram); b.path = gpu.alloc(n * D * 4, Kind::Host); b.whole = gpu.alloc(n * S * 4, Kind::Host);
+        const usize n = plan_.writes.size() + 4, m = plan_.blocks + FEW; auto& b = b_; b.points = gpu.alloc(n * S * 4, Kind::Vram); b.pn = gpu.alloc(n * S * 4, Kind::Vram); b.plow = gpu.alloc(std::max(n, FEW * 8) * LOW * 4, Kind::Vram); b.pup = gpu.alloc(n * S * 4, Kind::Vram); b.px = gpu.alloc(n * D * 4, Kind::Vram); b.path = gpu.alloc(n * D * 4, Kind::Host); b.whole = gpu.alloc(n * S * 4, Kind::Host);
         b.rows = gpu.alloc(m * D * 4, Kind::Vram); b.scores = gpu.alloc(m * PADDED * 4, Kind::Vram); for (usize i = 0; i < m; ++i) { const std::vector<float> none(PADDED - plan_.words, -1e30f); b.scores.write((i * PADDED + plan_.words) * 4, bytesOf(none)); } b.best = gpu.alloc(m * Frame::LENS * 8, Kind::Host); b.routes = gpu.alloc(plan_.blocks * ub_ * 128, Kind::Host); b.watchedUnits = gpu.alloc(640 * 4, Kind::Host);
     }
 

@@ -108,7 +108,7 @@ public:
         if (o.mtp) loadMtp();
         progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE");
         plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10, .memory = "GDP", .probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"};
-        for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory, 2 * i}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense, 2 * i + 1}); plan_.units.push_back(!l.ffn ? 0 : l.ffn->moe ? 4096 : 21504); }
+        for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory, 2 * i}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense, 2 * i + 1}); plan_.units.push_back(!l.ffn ? 0 : u(l.ffn->up.rows)); }
     }
     const Plan& plan() const override { return plan_; }
     usize context() const override { return o.ctx; }
@@ -326,7 +326,7 @@ private:
         m.mix = loadMqa(n); m.fnorm = vec(n("ffn_norm.weight")); m.up = loadMat({n("ffn_up_shexp.weight")}, o.mode); m.down = loadDown(n("ffn_down_shexp.weight")); m.moe = loadMoe(n, false); m.onorm = vec(n("nextn.shared_head_norm.weight")); if (!sieve_) m.head = loadMat({"output.weight"}, o.mode); mtp_ = std::move(m);
     }
     void allocate() {
-        const usize n = o.ub; ensure(n % 16 == 0, "--ub must be a multiple of 16"); const auto fh = [&](usize k) { return gpu.alloc(n * k * 6, Kind::Vram); }; const auto f = [&](usize k) { return gpu.alloc(n * k * 4, Kind::Vram); }; auto& t = tmp_;
+        const usize n = o.ub; ensure(n % 16 == 0 && n >= 32, "--ub must be a multiple of 16, 32 or more"); const auto fh = [&](usize k) { return gpu.alloc(n * k * 6, Kind::Vram); }; const auto f = [&](usize k) { return gpu.alloc(n * k * 4, Kind::Vram); }; auto& t = tmp_;
         t.pa = gpu.alloc(4 * 32 * 16 * 1024, Kind::Vram); t.pm = gpu.alloc(4 * 32 * 16 * 8, Kind::Vram); t.emb = gpu.alloc(n * D * 4, Kind::Host); t.st = f(3 * D); t.xa = fh(D); t.xm = fh(D); t.xf = fh(D); t.y = f(21504); t.sm = f(256); t.conv = f(CH); t.o = f(1536); t.on = fh(4096); t.ua = f(D); t.h = fh(12288); t.us = f(D); t.ur = f(D); t.g = f(512); t.lat = fh(768); t.ids = f(10); t.w = f(10);
         t.tiles = f(40); t.sorted = f(20); t.ind = gpu.alloc(256, Kind::Vram); t.eh = gpu.alloc(std::max<usize>(4 * 40960 * 4, (n * 10 + 7680) * 4096 * 2), Kind::Vram); t.ed = gpu.alloc((n * 10 + 7680) * 768 * 4, Kind::Vram); t.lo = fh(768); t.qin = f(D); t.iq = f(512); t.score = gpu.alloc(std::min(n, PACKET) * roundUp(o.ctx, 64) * 4, Kind::Vram); t.sel = f(TOPK);
         t.logits = gpu.alloc(4 * VOCAB * 4, Kind::Host); t.hid = gpu.alloc((n + 1) * D * 4, Kind::Vram); t.hsnap = gpu.alloc(SNAPS * D * 4, Kind::Vram); t.tok = gpu.alloc(n * 4 + 64, Kind::Host); t.ctok = gpu.alloc(256, Kind::Host); t.e2 = f(D); t.cat = fh(2 * D); t.mx = f(D); t.mr = f(D); t.mh = f(D); t.dl = gpu.alloc(VOCAB * 4, Kind::Vram);
