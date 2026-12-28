@@ -141,6 +141,35 @@ inline Tile packMxfp4(std::span<const u8> src, usize cols) {
     }
     return o;
 }
+/// Rearranges MXFP4 rows and packs their scales; false when they do not fit.
+/// Adapted from Gufo, Copyright (c) 2026 gufo contributors, MIT licence: see NOTICE.
+inline bool packMxfp4E2(std::span<const u8> src, usize cols, std::span<u8> outW, std::span<u8> outE2) {
+    const usize rb = cols / 32 * 17, rows = src.size() / rb; const auto [tw, ts] = sizes(64, cols, Fmt::Mxfp4); (void)ts;
+    const auto nib = [](u64 x) { return static_cast<u32>(_pext_u64(x, 0x0F0F0F0F0F0F0F0Full)); };
+    bool ok = cols == 768;
+    for (usize r = 0; r < rows; ++r) {
+        const usize t = r / 64, l = r % 64; u8 eb[24]{}; bool nz[24]{}; u8 lo = 255, hi = 0;
+        for (usize b = 0; b < cols / 32; ++b) {
+            const u8* k = src.data() + r * rb + b * 17; u64 a, c; std::memcpy(&a, k + 1, 8); std::memcpy(&c, k + 9, 8);
+            const u32 v[4] = {nib(a), nib(c), nib(a >> 4), nib(c >> 4)}; std::memcpy(&outW[t * tw + (b * 64 + l) * 16], v, 16);
+            if (ok) {
+                const u8 e = k[0] ? k[0] - 1 : 0; eb[b] = e; nz[b] = ((v[0] | v[1] | v[2] | v[3]) & 0x77777777u) != 0;
+                if (nz[b]) { lo = std::min(lo, e); hi = std::max(hi, e); }
+            }
+        }
+        if (ok) {
+            if (lo > hi) { const u32 z[2] = {0, 0}; std::memcpy(&outE2[(t * 64 + l) * 8], z, 8); }
+            else if (hi - lo > 3) { ok = false; }
+            else {
+                u32 x = lo, y = 0;
+                for (usize b = 0; b < 12; ++b) x |= (nz[b] ? static_cast<u32>(eb[b] - lo) : 0u) << (8 + 2 * b);
+                for (usize b = 12; b < 24; ++b) y |= (nz[b] ? static_cast<u32>(eb[b] - lo) : 0u) << (2 * (b - 12));
+                const u32 pk[2] = {x, y}; std::memcpy(&outE2[(t * 64 + l) * 8], pk, 8);
+            }
+        }
+    }
+    return ok;
+}
 inline Tile packI8Col(std::span<const float> src, usize cols) {
     Tile t{std::vector<u8>(256 * cols), std::vector<u8>(256 * cols / 16)}; const usize rows = src.size() / cols;
     for (usize r = 0; r < rows; ++r) {

@@ -15,7 +15,7 @@ This program uses the following components, which keep their own licences. They 
 
 Parts of this repository are adapted from other projects, which keep their own licence:
 
-- Gufo, by the gufo contributors: MIT. The head of the drafts (`shaders/sign_head.comp`, and the code that prepares its data) is adapted from it. https://github.com/gufo-org/gufo
+- Gufo, by the gufo contributors: MIT. The head of the drafts (`shaders/sign_head.comp`, and the code that prepares its data), the packing of the scales of the experts (`src/core/Quant.cppm`, `shaders/expert_up.comp`, `shaders/moereg.comp`) and the recurrent memory of a batch (`shaders/gdp_batch.comp`) are adapted from it. https://github.com/gufo-org/gufo
 - ggml, by the ggml authors: MIT. The three tables of codes in `src/core/Blocks.cppm` are its own, and the formats of the weights are read as it defines them. https://github.com/ggml-org/ggml
 
     MIT License

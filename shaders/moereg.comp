@@ -1,5 +1,6 @@
 #version 460
 // Experts for a batch of tokens.
+// Adapted from Gufo, Copyright (c) 2026 gufo contributors, MIT licence: see NOTICE.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -8,6 +9,7 @@
 #define KT 32
 #define LX 128
 #include "c.glsl"
+layout(constant_id = 0) const uint E2 = 0;
 layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
 layout(push_constant, scalar) uniform P { W4 w; U s; W4 x; F y; U tiles; U sorted; uint C, R; } p;
 const uint RB = 4, CB = TN / 16;
@@ -26,6 +28,8 @@ void main() {
 #else
     const bool on = tn < nt; const uint x0 = on ? p.sorted.v[first + tn] / 10 * (p.C / 8) + half_ * 2 : 0; const uint xs = KT / 8;
     const uint tl = e * (p.R / 64) + r0 / 64 + sg, NW = 4;
+    uvec2 pk[RB];
+    if (E2 == 1) [[unroll]] for (uint r = 0; r < RB; r++) pk[r] = W2(p.s).v[tl * 64 + r * 16 + l];
 #endif
     uvec4 w[NW]; float16_t z[RB];
     for (uint k = 0; k <= NK; k++) {
@@ -37,7 +41,16 @@ void main() {
             U pw = U(p.w); [[unroll]] for (uint i = 0; i < 16; i++) wn[i / 4][i % 4] = pw.v[ow + (kw * 16 + i) * 64];
             const uint sc = p.s.v[os + kw / 4 * 256 + kw % 4]; [[unroll]] for (uint r = 0; r < RB; r++) zn[r] = scale(sc >> (8 * r));
 #else
-            [[unroll]] for (uint r = 0; r < RB; r++) { wn[r] = p.w.v[(tl * (p.C / 32) + kw) * 64 + r * 16 + l]; zn[r] = scale(p.s.v[(tl * (p.C / 128) + kw / 4) * 64 + r * 16 + l] >> (8 * (kw % 4))); }
+            if (E2 == 1) {
+                const uint sh = kw < 12 ? (8 + 2 * kw) : (2 * (kw - 12));
+                [[unroll]] for (uint r = 0; r < RB; r++) {
+                    wn[r] = p.w.v[(tl * (p.C / 32) + kw) * 64 + r * 16 + l];
+                    const uint w_ = kw < 12 ? pk[r].x : pk[r].y;
+                    zn[r] = scale((pk[r].x & 255u) + ((w_ >> sh) & 3u));
+                }
+            } else {
+                [[unroll]] for (uint r = 0; r < RB; r++) { wn[r] = p.w.v[(tl * (p.C / 32) + kw) * 64 + r * 16 + l]; zn[r] = scale(p.s.v[(tl * (p.C / 128) + kw / 4) * 64 + r * 16 + l] >> (8 * (kw % 4))); }
+            }
 #endif
         }
         if (k > 0) {
