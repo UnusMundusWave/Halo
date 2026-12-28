@@ -18,6 +18,20 @@ Every point, line and colour comes from values the model computed, for that answ
 
 The text and the picture tell the same story. In every view, each word of the answer, and each word of the live ribbon under it, takes the colour of what the view measured for it. A thread joins the word to its place in the picture, and both appear at the same moment.
 
+## Qwen3.8 Flash Next, from the inside
+
+The pictures below come from one recording of the real model, on this branch. It is the abliterated IQ3_S build, whose files are listed in [docs/MODELS.md](docs/MODELS.md).
+
+| | |
+|---|---|
+| ![Well](docs/images/qwen-well.webp) **Well.** "In what year was the fictional astrophysicist Henri Delacroix-Vaneau born?" It answered 1982. For the third digit, the 8 fell in at 31 %, with 7 and 6 close behind. | ![Race](docs/images/qwen-race.webp) **Race.** "The capital of the US state containing Dallas is": the words race through the 48 blocks, and Austin finishes at 99 %. |
+| ![Strands](docs/images/qwen-strands.webp) **Strands.** It looks for a rhyme to "He saw a carrot and had to grab it". Each line is a word of the answer: how far it is ahead of its best rival, block after block. | ![Districts](docs/images/qwen-districts.webp) **Districts.** 24,576 experts, drawn towards the kind of text that uses them most. It writes a poem, in pink, then Python, in blue. |
+| ![Accordion](docs/images/qwen-accordion.webp) **Accordion.** One page per block, 512 experts on each. The path goes through those that work on the current word. | ![Drafts](docs/images/qwen-drafts.webp) **Drafts.** On code, the first guesses are often right: here, four words out of four in one go. |
+
+As films: [Well](docs/videos/qwen-well.mp4) · [Race](docs/videos/qwen-race.mp4) · [Strands](docs/videos/qwen-strands.mp4) · [Districts](docs/videos/qwen-districts.mp4) · [Accordion](docs/videos/qwen-accordion.mp4) · [Drafts](docs/videos/qwen-drafts.mp4).
+
+## NemoChonk Nano, from the inside
+
 ![Galaxy](docs/images/galaxy.webp)
 
 **Galaxy.** 4,864 words, where the model puts them halfway through its 40 blocks. Each day of the week, and each pair of country and capital, has the same colour in the answer and in the picture.
