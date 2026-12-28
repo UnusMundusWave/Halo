@@ -1,4 +1,4 @@
-// Weights of 32 columns of a row, in half precision, for the products by blocks.
+// Weights of 32 columns of a row.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require

@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Writes a part of the model into a stream (flags 1: one vector for the four, with a strength for each; 2: a vector per stream), then normalises it (4), in half precision with 8. y: token and stream.
+// Writes a part of the model into a stream (flags 1: one vector for the four, with a strength for each; 2: a vector per stream), then normalises it (4). y: token and stream.
 #include "c.glsl"
 layout(constant_id = 0) const uint D = 2560;
 layout(constant_id = 1) const uint SUM = 1; // the vector of the four comes in that many, to be summed

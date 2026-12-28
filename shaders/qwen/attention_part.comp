@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// One head, one token, MANY of the positions it can read: their weighted sum, the best score and the total of the weights, for `attention_join`. y: token and part.
+// Attention, first pass.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 q; W2 kc; W2 vc; U pick; U count; VW o; uint pos, ctx, picked, parts; } p;
 layout(constant_id = 0) const uint MANY = 576;

@@ -122,7 +122,7 @@ public:
 
     usize drafts() const override { return draft_ ? FEW - 1 : 0; }
     bool paced() const override { return true; }
-    /// Writes up to `nd` drafts after `next`, as long as the layer is sure enough of them, then reads them all at once.
+    /// Writes up to `nd` drafts after `next`, then reads them.
     std::vector<u32> spec(u32 next, usize nd, Profile* prof = nullptr) override {
         auto& d = *draft_; const auto& te = g.t("token_embd.weight"); const auto word = [&](usize i, u32 k) { d.emb.write(i * D * 4, bytesOf(g.rows(te, k, 1))); }; prof_ = prof; heavy_ = false; std::vector<u32> all{next}; early(next);
         const usize n = pos - fed_ + 1; for (usize i = 0; i + 1 < n; ++i) word(i, recent_[fed_ - base_ + i]); word(n - 1, next); feed(fed_, n, d.emb.addr, state(fed_), false); usize row = n - 1;
@@ -164,7 +164,7 @@ private:
     Weights one(const std::string& n) { return one(g, n); }
     /// `every`: the experts of the file have that many rows, of which 640 are kept, from the row `first`.
     Weights one(const Gguf& from, const std::string& n, usize every = 0, usize first = 0) {
-        const auto& f = from.t(n); const usize rows = every ? f.rows() / every * 640 : f.rows(), rb = f.rowBytes(), tile = rawTile(f.ty, f.cols()), tiles = ceilDiv(rows, 64); Weights m{gpu.alloc(tile * roundUp(tiles, 2), Kind::Vram), rows, f.cols(), rawFormat(f.ty)}; // the products of a batch take 128 rows at a time
+        const auto& f = from.t(n); const usize rows = every ? f.rows() / every * 640 : f.rows(), rb = f.rowBytes(), tile = rawTile(f.ty, f.cols()), tiles = ceilDiv(rows, 64); Weights m{gpu.alloc(tile * roundUp(tiles, 2), Kind::Vram), rows, f.cols(), rawFormat(f.ty)};
         parallelFor(ceilDiv(tiles, 16), [&](usize c) { const usize r0 = c * 1024, r1 = std::min(rows, r0 + 1024); std::vector<u8> b((r1 - r0) * rb); if (!every) from.readAt(f, r0 * rb, b); else for (usize r = r0; r < r1; r += 64) from.readAt(f, (r / 640 * every + first + r % 640) * rb, std::span(b).subspan((r - r0) * rb, 64 * rb)); for (usize r = r0; r < r1; r += 64) m.w.write(r / 64 * tile, packRaw(f.ty, std::span(b).subspan((r - r0) * rb, std::min<usize>(64, r1 - r) * rb), f.cols())); }); return m;
     }
     Stack load(const std::vector<std::string>& names) { Stack s; for (const auto& n : names) { s.parts.push_back(one(n)); const auto& w = s.parts.back(); ensure(s.cols == 0 || s.cols == w.cols, "{}: {} columns", n, w.cols); s.cols = w.cols; s.rows += w.rows; } return s; }
@@ -206,7 +206,7 @@ private:
     Cmd copy(u64 a, u64 b, usize n) { return cmd("copy", Pc().p(a).p(b), ceilDiv(n, 64)); }
     Cmd half(u64 a, u64 b, usize n, usize t) { return cmd("tohalf", Pc().p(a).p(b).u(u(t * n / 4)), ceilDiv(t * n / 4, 512)); }
     static constexpr const char* MAT[] = {"", "mat1", "mat2", "mat3", "mat4", "mat5"};
-    /// y = W x, up to five tokens per group.
+    /// y = W x.
     Phase mul(const Stack& s, u64 x, usize xs, u64 y, usize ys, usize t, bool act = false, u32 cut = 1) {
         const usize n = std::min(t, FEW); Phase v; for (const auto& m : s.parts) { v.push_back({pipe(MAT[n], {m.fmt, u(m.cols), act, cut, 1}), Pc().p(m.w.addr).p(x).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), u(ceilDiv(m.rows, 64)), cut > 1 ? cut : u(ceilDiv(t, n))}); y += m.rows * 4; } return v;
     }
@@ -214,7 +214,7 @@ private:
     Cmd gemm(const Weights& m, u64 x, u64 y, usize xs, usize ys, usize t, u32 half, u32 cut) {
         const u32 a = u(ceilDiv(t, 128)) * cut, b = u(ceilDiv(m.rows, 128)); const bool turn = m.cols > 2 * D; return {pipe("qwen_gemm", {m.fmt, u(m.cols), half, cut, turn}, 32), Pc().p(m.w.addr).p(x).p(y).u(u(m.rows)).u(u(t)).u(u(xs)).u(u(ys)), turn ? b : a, turn ? a : b};
     }
-    /// The same, for the many tokens of a batch, when their vectors are at hand in half precision (`low`).
+    /// The same, for the many tokens of a batch.
     Phase prod(const Stack& s, u64 x, u64 low, usize xs, u64 y, usize ys, usize t) {
         if (!low) return mul(s, x, xs, y, ys, t); Phase v; for (const auto& m : s.parts) { v.push_back(gemm(m, low, y, xs, ys, t, 0, 1)); y += m.rows * 4; } return v;
     }
@@ -236,14 +236,14 @@ private:
         }
         phase("streams", {cmd("read", Pc().p(n).p(up).p(m.inject.addr).p(x).p(strength).p(xLow).u((m.inject.buf ? 1 : 0) | (xLow ? 2 : 0)), D / 256, t)});
     }
-    /// Writes what is pending into the streams, then what a part reads of them, some tokens at a time.
+    /// Writes what is pending into the streams, then what a part reads of them.
     void read(const Mixer& m, const Pending& w, usize& points, usize t) {
         const bool wide = t > FEW; const usize part = wide ? 512 : t;
         for (usize from = 0, n; from < t; from += n) { n = t - from > part + 128 ? part : t - from; phase("streams", streams(w, &m, n, low(b_.nLow, wide), from)); gather(m, b_.n.addr, b_.x.addr + from * D * 4, b_.strength.addr + from * STRENGTH, n, 0, 0, low(b_.nLow, wide), wide ? b_.xLow.addr + from * D * 2 : 0); }
         if (w.how) capture(points, t);
     }
     static constexpr usize STRENGTH = D / 256 * 16; /// bytes of strengths of a token
-    /// The pieces of a product of a small step; what follows sums them.
+    /// The product of a small step.
     static u32 cuts(usize t, u32 n) { return t <= FEW ? n : 1; }
     void remember(const Memory& m, usize t, int block) {
         const bool wide = t > FEW; const auto P = [](u64 a) { return Pc().p(a); }; phase("memory", join(prod(m.in, b_.x.addr, low(b_.xLow, wide), D, b_.y.addr, 16384, t), prod(m.gates, b_.x.addr, low(b_.xLow, wide), D, b_.gates.addr, 128, t)));
@@ -319,7 +319,7 @@ private:
         const auto& t = *table_; auto [one, two] = before; std::vector<u64> rows; for (const u32 k : tokens) { const u64 a = one, b = one == ends_ ? ends_ : two, x = k * t.mix[0] ^ a * t.mix[1], y = x ^ b * t.mix[2]; for (usize h = 0; h < 16; ++h) rows.push_back((h < 8 ? x : y) % t.sizes[h] + t.offsets[h]); two = one; one = k; }
         take(*t.rows, rows, grams);
     }
-    /// Fetches one more token of the next step, while the draft layer runs.
+    /// Fetches one more token of the next step.
     void early(u32 k) {
         auto& e = early_; const usize i = e.tokens.size(); const std::array<u32, 2> b{i ? e.tokens[i - 1] : before_[0], i > 1 ? e.tokens[i - 2] : before_[1 - i]}; e.tokens.push_back(k);
         e.done = std::async(std::launch::async, [this, i, k, b, last = std::move(e.done)]() mutable { if (last.valid()) last.get(); Buf w = b_.emb, r = b_.grams; w.map += i * D * 4; r.map += i * D * 4; fetch({&k, 1}, b, w, r); });

@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Experts for a batch of tokens, one list of at most 128 tokens per group. First pass: silu(gate x) * (up x), 64 rows. Second pass (DOWN): what they write, 256 rows.
+// Experts for a batch of tokens. First pass: silu(gate x) * (up x). Second pass (DOWN): what they write.
 #define LX 128
 #include "c.glsl"
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
