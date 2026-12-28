@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// What a part of the model reads: the mean of the four streams, each value through its gate. With `inject`: how strongly the part will write into each stream (flags 1), to be summed over the groups of a token. In half precision too, from streams and gates in half precision (2). One group: 256 values.
+// What a part of the model reads: the mean of the four streams, each value through its gate. With `inject`: how strongly the part will write into each stream (flags 1).
 #include "c.glsl"
 layout(constant_id = 0) const uint D = 2560;
 layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };

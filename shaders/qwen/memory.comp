@@ -1,7 +1,7 @@
 #version 460
 // Author: UnusMundusWave
 // Gated delta rule: the state fades, learns value - what it answered to the key, then answers the query. 48 value heads, 16 heads of keys and queries.
-// One group: 32 rows of the state of a head, one per lane, all tokens. The state is kept in six places, this one after the last token.
+// For a batch: the state is kept after the last token.
 #define LX 32
 #include "c.glsl"
 layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer R4 { vec4 v[]; };

@@ -76,7 +76,6 @@ public:
         u32 n = 0; vkEnumeratePhysicalDevices(inst_, &n, nullptr); std::vector<VkPhysicalDevice> ds(n); vkEnumeratePhysicalDevices(inst_, &n, ds.data()); VkPhysicalDeviceProperties pr{};
         for (const auto d : ds) { vkGetPhysicalDeviceProperties(d, &pr); if (pr.vendorID == 0x1002) { phys_ = d; break; } } ensure(phys_ != nullptr, "no AMD GPU"); name = pr.deviceName; period_ = pr.limits.timestampPeriod;
         vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, nullptr); std::vector<VkQueueFamilyProperties> qs(n); vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, qs.data());
-        // a dedicated compute queue when there is one: the display is not held up
         const auto compute = [](const auto& q) { return (q.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0; }; auto qi = std::ranges::find_if(qs, [&](const auto& q) { return compute(q) && !(q.queueFlags & VK_QUEUE_GRAPHICS_BIT); }); if (qi == qs.end()) qi = std::ranges::find_if(qs, compute);
         ensure(qi != qs.end(), "no compute queue"); const auto qf = static_cast<u32>(qi - qs.begin()); const float prio = 1;
         VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; q.queueFamilyIndex = qf; q.queueCount = 1; q.pQueuePriorities = &prio;
@@ -139,7 +138,7 @@ public:
         std::string s; for (const u32 x : spec) s += (s.empty() ? "" : ", ") + std::to_string(x); names_[p] = std::format("P{}:{:016x}:[{}]:{}", pipes_.size() - 1, hash64(bytesOf(written)), s, sg); return p;
     }
 
-    /// Runs the phases; the commands of one phase overlap. Gives the GPU time of each phase (µs) when `prof`.
+    /// Runs the phases, in order.
     std::vector<double> run(std::span<const Phase> phases, bool prof) {
         if (trace_.is_open()) trace(phases);
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT; check(vkBeginCommandBuffer(cb_, &bi), "vkBeginCommandBuffer");
@@ -153,7 +152,7 @@ public:
                 vkCmdPushConstants(cb_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, c.pc.n, c.pc.b);
                 if (c.indirect) vkCmdDispatchIndirect(cb_, c.indirect, c.offset); else vkCmdDispatch(cb_, c.x, c.y, 1);
             }
-            vkCmdPipelineBarrier2(cb_, &dep); if (prof) vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, queries_, ++i); // right after the wait of the barrier: at the compute stage the next phase, already started, is often counted in this one
+            vkCmdPipelineBarrier2(cb_, &dep); if (prof) vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, queries_, ++i);
         }
         VkMemoryBarrier2 hb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2}; hb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; hb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT; hb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT; hb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;
         dep.pMemoryBarriers = &hb; vkCmdPipelineBarrier2(cb_, &dep); check(vkEndCommandBuffer(cb_), "vkEndCommandBuffer"); check(vkResetFences(dev_, 1, &fence_), "vkResetFences");

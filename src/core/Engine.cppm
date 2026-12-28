@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — engine: forward pass of NemoChonk-Nano-95B entirely on the GPU, one submission per step.
+// Halo — engine: forward pass of NemoChonk-Nano-95B on the GPU.
 // The order of the allocations, of the phases and of the commands inside a phase is that of the Rust engine: tests compare the two traces.
 module;
 #ifndef NOMINMAX
@@ -139,7 +139,7 @@ public:
         labels_.resize(ph.size(), "mtp"); submit(ph, prof); if (probing_) { note(nlog); probe->publish(t); probing_ = false; }
         pos += t; slot_ = (slot_ + (t <= 4 ? t : packets(t).size())) % 5; return filtered() ? std::span<const float>{} : tmp_.logits.floats(nlog * VOCAB);
     }
-    /// One speculative cycle in a single submission: `nd` drafts then their verification. Gives the drafts; the logits of the nd+1 positions follow. Call `accept` next.
+    /// One cycle: `nd` drafts then their verification. Gives the drafts; the logits of the nd+1 positions follow. Call `accept` next.
     std::vector<u32> spec(u32 next, usize nd, Profile* prof = nullptr) override {
         ensure(mtp_.has_value() && nd >= 1 && nd <= 3 && pos >= 1 && pos + nd + 1 <= o.ctx, "speculative cycle impossible"); const usize a = owed_.size(); auto c = owed_; c.push_back(next);
         tmp_.ctok.write(0, bytesOf(c)); tmp_.tok.write(0, bytesOf(std::span<const u32>(&next, 1))); labels_.clear(); Phases ph;
@@ -166,7 +166,7 @@ public:
     std::span<const float> logitsAt(usize i) override { ensure(head_.has_value(), "no head loaded"); gpu.run({{{mul(*head_, tmp_.hid.addr + (view_ + i) * D * 4, tmp_.logits.addr, 1, VOCAB, false)}}}, false); return tmp_.logits.floats(VOCAB); }
     /// Logits of position `i` of the last call.
     std::span<const float> logitsOf(usize i) const override { return tmp_.logits.floats((i + 1) * VOCAB).subspan(i * VOCAB); }
-    /// The head alone, on states already normalised. Gives the GPU µs per stage.
+    /// The head alone, on states already normalised.
     std::vector<double> headOn(std::span<const float> x) { tmp_.hid.write(0, bytesOf(x)); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, x.size() / D); return gpu.run(v, true); }
 
     /// Residual streams of the last step (T, 3, D), to be compared with the CPU reference.
@@ -282,7 +282,7 @@ private:
         }
         l.read = three(n("hc_attn_read.weight")); l.write = three(n("hc_attn_write.weight")); l.keep = diagonal(n("hc_attn_mix.weight")); l.norm = vec(n("attn_norm.weight"));
         std::vector<std::string> q{n("attn_q.weight"), n("attn_k.weight"), n("attn_v.weight")}; if (l.gdp) q.push_back(n("attn_gate.weight")); l.qkv = loadMat(q, o.mode);
-        // small projections kept in BF16: the decay gate and the indexer are sensitive to them
+        // small projections in BF16
         l.small = loadMat(l.gdp ? std::vector{n("ssm_alpha.weight"), n("ssm_beta.weight")} : std::vector{n("indexer.attn_k.weight"), n("indexer.proj.weight")}, Mode::Exact); l.wo = loadMat({n("attn_output.weight")}, o.mode); return l;
     }
     void loadSieve() {
@@ -485,7 +485,7 @@ private:
                 if (moe) { m = experts(*moe, b.xm.addr, t, batched(moe->down, t)); if (ear_.buf && t == 1) m.back().push_back(copy(b.ed.addr, ear_.addr + ear * 40 * 768 * 4, 40 * 768)); ++ear; if (look) { look->routes(m.back(), il, b.ids.addr, b.w.addr); if (t <= 4) look->expertUnits(m.back(), il, b.eh.addr); } }
                 sp = f.down.byColumn && !d ? partsOf(f.down.fmt, t) : 1; pending = Write{b.us.addr, f.moe ? std::optional(b.ur.addr) : std::nullopt, f.keep, f.write};
             } else { sp = 1; pending = Write{b.ua.addr, {}, l.keep, l.write}; }
-            if (serial_) { // measurement: experts after the mixer, one label per stage
+            if (serial_) { // one label per stage
                 static constexpr std::string_view big[] = {"f16 conversion", "moe router+latent", "moe choice", "moe sort", "moe up", "moe down", "moe sum", "f16 conversion", "moe latent output"}, small[] = {"moe router+latent", "moe choice", "moe sort", "moe up", "moe down", "moe sum", "moe latent output"};
                 const auto names = t > 4 ? std::span<const std::string_view>(big) : std::span<const std::string_view>(small); const usize k = m.size(); for (usize i = 0; i < k; ++i) { const usize j = k >= 7 || i < 2 ? i : i + 1; add(j < names.size() ? names[j] : "moe", std::move(m[i])); } m.clear();
             }

@@ -67,7 +67,7 @@ public:
 
     // --- drafts and filter: a model without them keeps these answers
     virtual usize drafts() const { return 0; }
-    /// Writes fewer drafts than asked when it is not sure of them: nobody else has to choose how many.
+    /// May write fewer drafts than asked.
     virtual bool paced() const { return false; }
     virtual std::vector<u32> spec(u32, usize, Profile* = nullptr) { fail("this model writes no draft"); }
     virtual void accept(std::span<const u32>, usize) { fail("this model writes no draft"); }
