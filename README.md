@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml)
 
-> **Branch `strix-qwen`.** Halo for one chip, Strix Halo (Radeon 8060S), and first of all for one model, Qwen3.8 Flash Next. It does not start on another GPU: use the [main branch](https://github.com/UnusMundusWave/Halo) there. On Qwen3.8, all the views open, and it is faster: [the figures](docs/RESULTS.md#branch-strix-qwen). The other figures of these pages were measured with the main branch.
+> **Branch `strix-qwen`.** Halo for one chip, Strix Halo (Radeon 8060S), and first of all for one model, Qwen3.8 Flash Next. It does not start on another GPU: use the [main branch](https://github.com/UnusMundusWave/Halo) there. For NemoChonk Nano, take the branch [`strix-nano`](https://github.com/UnusMundusWave/Halo/tree/strix-nano). [The figures](docs/RESULTS.md) are those of each model with its own branch.
 
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
@@ -121,7 +121,7 @@ What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.
 
 ### Qwen3.8 Flash Next
 
-Radeon 8060S, 28 December 2026, the abliterated IQ3_S build and its draft layer, up to 4 drafts. Median of 5 passes for this branch, 3 for the two others.
+Radeon 8060S, 28 December 2026, branch `strix-qwen`, the abliterated IQ3_S build and its draft layer, up to 4 drafts. Median of 5 passes for this branch, 3 for the two others.
 
 | Tokens per second | This branch | Main branch | Strata, the day before |
 |---|---|---|---|
@@ -136,16 +136,17 @@ Same files, same machine, same questions. Against [Strata](https://github.com/Ni
 
 ### NemoChonk Nano
 
-Measured with the main branch: Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
+Radeon 8060S, 28 December 2026, branch `strix-nano`, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
 
 | Tokens per second | Halo | llama.cpp, the better of Vulkan and ROCm |
 |---|---|---|
-| Reading a prompt of 4,096 tokens | 2,119 | 934 |
-| Writing, no draft | 40.8 | 21.2 |
-| Writing, 1 draft | 59.6 | 26.6 |
-| Writing, 2 drafts | 64.6 | 25.4 |
+| Reading a prompt of 4,096 tokens | 2,155 | 934 |
+| Writing, no draft | 41.2 | 21.2 |
+| Writing, 1 draft | 58.3 | 26.6 |
+| Writing, 2 drafts | 60.2 | 25.4 |
+| Writing, up to 3 drafts | 62.1 | not tried |
 
-Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
+Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 4 % faster than Gufo 0.44.0 without drafts, Gufo reads 2 to 13 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 
