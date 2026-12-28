@@ -73,6 +73,21 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 - Drafts: 2 for Halo; Gufo with `--speculative mtp` and its own settings.
 - `gufo bench` shows 170 to 177 tokens per second with drafts, on a text of its own that was not compared.
 
+## Branch strix-qwen
+
+28 December 2026, same machine, same files, same questions and same settings as in the next section, with the program built from this branch. The main branch was measured between two series of this one. Strata was not measured again: its figures are those of 27 December. The main branch gave higher figures than the day before, so a gap of a few percent with Strata says nothing. Tokens per second, median (minimum to maximum); 5 passes for this branch, 3 for the two others.
+
+| | Branch strix-qwen | Main branch | Strata, the day before |
+|---|---|---|---|
+| Reading 622 to 695 tokens | 1,057 (872 to 1,073) | 981 (833 to 1,000) | 691 (627 to 701) |
+| Reading 5,910 to 6,003 tokens | 1,239 (1,189 to 1,248) | 1,087 (1,054 to 1,100) | 1,456 (1,382 to 1,476) |
+| Writing: why the sky is blue | 49.1 (47.7 to 49.8) | 46.8 (45.8 to 47.0) | 48.3 (47.3 to 49.3) |
+| Writing: a list of numbers | 76.3 (76.0 to 77.7) | 72.0 (70.0 to 73.7) | 62.1 (61.3 to 62.8) |
+| Writing: a C++ header | 75.4 (75.2 to 76.6) | 70.5 (69.4 to 71.3) | 77.7 (75.5 to 80.0) |
+| Writing: a short story | 40.9 (40.3 to 41.6) | 36.4 (36.2 to 37.5) | 39.9 (39.8 to 42.3) |
+
+Of the 20 answers written with the same question by both branches, 19 are the same word for word; one story takes another word halfway.
+
 ## Against Strata
 
 27 December 2026, same machine, nothing else on the GPU. [Strata](https://github.com/Niko1221/Strata) 0.1.94 and Halo read the same files: Qwen3.8 Flash Next in its [smaller version](MODELS.md#files), and the same draft layer. Tokens per second, median (minimum to maximum).
@@ -86,7 +101,7 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 | Writing: code | 62.3 (61.1 to 69.0) | 77.7 (75.5 to 80.0) | -20 % |
 | Writing: a story | 35.8 (32.4 to 37.7) | 39.9 (39.8 to 42.3) | -10 % |
 
-- Same questions for both, sent to their server by the same program: temperature 0, no thinking, 200 tokens at most. Each engine is timed by its own clock.
+- Same questions for both, sent to their server by the same program: temperature 0, no thinking, 200 tokens at most. That program times both: reading, from the request to the first token; writing, from the first token to the last.
 - 5 passes for Halo, 3 for Strata. They were not measured in turn: Strata ran four hours earlier. From one run to the next, Halo moves by 5 to 15 %, so the small gaps mean little.
 - Halo: context of 16,384 tokens, up to 4 drafts, default mode. Strata: the settings of its launcher, with a context of 262,144 tokens, room for 4 requests at a time, and up to 4 drafts.
 - In its default mode, Halo rounds more when it reads a prompt: [what it changes](MODELS.md#what-is-proved).

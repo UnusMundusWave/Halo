@@ -1,43 +1,83 @@
 #version 460
 // Author: UnusMundusWave
-// Experts for a batch of tokens, one list per group. First pass: silu(gate x) * (up x), 128 rows. Second pass (DOWN): what they write, 256 rows.
+// Experts for a batch of tokens, one list of at most 128 tokens per group. First pass: silu(gate x) * (up x), 64 rows. Second pass (DOWN): what they write, 256 rows.
 #define LX 128
 #include "c.glsl"
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_shuffle : require
 layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
 layout(push_constant, scalar) uniform P { W4 w; W4 up; W4 x; H y; U lists; U sorted; uint R; U grid; } p;
 #define GRID p.grid
 #include "w16.glsl"
+#ifdef DOWN
 const uint TN = 64, CB = 4, M = 4;
 shared uvec4 xt[2 * TN * 4];
 void main() {
-    tables(); const uint me = gl_LocalInvocationIndex, l = gl_SubgroupInvocationID & 15, NK = C / 32, q4 = gl_WorkGroupID.y * 4, e = p.lists.v[q4], first = p.lists.v[q4 + 1], nt = p.lists.v[q4 + 2], slot = p.lists.v[q4 + 3], nb = (nt + 15) / 16, half_ = me / TN, tn = me % TN; const bool on = tn < nt;
-#ifdef DOWN
-    const uint r0 = gl_WorkGroupID.x * 256 + gl_SubgroupID * 64, x0 = (slot + tn) * (C / 8) + half_ * 2; W4 from[M] = {p.w, p.w, p.w, p.w}; uint row[M]; [[unroll]] for (uint r = 0; r < M; r++) row[r] = r0 + r * 16 + l;
+    tables(); const uint me = gl_LocalInvocationIndex, l = gl_SubgroupInvocationID & 15, hi = gl_SubgroupInvocationID >> 4, NK = C / 32, q4 = gl_WorkGroupID.y * 4, e = p.lists.v[q4], nt = p.lists.v[q4 + 2], slot = p.lists.v[q4 + 3], half_ = me / TN, tn = me % TN;
+    const uint r0 = gl_WorkGroupID.x * 256 + gl_SubgroupID * 64;
+    uint row[2]; bool useR[2];
+    [[unroll]] for (uint rh = 0; rh < 2; rh++) { const uint ri = r0 + (hi * 2 + rh) * 16 + l; useR[rh] = r0 + (hi * 2 + rh) * 16 < p.R; row[rh] = (e * (p.R / 64) + ri / 64) * 64 * ROW + ri % 64; }
+    for (uint baseT = 0; baseT < nt; baseT += TN) {
+        const uint subNt = min(TN, nt - baseT), nb = (subNt + 15) / 16, x0 = (slot + baseT + tn) * (C / 8) + half_ * 2; const bool on = tn < subNt;
+        ACC acc[M * CB]; [[unroll]] for (uint i = 0; i < M * CB; i++) acc[i] = ACC(0.0);
+        uvec4 w[2], s[2];
+        for (uint k = 0; k <= NK; k++) {
+            uvec4 v[2] = {uvec4(0), uvec4(0)}, wn[2];
+            if (k < NK) { if (on) { v[0] = p.x.v[x0 + k * 4]; v[1] = p.x.v[x0 + k * 4 + 1]; } [[unroll]] for (uint rh = 0; rh < 2; rh++) if (useR[rh]) wn[rh] = codes(p.w, row[rh], k / 8, k % 8); }
+            if (k > 0) {
+                const uint j = k - 1, b = j & 1; if (j % 8 == 0) [[unroll]] for (uint rh = 0; rh < 2; rh++) if (useR[rh]) s[rh] = blockScales(p.w, row[rh], j / 8);
+                f16vec2 z[2]; [[unroll]] for (uint rh = 0; rh < 2; rh++) z[rh] = f16vec2(scales(s[rh][j % 8 / 2], j & 1));
+                [[unroll]] for (uint q = 0; q < 2; q++) {
+                    MA a[M];
+                    [[unroll]] for (uint rh = 0; rh < 2; rh++) [[unroll]] for (uint i = 0; i < 8; i++) {
+                        const f16vec2 mine = unpackFloat2x16(pairs[w[rh][q * 2 + i / 4] >> i % 4 * 8 & 255u]) * z[rh][q];
+                        const f16vec2 peer = unpackFloat2x16(subgroupShuffleXor(packFloat2x16(mine), 16));
+                        const f16vec2 v0 = hi == 0 ? mine : peer, v1 = hi == 0 ? peer : mine;
+                        a[rh][2 * i] = v0.x; a[rh][2 * i + 1] = v0.y; a[rh + 2][2 * i] = v1.x; a[rh + 2][2 * i + 1] = v1.y;
+                    }
+                    [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) { MB x; coopMatLoad(x, xt, (b * 4 + q * 2) * TN + n * 32, 2, gl_CooperativeMatrixLayoutColumnMajor); [[unroll]] for (uint r = 0; r < M; r++) acc[r * CB + n] = coopMatMulAdd(a[r], x, acc[r * CB + n]); }
+                }
+            }
+            w = wn; if (k < NK) { xt[(k & 1) * TN * 4 + me * 2] = v[0]; xt[(k & 1) * TN * 4 + me * 2 + 1] = v[1]; } barrier();
+        }
+        [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> h;
+            [[unroll]] for (uint r = 0; r < M; r++) if (r0 + r * 16 < p.R) { [[unroll]] for (uint i = 0; i < h.length(); i++) h[i] = float16_t(acc[r * CB + n][i]); coopMatStore(h, p.y.v, (slot + baseT + n * 16) * p.R + r0 + r * 16, p.R, gl_CooperativeMatrixLayoutColumnMajor); }
+        }
+    }
+}
 #else
-    const uint r0 = gl_WorkGroupID.x * 128 + gl_SubgroupID * 32, x0 = on ? p.sorted.v[first + tn] / 10 * (C / 8) + half_ * 2 : 0; W4 from[M] = {p.w, p.w, p.up, p.up}; uint row[M]; [[unroll]] for (uint r = 0; r < M; r++) row[r] = r0 + (r & 1) * 16 + l;
-#endif
-    [[unroll]] for (uint r = 0; r < M; r++) row[r] = (e * (p.R / 64) + row[r] / 64) * 64 * ROW + row[r] % 64;
-    ACC acc[M * CB]; [[unroll]] for (uint i = 0; i < M * CB; i++) acc[i] = ACC(0.0); uvec4 w[M], s[M];
+const uint TN = 128, CB = 8, M = 2;
+shared uvec4 xt[2 * TN * 4];
+void main() {
+    tables(); const uint me = gl_LocalInvocationIndex, l = gl_SubgroupInvocationID & 15, hi = gl_SubgroupInvocationID >> 4, NK = C / 32, q4 = gl_WorkGroupID.y * 4, e = p.lists.v[q4], first = p.lists.v[q4 + 1], nt = p.lists.v[q4 + 2], slot = p.lists.v[q4 + 3], nb = (nt + 15) / 16; const bool on = me < nt;
+    const uint r0 = gl_WorkGroupID.x * 64 + gl_SubgroupID * 16, x0 = on ? p.sorted.v[first + me] / 10 * (C / 8) : 0, ri = r0 + l;
+    W4 from = hi == 0 ? p.w : p.up; const bool useR = r0 < p.R;
+    const uint row = (e * (p.R / 64) + ri / 64) * 64 * ROW + ri % 64;
+    ACC acc[M * CB]; [[unroll]] for (uint i = 0; i < M * CB; i++) acc[i] = ACC(0.0);
+    uvec4 w, s;
     for (uint k = 0; k <= NK; k++) {
-        uvec4 v[2] = {uvec4(0), uvec4(0)}, wn[M]; if (k < NK) { if (on) { v[0] = p.x.v[x0 + k * 4]; v[1] = p.x.v[x0 + k * 4 + 1]; } [[unroll]] for (uint r = 0; r < M; r++) wn[r] = codes(from[r], row[r], k / 8, k % 8); }
+        uvec4 v[4] = {uvec4(0), uvec4(0), uvec4(0), uvec4(0)}, wn; if (k < NK) { if (on) [[unroll]] for (uint i = 0; i < 4; i++) v[i] = p.x.v[x0 + k * 4 + i]; if (useR) wn = codes(from, row, k / 8, k % 8); }
         if (k > 0) {
-            const uint j = k - 1, b = j & 1; if (j % 8 == 0) [[unroll]] for (uint r = 0; r < M; r++) [[unroll]] for (uint i = 0; i < 4; i++) s[r][i] = (j / 8 * 8 + i * 2) * 32 < C ? scale(from[r], row[r], j / 8, i) : 0;
-            f16vec2 z[M]; [[unroll]] for (uint r = 0; r < M; r++) z[r] = f16vec2(scales(s[r][j % 8 / 2], j & 1));
+            const uint j = k - 1, b = j & 1; if (j % 8 == 0 && useR) s = blockScales(from, row, j / 8);
+            const f16vec2 z = f16vec2(scales(s[j % 8 / 2], j & 1));
             [[unroll]] for (uint q = 0; q < 2; q++) {
-                MA a[M]; [[unroll]] for (uint r = 0; r < M; r++) [[unroll]] for (uint i = 0; i < 8; i++) { const f16vec2 d = unpackFloat2x16(pairs[w[r][q * 2 + i / 4] >> i % 4 * 8 & 255u]) * z[r][q]; a[r][2 * i] = d.x; a[r][2 * i + 1] = d.y; }
-                [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) { MB x; coopMatLoad(x, xt, (b * 4 + q * 2) * TN + n * 32, 2, gl_CooperativeMatrixLayoutColumnMajor); [[unroll]] for (uint r = 0; r < M; r++) acc[r * CB + n] = coopMatMulAdd(a[r], x, acc[r * CB + n]); }
+                MA a0, a1;
+                [[unroll]] for (uint i = 0; i < 8; i++) {
+                    const f16vec2 mine = unpackFloat2x16(pairs[w[q * 2 + i / 4] >> i % 4 * 8 & 255u]) * z[q];
+                    const f16vec2 peer = unpackFloat2x16(subgroupShuffleXor(packFloat2x16(mine), 16));
+                    const f16vec2 v0 = hi == 0 ? mine : peer, v1 = hi == 0 ? peer : mine;
+                    a0[2 * i] = v0.x; a0[2 * i + 1] = v0.y; a1[2 * i] = v1.x; a1[2 * i + 1] = v1.y;
+                }
+                [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) { MB x; coopMatLoad(x, xt, (b * 4 + q * 2) * TN + n * 32, 2, gl_CooperativeMatrixLayoutColumnMajor); acc[n] = coopMatMulAdd(a0, x, acc[n]); acc[CB + n] = coopMatMulAdd(a1, x, acc[CB + n]); }
             }
         }
-        w = wn; if (k < NK) [[unroll]] for (uint i = 0; i < 2; i++) xt[(k & 1) * TN * 4 + me * 2 + i] = v[i]; barrier();
+        w = wn; if (k < NK) { const uint base = (k & 1) * 512 + me * 2; xt[base] = v[0]; xt[base + 1] = v[1]; xt[base + 256] = v[2]; xt[base + 257] = v[3]; } barrier();
     }
     [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
         coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> h;
-#ifdef DOWN
-        [[unroll]] for (uint r = 0; r < M; r++) { [[unroll]] for (uint i = 0; i < h.length(); i++) h[i] = float16_t(acc[r * CB + n][i]); coopMatStore(h, p.y.v, (slot + n * 16) * p.R + r0 + r * 16, p.R, gl_CooperativeMatrixLayoutColumnMajor); }
-#else
-        [[unroll]] for (uint r = 0; r < 2; r++) { [[unroll]] for (uint i = 0; i < h.length(); i++) { const float g = acc[r * CB + n][i]; h[i] = float16_t(g / (1 + exp(-g)) * acc[(r + 2) * CB + n][i]); } coopMatStore(h, p.y.v, (slot + n * 16) * p.R + r0 + r * 16, p.R, gl_CooperativeMatrixLayoutColumnMajor); }
-#endif
+        if (r0 < p.R) { [[unroll]] for (uint i = 0; i < h.length(); i++) { const float g = acc[n][i]; h[i] = float16_t(g / (1 + exp(-g)) * acc[CB + n][i]); } coopMatStore(h, p.y.v, (slot + n * 16) * p.R + r0, p.R, gl_CooperativeMatrixLayoutColumnMajor); }
     }
 }
+#endif

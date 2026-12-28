@@ -4,6 +4,7 @@
 module;
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -61,13 +62,18 @@ inline void truthCommand(Engine& e, const Tokenizer& t) {
 
 /// Each level of the probes against none, in turn: same tokens, and what it costs.
 inline void probesCommand(Session& s, const Tokenizer& t, usize n, usize repeats) {
-    const auto prompt = t.encode("<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Explain in five sentences why the sky is blue.[/INST]", true); std::vector<u32> base; auto& e = dynamic_cast<Engine&>(s.e); usize attention = 0; while (attention + 1 < e.blocks() && (e.kind(attention) != 1 || attention < e.blocks() / 2)) ++attention;
+    const auto& pl = s.e.plan(); const bool qwen = pl.architecture == "qwen4exp";
+    const auto prompt = t.encode(qwen ? "<|im_start|>user\nExplain in five sentences why the sky is blue.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" : "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]Explain in five sentences why the sky is blue.[/INST]", true);
+    std::vector<u32> base; auto& e = s.e; usize attention = 0; while (attention + 1 < pl.blocks && (pl.kind(attention) != 1 || attention < pl.blocks / 2)) ++attention;
     const auto go = [&](std::vector<u32>& o) { o.clear(); const auto st = s.run(prompt, n, {}, ~0u, nullptr, [&](u32 i) { o.push_back(i); return true; }); return static_cast<double>(st.gen) / st.genS; }; go(base); go(base);
-    std::jthread reader([&](std::stop_token stop) { Frame f; while (!stop.stop_requested()) if (!e.frame(f)) std::this_thread::sleep_for(std::chrono::milliseconds(2)); }); std::println("| Level | without: median (min to max) | with: median (min to max) | time gap per token | same tokens |\n|---|---|---|---|---|");
-    const std::string b = std::to_string(attention); for (const std::string level : {std::string("(none)"), std::string("timings"), std::string("routes"), std::string("norms"), "units=" + b, std::string("state=0"), "latent=" + b, "attention=" + b, std::string("path"), std::string("choices"), std::string("words"), "routes,norms,timings,words,path,units=" + b + ",state=0,latent=" + b + ",attention=" + b}) {
+    std::atomic<usize> frames = 0, gotGdp = 0, gotFlows = 0;
+    std::jthread reader([&](std::stop_token stop) { Frame f; while (!stop.stop_requested()) { if (!e.frame(f)) std::this_thread::sleep_for(std::chrono::milliseconds(2)); else { ++frames; if (!f.gdp.empty()) ++gotGdp; if (!f.flows.empty()) ++gotFlows; } } });
+    std::println("| Level | without: median (min to max) | with: median (min to max) | time gap per token | same tokens |\n|---|---|---|---|---|");
+    const std::string b = std::to_string(attention); for (const std::string level : {std::string("(none)"), std::string("timings"), std::string("routes"), std::string("norms"), "units=" + b, std::string("state=0"), "indexer=" + b, "streams=" + b, "latent=" + b, "attention=" + b, std::string("path"), std::string("choices"), std::string("words"), "routes,norms,timings,words,path,units=" + b + ",state=0,indexer=" + b + ",streams=" + b + ",latent=" + b + ",attention=" + b}) {
         std::vector<double> off, on; bool same = true; std::vector<u32> o; const auto v = level == "(none)" ? ProbeLevels{} : levelsOf(level); for (usize r = 0; r < repeats; ++r) for (const bool first : {r % 2 == 0, r % 2 != 0}) { e.look(first ? ProbeLevels{} : v); (first ? off : on).push_back(go(o)); same &= o == base; } e.look({});
         const auto show = [](std::vector<double> x) { const double m = middle(x); return std::format("{:.2f} ({:.2f} to {:.2f})", m, *std::ranges::min_element(x), *std::ranges::max_element(x)); }; std::println("| {} | {} | {} | {:+.2f} ms, {:+.1f} % | {} |", level, show(off), show(on), 1000 / middle(on) - 1000 / middle(off), (middle(off) / middle(on) - 1) * 100, same ? "yes" : "NO"); std::fflush(stdout);
     }
+    std::println("frames received: {}, with memory state: {}, with raw streams: {}", frames.load(), gotGdp.load(), gotFlows.load());
 }
 
 /// The output head: whole, filtered, and with a filter so wide that it overflows. Same tokens; time of each, in turn.
@@ -80,7 +86,7 @@ inline void headCommand(Session& s, const Tokenizer& t, usize n, usize repeats) 
 }
 
 /// The galaxy at one block: do words of one theme gather, are the shifts alike, are the series in order, where do the analogies land among thousands of words?
-inline void galaxyCommand(Engine& e, const Tokenizer& t, std::span<const usize> blocks, usize dust) {
+inline void galaxyCommand(Model& e, const Tokenizer& t, std::span<const usize> blocks, usize dust) {
     const auto s = study(e, t, {}, [](usize, usize) { return true; }); std::vector<usize> all(blocks.begin(), blocks.end()); if (all.empty()) all.push_back(s->bestAnalogies());
     for (const usize b : all) {
         std::shared_ptr<const Galaxy> g; const double time = timed([&] { g = galaxy(e, t, b, dust, [](usize, usize) { return true; }); }); std::println("block {}: {} words in {:.1f} s; nearest word of the same theme {:.1f} % (by chance {:.1f} %)", b, g->count(), time, g->purity() * 100, g->chance() * 100);
@@ -90,7 +96,7 @@ inline void galaxyCommand(Engine& e, const Tokenizer& t, std::span<const usize> 
     }
 }
 /// Do experts specialise by kind of text? The first texts place them, the second ones judge. `layers` prints the figures of each layer.
-inline void districtsCommand(Engine& e, const Tokenizer& t) {
+inline void districtsCommand(Model& e, const Tokenizer& t) {
     std::shared_ptr<const Districts> d; const double time = timed([&] { d = districts(e, t, [](usize, usize) { return true; }); }); const auto& s = d->shares(); const usize n = s.size() / Districts::COUNT, layers = n / Districts::EXPERTS;
     std::println("{} texts read in {:.1f} s\nexperts that give more than half of their work to one kind of text: {:.1f} %\nshare of their work that stays there on six other texts: {:.1f} % (chance {:.1f} %)\nkinds recognised from the experts alone: {} of {}", Districts::texts(), time, d->special() * 100, d->holds() * 100, 100. / Districts::COUNT, d->named(), Districts::COUNT);
     for (usize q = 0; q < Districts::COUNT; ++q) { usize own = 0; for (usize x = 0; x < n; ++x) own += s[q * n + x] > .5f; std::println("  {:<12} {:>5} experts of its own", DOMAINS[q].name, own); }
@@ -98,13 +104,14 @@ inline void districtsCommand(Engine& e, const Tokenizer& t) {
 }
 
 /// The study with several texts before the words: how many analogies hold, where, and how reliable the axes are. Then the steering, style by style.
-inline void senseCommand(Engine& e, const Tokenizer& t, std::span<const std::string> before, std::span<const usize> pushes, std::span<const float> strengths, usize n, const std::string& question) {
+inline void senseCommand(Model& e, const Tokenizer& t, std::span<const std::string> before, std::span<const usize> pushes, std::span<const float> strengths, usize n, const std::string& question) {
     std::shared_ptr<const Sense> s; for (const auto& b : before) {
         const double time = timed([&] { s = study(e, t, {pushes[0], b}, [](usize, usize) { return true; }); }); std::println("before the word “{}”: study in {:.1f} s\n  analogies right, block by block (in brackets: the third word alone)", b, time); std::string l; for (usize k = 0; k < s->blocks(); ++k) l += std::format("{}{} ({})", k ? ", " : "  ", s->hits(k), s->chance(k)); std::println("{}", l);
         for (usize a = 0; a < Sense::AXES; ++a) { l = std::format("  {} / {} :", AXES_OF_SENSE[a].low, AXES_OF_SENSE[a].high); for (usize k = 0; k < s->blocks(); k += 3) l += std::format(" {:.0f}", s->trust(a, k) * 100); std::println("{}", l); } const usize best = s->bestAnalogies(); std::println("  best block for the analogies: {}; for the compass: {}", best, s->bestCompass());
         for (u32 g = 0; g < GROUPS.size(); ++g) { l = std::format("  {} :", GROUPS[g]); for (usize i = 0; i < Sense::COUNT; ++i) if (ANALOGIES[i].group == g) l += std::format(" {}={}", ANALOGIES[i].d, s->rank(i, best)); std::println("{}", l); } std::fflush(stdout);
     }
-    const auto prompt = t.encode("<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]" + question + "[/INST][THINK]I will answer.[/THINK]", true); Session r(e, 2); const auto say = [&] { std::vector<u32> o; r.run(prompt, n, {}, t.eos, nullptr, [&](u32 i) { o.push_back(i); return true; }); std::string x = t.text(o); std::ranges::replace(x, '\n', ' '); return x; }; e.look({}); if (n > 0) std::println("\nwithout steering: {}", say());
+    const bool qwen = e.plan().architecture == "qwen4exp";
+    const auto prompt = t.encode(qwen ? "<|im_start|>user\n" + question + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" : "<s>[MODEL_SETTINGS]{\"reasoning_effort\": \"low\"}[/MODEL_SETTINGS][INST]" + question + "[/INST][THINK]I will answer.[/THINK]", true); Session r(e, 2); const auto say = [&] { std::vector<u32> o; r.run(prompt, n, {}, t.eos, nullptr, [&](u32 i) { o.push_back(i); return true; }); std::string x = t.text(o); std::ranges::replace(x, '\n', ' '); return x; }; e.look({}); if (n > 0) std::println("\nwithout steering: {}", say());
     for (const usize p : pushes) { if (n == 0) break; if (p != s->pushBlock()) s = study(e, t, {p, before.back()}, [](usize, usize) { return true; }); e.look({}); for (usize k = 0; k < Sense::STYLES; ++k) for (const float x : strengths) { std::array<float, Sense::STYLES> f{}; f[k] = x; e.steer(p, s->steering(f), 1); std::println("block {}, {} {}: {}", p, STYLES_OF_SENSE[k].name, x, say()); std::fflush(stdout); } e.straight(); }
 }
 

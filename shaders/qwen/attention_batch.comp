@@ -10,28 +10,30 @@
 #define LX 128
 #include "c.glsl"
 layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
-layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer H4 { f16vec4 v[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 16) readonly buffer R4 { uvec4 v[]; };
 layout(push_constant, scalar) uniform P { V4 q; V4 y; H kc; H vc; U pick; U count; H o; uint pos, nt, ys, ctx, picked; } p;
 const uint MOST = 2112, NSG = LX / 32, HEADS = 12;
-shared float16_t kv[NSG * 16 * 128], qh[16 * 256], ps[NSG * 256]; // [subgroup][position][half vector], [head][channel], [subgroup][head][position]
+shared uvec4 kv[NSG * 256]; // [subgroup][position][half vector in 16 uvec4s]
+shared float16_t qh[16 * 256], ps[NSG * 256]; // [head][channel], [subgroup][head][position]
 shared float sc[NSG * 256], gm[LX], gs[LX], rp[NSG * 16];
+shared uint pk[NSG * 16];
 #define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
 #define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
 #define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
 #define SYNC subgroupMemoryBarrierShared(); subgroupBarrier()
 uint m, t, side;
-void gather(H4 b, uint blk, uint hf) {
-    const uint o = gl_SubgroupID * 2048; f16vec4 w[16];
-    [[unroll]] for (uint i = 0; i < 8; i++) { const uint j = i * 32 + LANE, k = side + p.pick.v[t * MOST + min(blk * 16 + j / 16, m - 1)], b0 = k * 64 + hf * 32 + (j % 16) * 2; w[i * 2] = b.v[b0]; w[i * 2 + 1] = b.v[b0 + 1]; }
-    [[unroll]] for (uint i = 0; i < 8; i++) { const uint e = o + (i * 32 + LANE) * 8; [[unroll]] for (uint c = 0; c < 4; c++) { kv[e + c] = w[i * 2][c]; kv[e + 4 + c] = w[i * 2 + 1][c]; } }
+void gather(R4 b, uint hf) {
+    const uint o = gl_SubgroupID * 256; uvec4 w[8];
+    [[unroll]] for (uint i = 0; i < 8; i++) { const uint j = i * 32 + LANE, k = pk[gl_SubgroupID * 16 + j / 16]; w[i] = b.v[k * 32 + hf * 16 + (j & 15)]; }
+    [[unroll]] for (uint i = 0; i < 8; i++) kv[o + i * 32 + LANE] = w[i];
     SYNC;
 }
 void scores(uint blk) {
-    ACC s = ACC(0.0); const uint o = gl_SubgroupID * 2048;
+    ACC s = ACC(0.0); const uint o = gl_SubgroupID * 256;
     [[unroll]] for (uint hf = 0; hf < 2; hf++) {
-        if (p.picked != 0) gather(H4(p.kc), blk, hf);
+        if (p.picked != 0) gather(R4(p.kc), hf);
         [[unroll]] for (uint c = 0; c < 8; c++) { MA a; MB b; coopMatLoad(a, qh, hf * 128 + c * 16, 256, gl_CooperativeMatrixLayoutRowMajor);
-            if (p.picked != 0) coopMatLoad(b, kv, o + c * 16, 128, gl_CooperativeMatrixLayoutColumnMajor); else coopMatLoad(b, p.kc.v, (side + blk * 16) * 256 + hf * 128 + c * 16, 256, gl_CooperativeMatrixLayoutColumnMajor);
+            if (p.picked != 0) coopMatLoad(b, kv, o + c * 2, 16, gl_CooperativeMatrixLayoutColumnMajor); else coopMatLoad(b, p.kc.v, (side + blk * 16) * 256 + hf * 128 + c * 16, 256, gl_CooperativeMatrixLayoutColumnMajor);
             s = coopMatMulAdd(a, b, s); }
         SYNC;
     }
@@ -43,6 +45,7 @@ void main() {
     [[unroll]] for (uint i = 0; i < 8; i++) { const uint j = i * LX + me; const f16vec4 v = j / 64 < HEADS ? f16vec4(p.q.v[(t * 24 + first_) * 64 + j]) : f16vec4(0); [[unroll]] for (uint c = 0; c < 4; c++) qh[j * 4 + c] = v[c]; }
     barrier(); ACC a[16]; [[unroll]] for (uint c = 0; c < 16; c++) a[c] = ACC(0.0); float rep = -1e30, su = 0; bool first = true;
     for (uint b = sg; b < NB; b += NSG) {
+        if (p.picked != 0) { if (l < 16) pk[sg * 16 + l] = side + p.pick.v[t * MOST + min(b * 16 + l, m - 1)]; SYNC; }
         scores(b); float bm = -1e30; [[unroll]] for (uint i = 0; i < 8; i++) if (b * 16 + (l / 16) * 8 + i < m) bm = max(bm, sc[so + i] * 0.0625); bm = max(bm, subgroupShuffleXor(bm, 16));
         const bool ev = bm > rep + 8, skip = first; float f = ev ? exp(rep - bm) : 1; if (first) { rep = bm; f = 1; first = false; } else if (ev) rep = bm; su *= f;
         [[unroll]] for (uint i = 0; i < 8; i++) { const float w = b * 16 + (l / 16) * 8 + i < m ? exp(sc[so + i] * 0.0625 - rep) : 0; su += w; ps[so + i] = float16_t(w); }
@@ -52,7 +55,7 @@ void main() {
         } else SYNC;
         MA w; coopMatLoad(w, ps, sg * 256, 16, gl_CooperativeMatrixLayoutRowMajor);
         [[unroll]] for (uint hf = 0; hf < 2; hf++) {
-            if (p.picked != 0) { gather(H4(p.vc), b, hf); [[unroll]] for (uint c = 0; c < 8; c++) { MB v; coopMatLoad(v, kv, sg * 2048 + c * 16, 128, gl_CooperativeMatrixLayoutRowMajor); a[hf * 8 + c] = coopMatMulAdd(w, v, a[hf * 8 + c]); } SYNC; }
+            if (p.picked != 0) { gather(R4(p.vc), hf); [[unroll]] for (uint c = 0; c < 8; c++) { MB v; coopMatLoad(v, kv, sg * 256 + c * 2, 16, gl_CooperativeMatrixLayoutRowMajor); a[hf * 8 + c] = coopMatMulAdd(w, v, a[hf * 8 + c]); } SYNC; }
             else [[unroll]] for (uint c = 0; c < 8; c++) { MB v; coopMatLoad(v, p.vc.v, (side + b * 16) * 256 + hf * 128 + c * 16, 256, gl_CooperativeMatrixLayoutRowMajor); a[hf * 8 + c] = coopMatMulAdd(w, v, a[hf * 8 + c]); }
         }
     }

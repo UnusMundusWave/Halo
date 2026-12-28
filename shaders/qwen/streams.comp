@@ -3,13 +3,14 @@
 // Writes a part of the model into a stream (flags 1: one vector for the four, with a strength for each; 2: a vector per stream), then normalises it (4), in half precision with 8. y: token and stream.
 #include "c.glsl"
 layout(constant_id = 0) const uint D = 2560;
+layout(constant_id = 1) const uint SUM = 1; // the vector of the four comes in that many, to be summed
 layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
 layout(push_constant, scalar) uniform P { VW st; V4 y; V4 strength; V4 gain; VW o; W2O h; uint flags; } p;
 void main() {
     const uint t = gl_WorkGroupID.y / 4, s = gl_WorkGroupID.y % 4, Q = D / 4, b = (t * 4 + s) * Q; vec4 v[D / 256]; float n = 0, k = 0;
     if ((p.flags & 1) != 0) { [[unroll]] for (uint i = 0; i < D / 256; i++) k += p.strength.v[t * (D / 256) + i][s]; k = 2 / (1 + exp(-0.25 * k)); }
     [[unroll]] for (uint i = 0; i < D / 256; i++) {
-        const uint c = i * 64 + LANE; v[i] = p.st.v[b + c]; if ((p.flags & 1) != 0) v[i] += p.y.v[t * Q + c] * k; if ((p.flags & 2) != 0) v[i] += p.y.v[b + c]; if ((p.flags & 3) != 0) p.st.v[b + c] = v[i]; n += dot(v[i], v[i]);
+        const uint c = i * 64 + LANE; v[i] = p.st.v[b + c]; if ((p.flags & 1) != 0) { vec4 y = vec4(0); [[unroll]] for (uint j = 0; j < SUM; j++) y += p.y.v[(t * SUM + j) * Q + c]; v[i] += y * k; } if ((p.flags & 2) != 0) v[i] += p.y.v[b + c]; if ((p.flags & 3) != 0) p.st.v[b + c] = v[i]; n += dot(v[i], v[i]);
     }
     if ((p.flags & 4) != 0) { n = inversesqrt(subgroupAdd(n) / D + 1e-6); [[unroll]] for (uint i = 0; i < D / 256; i++) { const uint c = i * 64 + LANE; const vec4 z = v[i] * n * p.gain.v[s * Q + c]; if ((p.flags & 8) != 0) p.h.v[b + c] = uvec2(packHalf2x16(z.xy), packHalf2x16(z.zw)); else p.o.v[b + c] = z; } }
 }

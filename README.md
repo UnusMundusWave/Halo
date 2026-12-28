@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml)
 
+> **Branch `strix-qwen`.** Halo for one chip, Strix Halo (Radeon 8060S), and first of all for one model, Qwen3.8 Flash Next. It does not start on another GPU: use the [main branch](https://github.com/UnusMundusWave/Halo) there. On Qwen3.8, all the views open, and it is faster: [the figures](docs/RESULTS.md#branch-strix-qwen). The other figures of these pages were measured with the main branch.
+
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
 **The aim of Halo is to make the latent space of a language model visible.** That takes an engine that can be read from the inside, at any block and for any word, without changing the answer. So the engine was written from scratch, in C++23 and Vulkan compute, to carry probes. [WebFront](https://github.com/BareNative/WebFront) brings what they read to a page, live.
@@ -40,7 +42,7 @@ The interface runs on simulated data, without the model and without a GPU. The p
 
 You need:
 
-- Windows 11, and a Vulkan 1.3 GPU that can hold about 60 GB. Tested on one machine only: a Radeon 8060S (Strix Halo) with 128 GB, 96 GB of it given to the GPU.
+- Windows 11, and a Strix Halo chip (Radeon 8060S). Tested on one machine only, with 128 GB, 96 GB of it given to the GPU.
 - The model file `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (about 60 GB): [link and checksum](docs/MODELS.md#files), with those of the other models. The model has its own licence: read it on its page.
 
 Then:
@@ -114,7 +116,7 @@ Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [d
 
 Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
-On Qwen3.8 Flash Next, [Strata](https://github.com/Niko1221/Strata) reads long prompts faster and writes faster on three texts out of four; Halo reads short prompts faster: [same files, same questions](docs/RESULTS.md#against-strata).
+On Qwen3.8 Flash Next, with the main branch, [Strata](https://github.com/Niko1221/Strata) reads long prompts faster and writes faster on three texts out of four; Halo reads short prompts faster: [same files, same questions](docs/RESULTS.md#against-strata).
 
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 
