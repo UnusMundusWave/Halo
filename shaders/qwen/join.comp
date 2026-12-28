@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// silu(sum of the pieces of a product / 4), in half precision.
+// silu(sum of the pieces of a product / 4).
 #include "c.glsl"
 layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
 layout(push_constant, scalar) uniform P { V4 x; W2O y; uint n, pieces, apart; } p;

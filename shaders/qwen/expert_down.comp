@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Sum of what five of the ten experts of a token write, each with its weight. y: token and half.
+// Sum of what the experts of a token write, each with its weight.
 #include "c.glsl"
 #include "w.glsl"
 layout(push_constant, scalar) uniform P { W4 w; V4 h; F y; U ids; F share; uint R; } p;

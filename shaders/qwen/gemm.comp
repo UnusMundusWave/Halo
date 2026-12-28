@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// y = W x for a batch of tokens. x in half precision. One group: 128 rows, 128 tokens. A product may be cut by columns: each piece gives a result of its own, to be summed.
+// y = W x for a batch of tokens.
 #define LX 128
 #include "c.glsl"
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -9,8 +9,8 @@
 layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
 #include "w16.glsl"
 layout(constant_id = 2) const uint LOW = 0; // 1: y in half precision
-layout(constant_id = 3) const uint CUT = 1; // pieces; x: tokens and piece
-layout(constant_id = 4) const uint TURN = 0; // 1: rows first, then tokens
+layout(constant_id = 3) const uint CUT = 1;
+layout(constant_id = 4) const uint TURN = 0;
 layout(push_constant, scalar) uniform P { W4 w; W4 x; F y; uint R, T, xs, ys; } p;
 const uint TN = 128, RB = 2, CB = 8;
 shared uvec4 xt[2 * TN * 4];

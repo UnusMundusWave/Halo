@@ -1,9 +1,9 @@
 #version 460
 // Author: UnusMundusWave
-// y = W x. A product may be cut by columns: each piece gives a vector, and the next product reads their sum.
+// y = W x.
 #include "c.glsl"
 layout(constant_id = 2) const uint ACT = 0;  // 1: silu(y / 4)
-layout(constant_id = 3) const uint CUT = 1;  // pieces of the columns, one per group in y (then one group of tokens only)
+layout(constant_id = 3) const uint CUT = 1;
 layout(constant_id = 4) const uint SUM = 1;  // more than 1: x is silu(sum of that many vectors / 4)
 layout(push_constant, scalar) uniform P { W4 w; V4 x; F y; uint R, T, xs, ys; } p;
 #define VEC(t, i) vec_(x, xi[t], i)

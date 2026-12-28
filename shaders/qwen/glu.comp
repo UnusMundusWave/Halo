@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Hidden units of the shared expert: silu(first half) * second half. `low_`: in half precision.
+// Hidden units of the shared expert: silu(first half) * second half.
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #include "c.glsl"

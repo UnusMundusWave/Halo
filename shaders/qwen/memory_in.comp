@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Causal convolution over four tokens, SiLU, then queries and keys at length one. One group: one vector of 128 channels, 32 tokens. `past`: the last rows, by position.
+// Causal convolution over four tokens, SiLU, then queries and keys at length one. `past`: the last rows, by position.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { F raw; F conv; F past; F y; uint T, pos, rs; } p;
 const uint CH = 10240;

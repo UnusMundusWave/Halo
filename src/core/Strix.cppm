@@ -88,7 +88,6 @@ public:
         name = pr.properties.deviceName; period_ = pr.properties.limits.timestampPeriod; maxAlloc_ = m3.maxMemoryAllocationSize; maxBuf_ = m4.maxBufferSize;
         ensure(maxAlloc_ > 0 && maxBuf_ > 0, "invalid driver allocation limits");
         vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, nullptr); std::vector<VkQueueFamilyProperties> qs(n); vkGetPhysicalDeviceQueueFamilyProperties(phys_, &n, qs.data());
-        // a dedicated compute queue when there is one: the display is not held up
         const auto compute = [](const auto& q) { return (q.queueFlags & VK_QUEUE_COMPUTE_BIT) != 0; }; auto qi = std::ranges::find_if(qs, [&](const auto& q) { return compute(q) && !(q.queueFlags & VK_QUEUE_GRAPHICS_BIT); }); if (qi == qs.end()) qi = std::ranges::find_if(qs, compute);
         ensure(qi != qs.end(), "no compute queue"); const auto qf = static_cast<u32>(qi - qs.begin()); const float prio = 1;
         VkDeviceQueueCreateInfo q{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO}; q.queueFamilyIndex = qf; q.queueCount = 1; q.pQueuePriorities = &prio;
@@ -181,7 +180,7 @@ public:
         return p;
     }
 
-    /// Runs the phases; the commands of one phase overlap. Gives the GPU time of each phase (µs) when `prof`.
+    /// Runs the phases, in order.
     std::vector<double> run(std::span<const Phase> phases, bool prof, const std::function<void()>& ready = {}) {
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT; check(vkBeginCommandBuffer(cb_, &bi), "vkBeginCommandBuffer");
         prof = prof && phases.size() < NQ; if (prof) { vkResetQueryPool(dev_, queries_, 0, NQ); vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 0); }

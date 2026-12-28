@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// Answer of each head at unit size, through its gate. `low_`: in half precision.
+// Answer of each head at unit size, through its gate.
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_shader_16bit_storage : require
 #include "c.glsl"

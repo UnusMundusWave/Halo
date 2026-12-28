@@ -72,7 +72,7 @@ public:
     double real(const std::string& k) const { const auto* v = get(k); ensure(v != nullptr, "missing metadata: {}", k); if (const auto* x = std::get_if<double>(&v->v)) return *x; return static_cast<double>(num(k)); }
     std::string text(const std::string& k) const { const auto* v = get(k); return v && v->s() ? *v->s() : std::string{}; }
 
-    /// Positioned read, safe from any thread: on Windows the handle is asynchronous and each thread waits on an event of its own; on POSIX `pread` keeps no cursor.
+    /// Positioned read, safe from any thread.
     void readAt(const Tensor& t, u64 off, std::span<u8> b) const {
 #ifdef _WIN32
         thread_local struct Ev { HANDLE h = CreateEventW(nullptr, TRUE, FALSE, nullptr); ~Ev() { CloseHandle(h); } } ev;
@@ -194,7 +194,7 @@ inline u32 rawFormat(Ty t) { if (!coded(t)) rawShape(t); return info(t).number; 
 /// Of a row held as codes, in uvec4: its scales, then the rest.
 inline std::pair<usize, usize> codedRow(Ty t, usize cols) { switch (t) { case Ty::Q2_0: return {ceilDiv(cols, 512), ceilDiv(cols, 64)}; case Ty::Iq2S: return {ceilDiv(cols, 2048), cols / 256 * 5}; case Ty::Iq3Xxs: return {ceilDiv(cols, 2048) + ceilDiv(cols, 1024), cols / 256 * 6}; case Ty::Iq3S: return {cols / 256, cols / 256 * 6}; default: return {ceilDiv(cols, 256), ceilDiv(cols, 32)}; } }
 inline usize rawTile(Ty t, usize cols) { if (coded(t)) { const auto [a, b] = codedRow(t, cols); return (a + b) * 64 * 16; } const auto s = rawShape(t); return ceilDiv(cols, s.per) * s.size * 64 * 16; }
-/// At most 64 rows, as the file holds them. The formats held as codes: the scales of the row first, then two codes per byte, or the bits of the file when they are fewer: the signs, and the codes of two bits, in the order of the codes of four.
+/// At most 64 rows, as the file holds them. The formats held as codes: the scales of the row first, then the codes.
 inline std::vector<u8> packRaw(Ty t, std::span<const u8> src, usize cols) {
     const usize rb = Tensor{"", {cols, 1}, t, 0, 0}.rowBytes(), rows = src.size() / rb; std::vector<u8> o(rawTile(t, cols));
     if (coded(t)) {

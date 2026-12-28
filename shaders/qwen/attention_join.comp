@@ -1,6 +1,6 @@
 #version 460
 // Author: UnusMundusWave
-// One head, one token: joins its parts, then its gate.
+// Attention, second pass.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 y; V4 from; VW o; uint ys, parts; } p;
 void main() {
