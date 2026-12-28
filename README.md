@@ -119,7 +119,24 @@ What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.
 
 ## Speed
 
-Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
+### Qwen3.8 Flash Next
+
+Radeon 8060S, 28 December 2026, the abliterated IQ3_S build and its draft layer, up to 4 drafts. Median of 5 passes for this branch, 3 for the two others.
+
+| Tokens per second | This branch | Main branch | Strata, the day before |
+|---|---|---|---|
+| Reading 622 to 695 tokens | 1,057 | 981 | 691 |
+| Reading 5,910 to 6,003 tokens | 1,239 | 1,087 | 1,456 |
+| Writing: why the sky is blue | 49.1 | 46.8 | 48.3 |
+| Writing: a list of numbers | 76.3 | 72.0 | 62.1 |
+| Writing: a C++ header | 75.4 | 70.5 | 77.7 |
+| Writing: a short story | 40.9 | 36.4 | 39.9 |
+
+Same files, same machine, same questions. Against [Strata](https://github.com/Niko1221/Strata), this branch reads short prompts faster and long ones 15 % slower. It writes the list faster; on the three other texts the gap is 3 % at most, too small to mean anything. Minimums, maximums and method: [docs/RESULTS.md](docs/RESULTS.md#branch-strix-qwen).
+
+### NemoChonk Nano
+
+Measured with the main branch: Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
 
 | Tokens per second | Halo | llama.cpp, the better of Vulkan and ROCm |
 |---|---|---|
@@ -129,8 +146,6 @@ Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [d
 | Writing, 2 drafts | 64.6 | 25.4 |
 
 Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
-
-On Qwen3.8 Flash Next, with the main branch, [Strata](https://github.com/Niko1221/Strata) reads long prompts faster and writes faster on three texts out of four; Halo reads short prompts faster: [same files, same questions](docs/RESULTS.md#against-strata).
 
 The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
 
