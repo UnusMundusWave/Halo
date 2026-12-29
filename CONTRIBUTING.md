@@ -2,6 +2,11 @@
 
 One person maintains Halo, in their free time. An answer can take a few days.
 
+## Which branch
+
+- [`main`](https://github.com/UnusMundusWave/Halo): Halo for Strix Halo, on Windows. New models and new probes go there.
+- `vulkan-generic`: this one, the general version, for other AMD GPUs and for the work on Linux. It is maintained through pull requests.
+
 ## What helps most
 
 - A bug, with the shortest way to see it again.
