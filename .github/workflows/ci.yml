@@ -2,10 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [vulkan-generic]
     tags: ['v*']
   pull_request:
-    branches: [main]
+    branches: [vulkan-generic]
   workflow_dispatch:
 
 permissions:
@@ -57,7 +57,7 @@ jobs:
         uses: ambroise-leclerc/cppmcache@v0.8.0
         with:
           compiler: cl
-          save: main   # pull requests restore the cache and save nothing
+          save: vulkan-generic   # pull requests restore the cache and save nothing
 
       - name: Configure
         shell: bash

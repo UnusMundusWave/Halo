@@ -1,6 +1,8 @@
 # Halo
 
-[![CI](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml)
+[![CI](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml/badge.svg?branch=vulkan-generic)](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml)
+
+> **Branch `vulkan-generic`.** The general version of Halo, for other AMD GPUs and for the work on Linux. It is maintained through pull requests. Halo is developed for Strix Halo, on Windows: with that chip, take the [main branch](https://github.com/UnusMundusWave/Halo).
 
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
