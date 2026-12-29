@@ -20,7 +20,7 @@ module;
 export module halo.watch;
 import halo.util;
 import halo.tokenizer;
-import halo.engine;
+import halo.nano;
 import halo.session;
 import halo.sense;
 import halo.study;
@@ -37,15 +37,15 @@ inline double middle(std::vector<double> v) { std::ranges::sort(v); return v[v.s
 export namespace halo {
 
 /// Do the figures of the probes agree with one another and with the engine? One short prompt, one step.
-inline void truthCommand(Engine& e, const Tokenizer& t) {
-    usize bad = 0; const auto tell = [&](bool ok, std::string what) { bad += !ok; std::println("  {} {}", ok ? "right" : "WRONG", what); }; const auto text = t.encode("The queen of France", false); std::vector<u32> ids{t.bos}; ids.insert(ids.end(), text.begin(), text.end()); const usize last = e.blocks() - 1, D = Engine::D; std::println("Truth of the probes, on {} tokens:", ids.size());
+inline void truthCommand(Nano& e, const Tokenizer& t) {
+    usize bad = 0; const auto tell = [&](bool ok, std::string what) { bad += !ok; std::println("  {} {}", ok ? "right" : "WRONG", what); }; const auto text = t.encode("The queen of France", false); std::vector<u32> ids{t.bos}; ids.insert(ids.end(), text.begin(), text.end()); const usize last = e.blocks() - 1, D = Nano::D; std::println("Truth of the probes, on {} tokens:", ids.size());
     usize attention = 0; while (attention < e.blocks() && e.kind(attention) != 1) ++attention; ensure(attention < e.blocks(), "no attention block among the loaded layers"); std::vector<std::vector<float>> d; std::vector<float> aims; for (const u32 id : {1500u, 25000u, 90000u}) { d.push_back(e.wordVector(id)); const auto v = e.fromValues(attention, d.back()); aims.insert(aims.end(), v.begin(), v.end()); }
     auto v = levelsOf("routes,norms,words,choices,path"); v.latent = static_cast<int>(last); v.threads = static_cast<int>(attention); v.flows = static_cast<int>(attention) - 1; e.aim(aims); e.look(v); e.reset(); const auto l = e.step(ids, 1); const std::vector<float> logits(l.begin(), l.end()); Frame f; ensure(e.frame(f), "the probe returned nothing"); const usize row = ids.size() - 1;
     const auto half = [&](usize b, usize h) { return std::span(f.path).subspan((b * 2 + h) * D, D); };
     { const auto best = argmax(logits); double z = 0; for (const float x : logits) z += std::exp(static_cast<double>(x) - logits[best]); const auto& u = f.lens[last * Frame::LENS]; const double p = -std::log(z); tell(u.index == best && std::abs(u.value - p) < 0.02, std::format("the first word of the last block is the engine's ({} and {}), log of its probability {:.4f} and {:.4f}; the probe goes through 16-bit inputs", u.index, best, u.value, p)); }
     { bool same = f.choices.size() == Frame::LENS; for (usize k = 0; same && k < Frame::LENS; ++k) same = f.choices[k].index == f.lens[last * Frame::LENS + k].index && f.choices[k].value == f.lens[last * Frame::LENS + k].value; tell(same && f.choiceFrom == row, "the choices of the last token are the words of the last block"); }
     { // three tokens at once, against the engine's own logits
-        Frame g; e.reset(); e.step(std::span(ids).first(row - 2), 0); e.frame(g); const auto z = e.step(std::span(ids).subspan(row - 2, 3), 3); const std::vector<float> all(z.begin(), z.end()); ensure(e.frame(g), "the probe returned nothing"); bool ok = g.choices.size() == 3 * Frame::LENS && all.size() == 3 * Engine::VOCAB; for (usize k = 0; ok && k < 3; ++k) ok = g.choices[k * Frame::LENS].index == argmax(std::span(all).subspan(k * Engine::VOCAB, Engine::VOCAB)); tell(ok, "the first choice of each token of a small step is the engine's");
+        Frame g; e.reset(); e.step(std::span(ids).first(row - 2), 0); e.frame(g); const auto z = e.step(std::span(ids).subspan(row - 2, 3), 3); const std::vector<float> all(z.begin(), z.end()); ensure(e.frame(g), "the probe returned nothing"); bool ok = g.choices.size() == 3 * Frame::LENS && all.size() == 3 * Nano::VOCAB; for (usize k = 0; ok && k < 3; ++k) ok = g.choices[k * Frame::LENS].index == argmax(std::span(all).subspan(k * Nano::VOCAB, Nano::VOCAB)); tell(ok, "the first choice of each token of a small step is the engine's");
     }
     { bool same = true; for (usize i = 0; i < D; ++i) same &= f.latent[row * D + i] == half(last, 1)[i]; tell(same, "the end of the comet is the state of the last block, bit for bit"); }
     { double worst = 0; for (usize b = 0; b < f.layers; ++b) { double s = 0; for (usize k = 0; k < 10; ++k) s += f.weights[(b * f.t + row) * 10 + k]; worst = std::max(worst, std::abs(s - 1)); } std::println("  weights of the ten experts: largest gap between their sum and 1: {:.3g}", worst); }

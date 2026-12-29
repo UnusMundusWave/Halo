@@ -67,7 +67,7 @@ Two points that follow each other then differ by what one part wrote, and nothin
 1. **Read the file.** Its architecture, sizes, formats, tokenizer and chat template. Nothing is taken from the name of the model.
 2. **Write the plan.** The `Plan` lists the writes in order. It also says which probes the model can feed.
 3. **Write the reference.** A `tools/reference_*.py` runs the code published with the architecture, on the weights of the same file. It does not use anything from Halo.
-4. **Compute.** A class that derives from `Model`, and one line in `src/core/Models.cppm`.
+4. **Compute.** A class that derives from `Model`, in a module of its own, with its kernels in a folder of their own (`src/core/Nano.cppm` and `shaders/nano/`, `src/core/Qwen.cppm` and `shaders/qwen/`), and one line in `src/core/Models.cppm`.
 5. **Compare.** `halo-mistral match --ref <reference>` must pass before anything else is done with the model:
    - the same tokens for each text;
    - the same state after every write, within a bound relative to its size;

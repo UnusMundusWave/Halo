@@ -21,7 +21,7 @@ import halo.json;
 import halo.tokenizer;
 import halo.chat;
 import halo.models;
-import halo.engine;
+import halo.nano;
 import halo.host;
 import halo.server;
 import halo.source;
@@ -51,7 +51,7 @@ public:
     std::vector<float> patterns(usize block) override { return patternsOf(file_, block); }
     void steer(usize block, std::vector<float> v) override { host.steer(block, std::move(v)); }
     /// The directions are carried back through the output projection here, off the engine thread, which only receives the result.
-    void aim(usize block, std::vector<float> d) override { auto* e = dynamic_cast<Engine*>(host.engine()); if (!e) return; std::vector<float> o; for (usize a = 0; a < 3; ++a) { const auto x = e->fromValues(block, std::span(d).subspan(a * Engine::D, Engine::D)); o.insert(o.end(), x.begin(), x.end()); } host.soon([o = std::move(o)](Model& x) { if (auto* y = dynamic_cast<Engine*>(&x)) y->aim(o); }); }
+    void aim(usize block, std::vector<float> d) override { auto* e = dynamic_cast<Nano*>(host.engine()); if (!e) return; std::vector<float> o; for (usize a = 0; a < 3; ++a) { const auto x = e->fromValues(block, std::span(d).subspan(a * Nano::D, Nano::D)); o.insert(o.end(), x.begin(), x.end()); } host.soon([o = std::move(o)](Model& x) { if (auto* y = dynamic_cast<Nano*>(&x)) y->aim(o); }); }
     void study(std::function<void(usize, usize)> progress, std::function<void(std::shared_ptr<const Sense>, const std::string&)> done) override {
         aloneModel<Sense>([this, progress = std::move(progress)](Model& m, const std::atomic<bool>& off) { return halo::study(m, tok, {}, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
     }
@@ -81,8 +81,8 @@ private:
         Job j; auto found = std::make_shared<std::shared_ptr<const T>>(); const auto off = j.cancelled; j.done = [found, done = std::move(done)](const Stats&, const std::string& e) { done(*found, e); };
         j.task = [this, found, off, work = std::move(work)](Model& m) { struct Mine { Live& s; explicit Mine(Live& x) : s(x) { set(true); } ~Mine() { set(false); } void set(bool on) { const std::scoped_lock l(s.m_); s.studying_ = on; } } const mine(*this); *found = work(m, *off); }; host.submit(std::move(j));
     }
-    template <typename T> void alone(std::function<std::shared_ptr<const T>(Engine&, const std::atomic<bool>&)> work, std::function<void(std::shared_ptr<const T>, const std::string&)> done) {
-        aloneModel<T>([work = std::move(work)](Model& m, const std::atomic<bool>& off) { auto* e = dynamic_cast<Engine*>(&m); ensure(e != nullptr, "this study is not available for this model"); return work(*e, off); }, std::move(done));
+    template <typename T> void alone(std::function<std::shared_ptr<const T>(Nano&, const std::atomic<bool>&)> work, std::function<void(std::shared_ptr<const T>, const std::string&)> done) {
+        aloneModel<T>([work = std::move(work)](Model& m, const std::atomic<bool>& off) { auto* e = dynamic_cast<Nano*>(&m); ensure(e != nullptr, "this study is not available for this model"); return work(*e, off); }, std::move(done));
     }
 public:
     Tokenizer tok; Chat chat;

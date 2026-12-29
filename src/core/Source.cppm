@@ -17,7 +17,7 @@ export module halo.source;
 import halo.util;
 import halo.tokenizer;
 import halo.json;
-import halo.engine;
+import halo.nano;
 import halo.host;
 import halo.sense;
 import halo.galaxy;

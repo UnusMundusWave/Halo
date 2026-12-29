@@ -21,7 +21,7 @@ import halo.quant;
 import halo.json;
 import halo.tokenizer;
 import halo.chat;
-import halo.engine;
+import halo.nano;
 import halo.session;
 
 export namespace halo {
@@ -64,7 +64,7 @@ inline std::vector<Control> controlTexts(const Tokenizer& t) {
 }
 
 /// Residual streams after the last loaded block and logits, one line of hashes per step. `watch` is called before each step.
-inline void streamsCommand(Engine& e, std::span<const u32> ids, std::span<const usize> lots, const std::string& out) {
+inline void streamsCommand(Nano& e, std::span<const u32> ids, std::span<const usize> lots, const std::string& out) {
     e.reset(); usize p = 0, k = 0; std::ofstream f; if (!out.empty()) f.open(out, std::ios::binary);
     while (p < ids.size()) {
         const usize c = std::min(lots[std::min(k++, lots.size() - 1)], ids.size() - p); const auto l = e.step(ids.subspan(p, c), 1); const auto s = e.streams(c);
@@ -85,8 +85,8 @@ inline void parityCommand(Session& s, const Tokenizer& t, const std::string& out
         }
         s.drafts = top; s.forget(); e.reset(); e.margin.reset(); const usize lim = ids.size() - 1; for (usize i = 0; i < lim; i += e.batch()) e.step(std::span(ids).subspan(i, std::min(e.batch(), lim - i)), 0); std::string l;
         for (usize i = 0; i < base.size(); ++i) {
-            const u32 x = i == 0 ? ids[lim] : base[i - 1]; const auto v = e.step({&x, 1}, 1); std::vector<u32> o(Engine::VOCAB); std::iota(o.begin(), o.end(), 0u); const auto better = [&](u32 a, u32 b) { return v[a] > v[b] || (v[a] == v[b] && a < b); }; std::ranges::partial_sort(o, o.begin() + 8, better); o.resize(8);
-            std::string z; for (const u32 j : o) z += (z.empty() ? "" : ",") + std::format("{:.6f}", v[j]); l += std::format("{}[\"{:016x}\",{},[{}]]", i ? "," : "", hash64(bytesOf(v.first(Engine::VOCAB))), listOf(o, ","), z); ensure(argmax(v) == o[0], "argmax");
+            const u32 x = i == 0 ? ids[lim] : base[i - 1]; const auto v = e.step({&x, 1}, 1); std::vector<u32> o(Nano::VOCAB); std::iota(o.begin(), o.end(), 0u); const auto better = [&](u32 a, u32 b) { return v[a] > v[b] || (v[a] == v[b] && a < b); }; std::ranges::partial_sort(o, o.begin() + 8, better); o.resize(8);
+            std::string z; for (const u32 j : o) z += (z.empty() ? "" : ",") + std::format("{:.6f}", v[j]); l += std::format("{}[\"{:016x}\",{},[{}]]", i ? "," : "", hash64(bytesOf(v.first(Nano::VOCAB))), listOf(o, ","), z); ensure(argmax(v) == o[0], "argmax");
         }
         f << ",\n \"logits\":[" << l << "]}" << std::flush;
     }

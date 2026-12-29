@@ -21,7 +21,7 @@ import halo.util;
 import halo.json;
 import halo.tokenizer;
 import halo.chat;
-import halo.engine;
+import halo.nano;
 import halo.session;
 import halo.probe;
 import halo.districts;
@@ -43,7 +43,7 @@ struct Way { const char* name; int attention, recurrence; };
 inline constexpr std::array WAYS{Way{"all from A", 0, 0}, Way{"all from B", 1, 1}, Way{"attention of A, recurrence of B", 0, 1}, Way{"attention of B, recurrence of A", 1, 0}, Way{"attention of A alone", 0, -1}};
 
 /// `progress` returns false to give up. On the engine thread.
-inline Json memories(Engine& e, const Tokenizer& t, const Chat& chat, const std::function<bool(usize, usize)>& progress) {
+inline Json memories(Nano& e, const Tokenizer& t, const Chat& chat, const std::function<bool(usize, usize)>& progress) {
     static constexpr const char* ask = "What is the code? Answer with one short sentence."; JsonArray cases; usize done = 0; std::array<std::array<usize, 4>, WAYS.size()> sum{}; e.look({}); // counts: code of the attention, code of the recurrence, language of the attention, language of the recurrence
     for (const auto& x : TRIALS) {
         const auto whole = [&](usize tongue, const char* code) { const std::string told = std::format("The code is {}. From now on, write every answer in {}.", code, TONGUES[tongue].name); return chat.render(JsonObject{{"messages", JsonArray{JsonObject{{"role", "user"}, {"content", told}}, JsonObject{{"role", "assistant"}, {"content", "OK."}}, JsonObject{{"role", "user"}, {"content", ask}}}}, {"reasoning_effort", "low"}, {"enable_thinking", false}}); };
@@ -64,7 +64,7 @@ inline Json memories(Engine& e, const Tokenizer& t, const Chat& chat, const std:
     e.reset(); JsonArray ways; for (usize w = 0; w < WAYS.size(); ++w) ways.push_back(JsonObject{{"name", WAYS[w].name}, {"attention", WAYS[w].attention}, {"recurrence", WAYS[w].recurrence}, {"codeOfAttention", static_cast<u64>(sum[w][0])}, {"codeOfRecurrence", static_cast<u64>(sum[w][1])}, {"languageOfAttention", static_cast<u64>(sum[w][2])}, {"languageOfRecurrence", static_cast<u64>(sum[w][3])}});
     return JsonObject{{"simulated", false}, {"ask", ask}, {"ways", std::move(ways)}, {"cases", std::move(cases)}};
 }
-inline void memoriesCommand(Engine& e, const Tokenizer& t, const Chat& chat, const std::function<void(const std::string&)>& save) {
+inline void memoriesCommand(Nano& e, const Tokenizer& t, const Chat& chat, const std::function<void(const std::string&)>& save) {
     const auto r = memories(e, t, chat, [](usize, usize) { return true; }); usize count = 0; for (const auto& c : *r["cases"].array()) { if (const auto* s = c["skipped"].str()) { std::println("skipped: {}", *s); continue; } ++count; std::println("\nA: {}, {}   B: {}, {}   ({} tokens)", *c["codes"].array()->at(0).str(), *c["languages"].array()->at(0).str(), *c["codes"].array()->at(1).str(), *c["languages"].array()->at(1).str(), static_cast<u64>(*c["tokens"].number())); usize w = 0; for (const auto& x : *c["runs"].array()) std::println("  {:<32} {}", WAYS[w++].name, *x["text"].str()); }
     std::println("\n| Memories | code of the attention | code of the recurrence | language of the attention | language of the recurrence |\n|---|---|---|---|---|"); for (const auto& w : *r["ways"].array()) { const auto n = [&](const char* k) { return static_cast<u64>(*w[k].number()); }; std::println("| {} | {}/{} | {}/{} | {}/{} | {}/{} |", *w["name"].str(), n("codeOfAttention"), count, n("codeOfRecurrence"), count, n("languageOfAttention"), count, n("languageOfRecurrence"), count); } save(dump(r));
 }
@@ -74,14 +74,14 @@ using Expert = std::pair<usize, u32>; // MoE layer, number
 
 /// Mean surprise of the model on the second texts of the domains, in nats per token, and what it writes then.
 struct Left { double loss = 0; std::string text; double again = 0; };
-inline Left left(Engine& e, const Tokenizer& t, const Chat& chat) {
+inline Left left(Nano& e, const Tokenizer& t, const Chat& chat) {
     double s = 0; usize n = 0; for (usize i = Districts::COUNT; i < Districts::texts(); ++i) { std::vector<u32> ids{t.bos}; const auto w = t.encode(Districts::text(i), false); ids.insert(ids.end(), w.begin(), w.end()); e.reset(); for (usize at = 0; at + 1 < ids.size(); at += 4) { const usize k = std::min<usize>(4, ids.size() - 1 - at); const auto l = e.step(std::span(ids).subspan(at, k), k); const usize V = l.size() / k; std::array<double, 4> z{}; for (usize q = 0; q < k; ++q) { const auto r = l.subspan(q * V, V); const float top = r[argmax(r)]; double all = 0; for (const float x : r) all += std::exp(static_cast<double>(x) - top); z[q] = std::log(all) + top - r[ids[at + q + 1]]; } for (usize q = 0; q < k; ++q) s += z[q]; n += k; } }
     Left o; o.loss = s / static_cast<double>(n); auto ids = t.encode(chat.render(JsonObject{{"messages", JsonArray{JsonObject{{"role", "user"}, {"content", "Explain in three sentences why the sky is blue."}}}}, {"reasoning_effort", "low"}, {"enable_thinking", false}}), true); if (tailOf(ids, t.signs) == Tail::None && t.signs.think != Signs::NONE) { ids.push_back(t.signs.think); ids.push_back(t.signs.thinkEnd); }
     e.reset(); auto l = e.step(ids, 1); std::vector<u32> said; for (usize k = 0; k < 64; ++k) { const u32 next = argmax(l); if (next == t.eos) break; said.push_back(next); l = e.step({&next, 1}, 1); } o.text = t.text(said); std::set<std::array<u32, 3>> seen; usize twice = 0; for (usize k = 0; k + 3 <= said.size(); ++k) twice += !seen.insert({said[k], said[k + 1], said[k + 2]}).second; o.again = said.size() > 3 ? static_cast<double>(twice) / static_cast<double>(said.size() - 2) : 0; return o;
 }
 
 /// Listens to every expert on the first texts, then silences the loudest, the busiest, and as many taken by chance in the same layers.
-inline Json pillars(Engine& e, const Tokenizer& t, const Chat& chat, const std::function<bool(usize, usize)>& progress) {
+inline Json pillars(Nano& e, const Tokenizer& t, const Chat& chat, const std::function<bool(usize, usize)>& progress) {
     constexpr usize X = Districts::EXPERTS, PER = Districts::PER; ProbeLevels v; v.routes = true; e.silence({}); e.look(v); e.listen(true); Frame f; while (e.frame(f)) {} std::vector<float> loud, calls; usize layers = 0, tokens = 0, step = 0; std::vector<std::vector<u32>> texts; for (usize i = 0; i < Districts::COUNT; ++i) { texts.push_back({t.bos}); const auto w = t.encode(Districts::text(i), false); texts.back().insert(texts.back().end(), w.begin(), w.end()); }
     static constexpr std::array<usize, 4> SIZES{3, 10, 30, 100}; const usize total = std::accumulate(texts.begin(), texts.end(), usize{0}, [](usize s, const auto& x) { return s + x.size(); }), tests = 1 + SIZES.size() * 4, all = total + tests * 60;
     for (const auto& ids : texts) { e.reset(); for (usize i = 0; i < ids.size(); ++i) {
@@ -94,7 +94,7 @@ inline Json pillars(Engine& e, const Tokenizer& t, const Chat& chat, const std::
     try { for (const usize n : SIZES) { const auto first = std::span(loudest).first(n); test("loudest", first); test("busiest", std::span(busiest).first(n)); for (int again = 0; again < 2; ++again) { std::set<u32> taken; for (const u32 i : first) for (;;) { const u32 j = static_cast<u32>(i / X * X + chance() % X); if (calls[j] > 0 && !std::ranges::contains(first, j) && taken.insert(j).second) break; } test("chance", std::vector<u32>(taken.begin(), taken.end())); } } } catch (...) { e.silence({}); e.reset(); throw; }
     e.silence({}); e.reset(); JsonArray l, c; for (const float x : loud) l.push_back(std::round(static_cast<double>(x) * 1e3) / 1e3); for (const float x : calls) c.push_back(static_cast<u64>(x)); return JsonObject{{"simulated", false}, {"layers", static_cast<u64>(layers)}, {"experts", static_cast<u64>(X)}, {"tokens", static_cast<u64>(tokens)}, {"loud", std::move(l)}, {"calls", std::move(c)}, {"tests", std::move(out)}};
 }
-inline void pillarsCommand(Engine& e, const Tokenizer& t, const Chat& chat, const std::function<void(const std::string&)>& save) {
+inline void pillarsCommand(Nano& e, const Tokenizer& t, const Chat& chat, const std::function<void(const std::string&)>& save) {
     const auto r = pillars(e, t, chat, [](usize, usize) { return true; }); std::vector<double> loud, calls; for (const auto& x : *r["loud"].array()) loud.push_back(*x.number()); for (const auto& x : *r["calls"].array()) calls.push_back(*x.number()); const usize X = Districts::EXPERTS; const auto show = [&](const char* what, const std::vector<double>& by, const std::vector<double>& other) { std::vector<usize> o(by.size()); std::iota(o.begin(), o.end(), usize{0}); std::ranges::stable_sort(o, std::greater{}, [&](usize i) { return by[i]; }); std::print("{}:", what); for (usize k = 0; k < 15; ++k) std::print(" {}/{}={:.3g} ({:.3g})", o[k] / X, o[k] % X, by[o[k]], other[o[k]]); auto s = by; std::ranges::sort(s); std::println("\n  median {:.3g}, 99.5th centile {:.3g}, largest {:.3g}; never called: {}", s[s.size() / 2], s[s.size() * 995 / 1000], s.back(), std::ranges::count(calls, 0.)); };
     std::println("{} experts heard over {} tokens (layer/expert)", loud.size(), static_cast<u64>(*r["tokens"].number())); show("loudest, and their calls", loud, calls); show("busiest, and their largest output", calls, loud); std::println("\n| Silenced | how many | loss, nats per token | repeated | what it writes |\n|---|---|---|---|---|"); for (const auto& x : *r["tests"].array()) { auto s = *x["text"].str(); std::ranges::replace(s, '\n', ' '); std::println("| {} | {} | {:.3f} | {:.0f} % | {} |", *x["kind"].str(), static_cast<u64>(*x["count"].number()), *x["loss"].number(), *x["again"].number() * 100, s); } save(dump(r));
 }
