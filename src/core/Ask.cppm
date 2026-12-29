@@ -63,22 +63,23 @@ inline std::string anthropicText(const Json& v) {
     for (const auto& x : *a) { const auto* k = x["type"].str(); const auto* s = x["text"].str(); const std::string p = s ? *s : k && *k == "image" ? "[an image, which this engine does not read]" : ""; if (!p.empty()) { if (!t.empty()) t += "\n"; t += p; } }
     return t;
 }
-/// The messages and tools of an Anthropic request, written the way the template reads them. The reasoning sent back by the client is left out: the model does not read its own again.
+/// The messages and tools of an Anthropic request, written the way the template reads them. The reasoning sent back by the client goes with them: the template decides what the model reads of it again.
 inline JsonObject fromAnthropic(const Json& b) {
     JsonArray out; const auto word = [](const Json& v) { return v.str() ? *v.str() : std::string(); };
     if (auto t = anthropicText(b["system"]); !t.empty()) out.push_back(JsonObject{{"role", "system"}, {"content", std::move(t)}});
     if (const auto* in = b["messages"].array()) for (const auto& m : *in) {
-        const bool mine = word(m["role"]) == "assistant"; std::string text; JsonArray calls; bool results = false;
+        const bool mine = word(m["role"]) == "assistant"; std::string text, reason; JsonArray calls; bool results = false;
         const auto add = [&](const std::string& s) { if (s.empty()) return; if (!text.empty()) text += "\n"; text += s; };
         if (const auto* s = m["content"].str()) text = *s;
         else if (const auto* a = m["content"].array()) for (const auto& x : *a) {
             const auto kind = word(x["type"]);
             if (kind == "text" || kind == "image") add(anthropicText(JsonArray{x}));
+            else if (kind == "thinking") reason += word(x["thinking"]);
             else if (kind == "tool_use") calls.push_back(JsonObject{{"id", word(x["id"])}, {"type", "function"}, {"function", JsonObject{{"name", word(x["name"])}, {"arguments", dump(x["input"])}}}});
             else if (kind == "tool_result") { results = true; out.push_back(JsonObject{{"role", "tool"}, {"tool_call_id", word(x["tool_use_id"])}, {"content", anthropicText(x["content"])}}); }
         }
         if (results && text.empty()) continue; // the results have been said, there is nothing else
-        JsonObject v{{"role", mine ? "assistant" : "user"}, {"content", std::move(text)}}; if (!calls.empty()) v.emplace_back("tool_calls", std::move(calls)); out.push_back(std::move(v));
+        JsonObject v{{"role", mine ? "assistant" : "user"}, {"content", std::move(text)}}; if (mine && !reason.empty()) v.emplace_back("reasoning_content", std::move(reason)); if (!calls.empty()) v.emplace_back("tool_calls", std::move(calls)); out.push_back(std::move(v));
     }
     JsonObject j{{"messages", std::move(out)}}; const auto* t = b["tools"].array(); if (!t || word(b["tool_choice"]["type"]) == "none") return j;
     JsonArray tools; for (const auto& x : *t) tools.push_back(JsonObject{{"type", "function"}, {"function", JsonObject{{"name", x["name"]}, {"description", x["description"]}, {"parameters", x["input_schema"]}}}});

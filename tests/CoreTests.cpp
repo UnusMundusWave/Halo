@@ -138,10 +138,66 @@ const Scenario requests{"Requests to the API", [] {
     given("an Anthropic conversation with a tool", [&] {
         const auto j = Json(fromAnthropic(parseJson(R"({"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"weather","description":"d","input_schema":{"type":"object"}}],
             "messages":[{"role":"user","content":"Paris?"},{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":""},{"type":"text","text":"I look."},{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"12 C"}]},{"type":"text","text":"So?"}]}]})")));
-        then("the template receives the same one, without the old reasoning", [&] {
-            const auto& m = *j["messages"].array(); expect(m.size() == 5, "five messages"); expect(*m[0]["role"].str() == "system" && *m[0]["content"].str() == "Be brief.", "system"); expect(*m[2]["content"].str() == "I look." && *(*m[2]["tool_calls"].array())[0]["function"]["arguments"].str() == R"({"city":"Paris"})", "the call");
+        then("the template receives the same one, with the old reasoning on its own", [&] {
+            const auto& m = *j["messages"].array(); expect(m.size() == 5, "five messages"); expect(*m[0]["role"].str() == "system" && *m[0]["content"].str() == "Be brief.", "system"); expect(*m[2]["content"].str() == "I look." && *(*m[2]["tool_calls"].array())[0]["function"]["arguments"].str() == R"({"city":"Paris"})", "the call"); expect(*m[2]["reasoning_content"].str() == "hm" && !m[0]["reasoning_content"].str(), "the reasoning");
             expect(*m[3]["role"].str() == "tool" && *m[3]["tool_call_id"].str() == "t1" && *m[3]["content"].str() == "12 C", "its result"); expect(*m[4]["role"].str() == "user" && *m[4]["content"].str() == "So?", "the question"); expect(*(*j["tools"].array())[0]["function"]["name"].str() == "weather", "the tool");
         });
+    });
+}};
+
+/// A model whose next word depends on every word it has read, in order. Its cache is written by position, as that of an attention, and its state is what a recurrent part would keep: both must tell the same story.
+struct Rooms final : Model {
+    struct Room { std::vector<u32> cache = std::vector<u32>(512); u64 state = 1; usize pos = 0; std::array<u64, SNAPS> kept{}; };
+    Plan p; std::vector<Room> rooms; usize at = 0, read = 0; bool sound = true; std::array<float, 64> y{};
+    explicit Rooms(usize n) : rooms(n) { p.words = 64; p.blocks = 1; }
+    static u64 mix(u64 s, u32 t) { return (s ^ t) * 0x100000001B3ull + 7; }
+    u64 told() const { u64 s = 1; for (usize i = 0; i < pos; ++i) s = mix(s, rooms[at].cache[i]); return s; }
+    const Plan& plan() const override { return p; } usize context() const override { return 512; } usize batch() const override { return 32; } usize seats() const override { return rooms.size(); }
+    void seat(usize k) override { rooms[at].pos = pos; at = k; pos = rooms[k].pos; }
+    void reset() override { pos = 0; rooms[at].state = 1; }
+    void snapshot(usize k, std::optional<usize> back) override { auto& r = rooms[at]; if (back) { pos = *back; r.state = r.kept[k]; } else r.kept[k] = r.state; }
+    void adopt(usize from, usize k, usize n) override { std::copy_n(rooms[from].cache.begin(), n, rooms[at].cache.begin()); rooms[at].kept[k] = rooms[from].kept[k]; }
+    std::span<const float> step(std::span<const u32> t, usize, Profile*) override { auto& r = rooms[at]; for (const u32 x : t) { r.cache[pos++] = x; r.state = mix(r.state, x); } read += t.size(); sound &= told() == r.state; return again(); }
+    std::span<const float> again() override { y.fill(0); y[1 + (rooms[at].state >> 7) % 63] = 9; return y; } std::span<const float> logitsOf(usize) const override { return y; }
+    void look(const ProbeLevels&) override {} bool frame(Frame&) override { return false; } std::string device() const override { return "none"; } std::vector<float> wordVector(u32) const override { return {}; }
+};
+std::vector<u32> words(u32 seed, usize n) { std::mt19937 r(seed); std::vector<u32> v(n); for (u32& x : v) x = 1 + r() % 63; return v; }
+std::vector<u32> joined(std::vector<u32> a, const std::vector<u32>& b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+/// What a model that keeps a single conversation, and has read nothing else, answers.
+std::vector<u32> alone(const std::vector<u32>& prompt, usize n) { Rooms m(1); Session s(m, 0); std::vector<u32> o; s.run(prompt, n, {}, 0, nullptr, [&](u32 t) { o.push_back(t); return true; }); return o; }
+
+const Scenario rooms{"Several conversations side by side", [] {
+    struct Agent { std::vector<u32> text, said; Stats last; };
+    const auto turn = [](Session& s, Agent& a, const std::vector<u32>& more, usize n, usize start = 0) { a.text = joined(a.text, more); const auto good = alone(a.text, n); a.said.clear(); auto t = s.begin(a.text, n, {}, 0, nullptr, [&](u32 w) { a.said.push_back(w); return true; }, {}, start); while (s.go(*t)) {} a.last = t->stats; a.text = joined(a.text, a.said); return a.said == good; };
+    given("three agents that speak one after the other", [&] {
+        Rooms m(3); Session s(m, 0); std::array<Agent, 3> a; bool same = true, kept = true; for (u32 k = 0; k < 4; ++k) for (u32 i = 0; i < 3; ++i) { const usize before = a[i].text.size(); same &= turn(s, a[i], words(10 * k + i, k ? 9 : 70), 6); if (k) kept &= a[i].last.reused == before - 1; }
+        then("each one is answered as if it were alone", [&] { expect(same && m.sound, "the same words"); }); then("nothing but its new words is read", [&] { expect(kept, "all the rest is reused, but the last word written, which was not read yet"); });
+    });
+    given("one agent more than there are places", [&] {
+        Rooms m(2); Session s(m, 0); Agent big, small, other; bool same = turn(s, big, words(1, 300), 4); same &= turn(s, small, words(2, 40), 4); same &= turn(s, other, words(3, 40), 4); same &= turn(s, big, words(4, 5), 4);
+        then("the shortest conversation leaves its place, not the longest", [&] { expect(same && m.sound, "the same words"); expect(big.last.reused == 303, std::format("{} reused", big.last.reused)); });
+    });
+    given("agents that begin with the same instructions", [&] {
+        Rooms m(3); Session s(m, 0); const auto common = words(5, 120); std::array<Agent, 3> a; bool same = true; for (u32 i = 0; i < 3; ++i) same &= turn(s, a[i], joined(common, words(20 + i, 50)), 5, 120); const auto first = a[0].last, second = a[1].last, third = a[2].last; same &= turn(s, a[0], words(30, 7), 5, 120);
+        then("they are read once, and each agent goes on by itself", [&] { expect(same && m.sound, "the same words"); expect(first.reused == 0 && second.reused == 120 && third.reused == 120, std::format("{}, {}, {}", first.reused, second.reused, third.reused)); expect(a[0].last.reused == 174, std::format("{} reused by the first", a[0].last.reused)); });
+    });
+    given("a reasoning that the next turn leaves out", [&] {
+        Rooms m(2); Session s(m, 0); Thought th; th.open = 60; th.close = 61; th.begun = true; const auto asked = joined(words(6, 100), {60}); std::vector<u32> said; s.run(asked, 8, {}, 0, nullptr, [&](u32 t) { said.push_back(t); return true; }, th); const auto next = joined(joined(words(6, 100), {61, 5, 6}), words(7, 20)); std::vector<u32> o; const auto st = s.run(next, 8, {}, 0, nullptr, [&](u32 t) { o.push_back(t); return true; });
+        then("the prompt is reused up to it", [&] { expect(st.reused == 100, std::format("{} reused", st.reused)); expect(o == alone(next, 8) && m.sound, "the same words"); });
+    });
+    given("answers under way at the same time", [&] {
+        Rooms m(3); Session s(m, 0); std::array<std::vector<u32>, 3> prompts{words(8, 90), words(9, 33), words(10, 150)}, said; std::vector<std::unique_ptr<Session::Turn>> t; for (usize i = 0; i < 3; ++i) t.push_back(s.begin(prompts[i], 12, {}, 0, nullptr, [&said, i](u32 w) { said[i].push_back(w); return true; }));
+        const bool full = throws([&] { s.begin(words(11, 5), 3, {}, 0, nullptr, [](u32) { return true; }); }); for (bool on = true; on;) { on = false; for (auto& x : t) on |= s.go(*x); }
+        then("they do not disturb each other", [&] { bool same = m.sound; for (usize i = 0; i < 3; ++i) same &= said[i] == alone(prompts[i], 12); expect(same, "the same words"); }); then("there is no room for a fourth one", [&] { expect(full, "refused"); });
+    });
+    given("three agents of the same kind that start together on a server", [&] {
+        Rooms* m = nullptr; Host host([&m] { auto r = std::make_unique<Rooms>(3); m = r.get(); return r; }, 0); host.ready(); const auto common = words(5, 120); std::array<std::vector<u32>, 3> told; std::atomic<usize> over = 0, reused = 0; host.soon([&](Model&) { while (host.waiting() < 3) std::this_thread::yield(); });
+        for (u32 i = 0; i < 3; ++i) { Job j; j.prompt = joined(common, words(50 + i, 40)); j.start = 120; j.max = 10; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats& st, const std::string&) { reused += st.reused; ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 3; }); then("their instructions are read once", [&] { bool same = ended && m->sound; for (u32 i = 0; i < 3; ++i) same &= told[i] == alone(joined(common, words(50 + i, 40)), 10); expect(same, "the same words"); expect(reused == 240, std::format("{} reused", reused.load())); });
+    });
+    given("a server with two places and four requests", [&] {
+        Host host([] { return std::make_unique<Rooms>(2); }, 0); host.ready(); std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0; for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = words(40 + i, 60); j.max = 20; j.sampling.temp = 0; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 4; }); then("all of them are answered", [&] { bool same = ended; for (u32 i = 0; i < 4; ++i) same &= told[i] == alone(words(40 + i, 60), 20); expect(same, "the same words"); expect(host.waiting() == 0, "nothing left"); });
     });
 }};
 

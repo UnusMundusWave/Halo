@@ -64,6 +64,11 @@ public:
     virtual std::span<const float> logitsOf(usize i) const = 0;
     /// Saves the state in a slot, right after `step`; or, with `restore` = position, brings it back.
     virtual void snapshot(usize k, std::optional<usize> restore) = 0;
+    /// Conversations kept side by side. `seat` says which one the next calls are about; the others stay as they are.
+    virtual usize seats() const { return 1; }
+    virtual void seat(usize) {}
+    /// Copies here the snapshot `k` of another conversation, taken after `n` tokens, with all that goes with it.
+    virtual void adopt(usize, usize, usize) { fail("this model keeps one conversation"); }
 
     // --- drafts and filter: a model without them keeps these answers
     virtual usize drafts() const { return 0; }

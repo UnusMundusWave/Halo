@@ -127,18 +127,19 @@ private:
 /// What the server is doing and has done, for whoever drives it.
 class Meter {
 public:
-    void starts(usize prompt) { const std::scoped_lock l(m_); running_ = true; prompt_ = prompt; written_ = 0; since_ = Clock::now(); }
-    void token() { ++written_; }
-    void ends(const Stats& s, bool ok) { const std::scoped_lock l(m_); running_ = false; ++requests_; if (!ok) { ++failures_; return; } last_ = s; read_ += s.prompt - s.reused; reused_ += s.reused; wrote_ += s.gen; }
+    /// An answer on its way.
+    struct Going { usize prompt = 0; std::atomic<usize> written = 0; std::chrono::steady_clock::time_point since; };
+    void starts(std::shared_ptr<Going> g) { g->since = Clock::now(); const std::scoped_lock l(m_); going_.push_back(std::move(g)); }
+    void ends(const std::shared_ptr<Going>& g, const Stats& s, bool ok) { const std::scoped_lock l(m_); std::erase(going_, g); ++requests_; if (!ok) { ++failures_; return; } last_ = s; read_ += s.prompt - s.reused; reused_ += s.reused; wrote_ += s.gen; }
     Json now() const {
-        const std::scoped_lock l(m_); const auto n = [](usize v) { return static_cast<u64>(v); }; const auto rate = [](usize v, double t) { return t > 0 ? static_cast<double>(v) / t : 0.; }; Json run, last;
-        if (running_) run = JsonObject{{"prompt_tokens", n(prompt_)}, {"generated_tokens", n(written_)}, {"seconds", std::chrono::duration<double>(Clock::now() - since_).count()}};
+        const std::scoped_lock l(m_); const auto n = [](usize v) { return static_cast<u64>(v); }; const auto rate = [](usize v, double t) { return t > 0 ? static_cast<double>(v) / t : 0.; }; Json last; JsonArray runs;
+        for (const auto& g : going_) runs.push_back(JsonObject{{"prompt_tokens", n(g->prompt)}, {"generated_tokens", n(g->written)}, {"seconds", std::chrono::duration<double>(Clock::now() - g->since).count()}});
         if (last_) last = JsonObject{{"prompt_tokens", n(last_->prompt)}, {"cached_tokens", n(last_->reused)}, {"generated_tokens", n(last_->gen)}, {"prompt_seconds", last_->promptS}, {"generated_seconds", last_->genS}, {"prompt_per_second", rate(last_->prompt - last_->reused, last_->promptS)}, {"generated_per_second", rate(last_->gen, last_->genS)}};
-        return JsonObject{{"request", std::move(run)}, {"last", std::move(last)}, {"total", JsonObject{{"requests", n(requests_)}, {"failures", n(failures_)}, {"prompt_tokens", n(read_)}, {"cached_tokens", n(reused_)}, {"generated_tokens", n(wrote_)}}}};
+        auto first = runs.empty() ? Json() : runs.front(); return JsonObject{{"request", std::move(first)}, {"requests", std::move(runs)}, {"last", std::move(last)}, {"total", JsonObject{{"requests", n(requests_)}, {"failures", n(failures_)}, {"prompt_tokens", n(read_)}, {"cached_tokens", n(reused_)}, {"generated_tokens", n(wrote_)}}}};
     }
 private:
     using Clock = std::chrono::steady_clock;
-    mutable std::mutex m_; bool running_ = false; usize prompt_ = 0, requests_ = 0, failures_ = 0, read_ = 0, reused_ = 0, wrote_ = 0; std::atomic<usize> written_ = 0; Clock::time_point since_; std::optional<Stats> last_;
+    mutable std::mutex m_; std::vector<std::shared_ptr<Going>> going_; usize requests_ = 0, failures_ = 0, read_ = 0, reused_ = 0, wrote_ = 0; std::optional<Stats> last_;
 };
 
 class Server {
@@ -218,12 +219,12 @@ private:
     }
     Json props() {
         const auto* e = host_.engine(); const auto w = host_.failure(); const usize n = host_.waiting(); auto j = meter_->now(); const auto& s = defaults_.sampling; const auto f = [](float v) { return std::round(static_cast<double>(v) * 1e6) / 1e6; };
-        j.set("state", !w.empty() ? "error" : !e ? "loading" : n > 0 ? "busy" : "idle"); j.set("waiting", static_cast<u64>(n > 0 ? n - 1 : 0)); j.set("model", defaults_.model); j.set("context", static_cast<u64>(e ? e->context() : 0));
+        j.set("state", !w.empty() ? "error" : !e ? "loading" : n > 0 ? "busy" : "idle"); const usize seats = e ? e->seats() : 1; j.set("waiting", static_cast<u64>(n - std::min(n, seats))); j.set("seats", static_cast<u64>(seats)); j.set("model", defaults_.model); j.set("context", static_cast<u64>(e ? e->context() : 0));
         j.set("defaults", JsonObject{{"temperature", f(s.temp)}, {"top_p", f(s.topP)}, {"top_k", static_cast<u64>(s.topK)}, {"min_p", f(s.minP)}, {"seed", defaults_.seed ? Json(*defaults_.seed) : Json()}, {"think", defaults_.think}}); return j;
     }
 
     /// A generation between its request and its last word. The two shapes only differ in how they tell it.
-    struct Run { Ask ask; Job job; std::shared_ptr<Mailbox> box = std::make_shared<Mailbox>(); Split split; Stops stops; std::string text; usize asked = 0, told = 0; Stats stats; std::string error; bool stopped() const { return stops.hit().has_value(); } };
+    struct Run { Ask ask; Job job; std::shared_ptr<Mailbox> box = std::make_shared<Mailbox>(); std::shared_ptr<Meter::Going> going = std::make_shared<Meter::Going>(); Split split; Stops stops; std::string text; usize asked = 0, told = 0; Stats stats; std::string error; bool stopped() const { return stops.hit().has_value(); } };
     static Json refusal(const char* kind, const std::string& m) { return JsonObject{{"type", "error"}, {"error", JsonObject{{"type", kind}, {"message", m}}}}; }
 
     /// Reads the request. Returns why it cannot be served, with the code to answer; nothing if all is well.
@@ -232,12 +233,13 @@ private:
         const auto* e = host_.engine(); if (!e) { const auto w = host_.failure(); return std::pair{500, w.empty() ? std::string("the model is loading") : w}; }
         const auto tail = tailOf(j.prompt, tok_.signs); j.thought = a.thought(tok_.signs, tail); run.split.begin(tail == Tail::Open); run.asked = j.prompt.size(); const usize most = e->context() - std::min(e->context(), j.thought.lead.size() + 6); if (run.asked > most) return std::pair{400, std::format("prompt is too long: {} tokens > {} maximum", run.asked, most)}; // clients look for these words to shorten the conversation
         j.sampling = a.sampling; j.sampling.seed = a.seed.value_or(now()); j.max = a.max.value_or(1 << 20); j.eos = tok_.eos; j.cancelled = c.cancel; run.stops = Stops(a.stops); const auto* tools = a.chat["tools"].array(); run.split.tools = tools && !tools->empty(); run.split.offered = a.chat["tools"];
-        j.started = [m = meter_, n = run.asked] { m->starts(n); }; j.done = [m = meter_, box = run.box](const Stats& s, const std::string& w) { m->ends(s, w.empty()); box->finish(s, w); };
+        if (const auto* said = a.chat["messages"].array(); e->seats() > 1 && tok_.signs.turn != Signs::NONE && said && !said->empty()) if (const auto* who = said->front()["role"].str(); run.split.tools || (who && *who == "system")) { const auto i = std::ranges::find(j.prompt.begin() + 1, j.prompt.end(), tok_.signs.turn); if (const auto k = static_cast<usize>(i - j.prompt.begin()); i != j.prompt.end() && k >= 256) j.start = k; } // what other agents may have in common with this one: instructions and tools
+        run.going->prompt = run.asked; j.started = [m = meter_, g = run.going] { m->starts(g); }; j.done = [m = meter_, g = run.going, box = run.box](const Stats& s, const std::string& w) { m->ends(g, s, w.empty()); box->finish(s, w); };
         return {};
     }
     /// Runs it to its end; `piece` receives the text as it comes, reasoning or answer.
     template <typename F> void follow(Run& run, F&& piece) {
-        const auto enough = std::make_shared<std::atomic<bool>>(false); run.job.token = [m = meter_, box = run.box, enough](u32 t) { m->token(); box->token(t); return !*enough; }; host_.submit(std::move(run.job));
+        const auto enough = std::make_shared<std::atomic<bool>>(false); run.job.token = [g = run.going, box = run.box, enough](u32 t) { ++g->written; box->token(t); return !*enough; }; host_.submit(std::move(run.job));
         const auto answer = [&](std::string s) { if (s.empty()) return; run.text += s; piece(false, std::move(s)); };
         while (const auto t = run.box->next()) {
             if (run.stopped()) continue; ++run.told; auto p = run.split.push(tok_, *t); if (!p) continue; if (p->reasoning) { answer(run.stops.rest()); piece(true, std::move(p->text)); continue; }

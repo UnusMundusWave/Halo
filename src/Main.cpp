@@ -147,7 +147,7 @@ void referenceOnly(const Args& a, const Gguf& g) {
 /// Any model, with its progress on the error output. The first engine tells more about itself.
 std::unique_ptr<Model> open(const Args& a, const Loader& load, usize ctx = 8192) {
     auto g = Gguf::open(load.model); if (g.text("general.architecture") == "nemochonk") return load(a.n("ctx", ctx), a.n("ub", 2048), a.n("layers", ALL)); const auto t = Clock::now();
-    auto m = openModel(std::move(g), {.context = a.n("ctx", ctx), .batch = a.n("ub", 2048), .layers = a.n("layers", ALL), .exact = load.mode == Mode::Exact, .drafts = a.n("mtp", 2) > 0, .draft = a.s("draft")}, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); }); std::println(stderr, "\r{}: {}, {:.1f} GiB in {:.1f} s", m->plan().title, m->device(), m->gib(), since(t)); return m;
+    auto m = openModel(std::move(g), {.context = a.n("ctx", ctx), .batch = a.n("ub", 2048), .layers = a.n("layers", ALL), .exact = load.mode == Mode::Exact, .drafts = a.n("mtp", 2) > 0, .draft = a.s("draft"), .seats = a.n("seats", 1)}, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); }); std::println(stderr, "\r{}: {}, {:.1f} GiB in {:.1f} s", m->plan().title, m->device(), m->gib(), since(t)); return m;
 }
 
 void generate(const Args& a, const Gguf& g, const Loader& load) {
