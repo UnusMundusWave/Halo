@@ -1,0 +1,20 @@
+#version 460
+// Author: UnusMundusWave
+// Indexer: the 512 groups of four positions with the best score, then the positions after the last whole group. Equal scores: the first groups win.
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { W4 score; U one; U pick; U count; uint pos, cap; } p;
+const uint MOST = 2112, KEEP = 512;
+void main() {
+    const uint t = gl_WorkGroupID.x, l = LANE, n = p.pos + t + 1, m = n / 4, rounds = (m + 63) / 64, b = t * p.cap; uint lo = 0; const bool all = m <= KEEP;
+    if (!all) [[loop]] for (int i = 30; i >= 0; i -= 2) { // largest threshold that keeps at least 512 groups
+        const uvec3 x = lo + (uvec3(1, 2, 3) << i); uvec3 c = uvec3(0);
+        for (uint r = l; r < rounds * 16; r += 256) { uvec4 s[4]; [[unroll]] for (uint j = 0; j < 4; j++) s[j] = r + j * 64 < rounds * 16 ? p.score.v[b / 4 + r + j * 64] : uvec4(0); [[unroll]] for (uint j = 0; j < 4; j++) [[unroll]] for (uint k = 0; k < 4; k++) c += uvec3(greaterThanEqual(uvec3(s[j][k]), x)); }
+        c = subgroupAdd(c); lo += (uint(c.x >= KEEP) + uint(c.y >= KEEP) + uint(c.z >= KEEP)) << i;
+    }
+    uint above = 0; if (!all) { for (uint g = l; g < m; g += 64) if (p.one.v[b + g] > lo) above++; above = subgroupAdd(above); } uint k = 0, spare = all ? 0 : KEEP - above;
+    for (uint r = 0; r < rounds; r++) {
+        const uint g = r * 64 + l, s = g < m ? p.one.v[b + g] : 0; const bool tie = !all && g < m && s == lo; const uint before = subgroupExclusiveAdd(tie ? 1u : 0u); const bool in_ = g < m && (all || s > lo || (tie && before < spare));
+        spare -= min(spare, subgroupAdd(tie ? 1u : 0u)); const uint at = k + subgroupExclusiveAdd(in_ ? 1u : 0u); if (in_) [[unroll]] for (uint i = 0; i < 4; i++) p.pick.v[t * MOST + at * 4 + i] = g * 4 + i; k += subgroupAdd(in_ ? 1u : 0u);
+    }
+    if (l < n - m * 4) p.pick.v[t * MOST + k * 4 + l] = m * 4 + l; if (l == 0) p.count.v[t] = k * 4 + n - m * 4;
+}

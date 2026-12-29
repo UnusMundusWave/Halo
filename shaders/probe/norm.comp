@@ -1,10 +1,15 @@
 #version 460
 // Author: UnusMundusWave
-// Probe, level 2: size of the residual state after a block, one group per token: RMS of each of the three flows, then the L2 norm of the whole.
+// Probe, level 2: size of the residual state after a block, one group per token: RMS of each stream, then the L2 norm of the whole.
 #include "c.glsl"
-layout(push_constant, scalar) uniform P { V4 st; VW o; } p;
+layout(constant_id = 0) const uint STREAMS = 3;
+layout(constant_id = 1) const uint WIDTH = 3072;
+layout(push_constant, scalar) uniform P { V4 st; F o; } p;
 void main() {
-    const uint t = gl_WorkGroupID.x, b = t * 2304 + LANE; vec3 s = vec3(0);
-    [[unroll]] for (uint f = 0; f < 3; f++) [[unroll]] for (uint i = 0; i < 12; i++) { vec4 v = p.st.v[b + f * 768 + i * 64]; s[f] += dot(v, v); }
-    s = subgroupAdd(s); if (LANE == 0) p.o.v[t] = vec4(sqrt(s / 3072), sqrt(s.x + s.y + s.z));
+    const uint t = gl_WorkGroupID.x; float all = 0;
+    for (uint f = 0; f < STREAMS; f++) {
+        const uint b = (t * STREAMS + f) * (WIDTH / 4) + LANE; float s = 0; for (uint i = 0; i < WIDTH / 256; i++) { const vec4 v = p.st.v[b + i * 64]; s += dot(v, v); }
+        s = subgroupAdd(s); all += s; if (LANE == 0) p.o.v[t * (STREAMS + 1) + f] = sqrt(s / WIDTH);
+    }
+    if (LANE == 0) p.o.v[t * (STREAMS + 1) + STREAMS] = sqrt(all);
 }

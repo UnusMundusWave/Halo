@@ -3,7 +3,8 @@
 // Attention, first pass.
 #include "c.glsl"
 layout(push_constant, scalar) uniform P { V4 q; W2 kc; W2 vc; U pick; U count; VW o; uint pos, ctx, picked, parts; } p;
-const uint MOST = 2112, MANY = 576; shared float w[MANY];
+layout(constant_id = 0) const uint MANY = 576;
+const uint MOST = 2112; shared float w[MANY];
 void main() {
     const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y / p.parts, part = gl_WorkGroupID.y % p.parts, l = LANE, side = h / 12 * p.ctx, all = p.picked != 0 ? p.count.v[t] : p.pos + t + 1, from = part * MANY, n = all > from ? min(all - from, MANY) : 0, rounds = (n + 63) / 64, o = ((t * 24 + h) * p.parts + part) * 65; float top = -1e38, sum = 0; vec4 q[8];
     for (uint r = 0; r < rounds; r++) {

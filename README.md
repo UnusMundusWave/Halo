@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/UnusMundusWave/Halo/actions/workflows/ci.yml)
 
+> **Halo is developed for Strix Halo (Radeon 8060S), on Windows.** The large models do not start on another GPU. The [general version](https://github.com/UnusMundusWave/Halo/tree/vulkan-generic), for other AMD GPUs and for the work on Linux, is on the branch `vulkan-generic`: it is maintained through pull requests.
+
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
 **The aim of Halo is to make the latent space of a language model visible.** That takes an engine that can be read from the inside, at any block and for any word, without changing the answer. So the engine was written from scratch, in C++23 and Vulkan compute, to carry probes. [WebFront](https://github.com/BareNative/WebFront) brings what they read to a page, live.
@@ -15,6 +17,20 @@ Halo also computes GPT-2 and Qwen3.8 Flash Next, with a probe after every write 
 Every point, line and colour comes from values the model computed, for that answer or for the lists of words and texts it reads once.
 
 The text and the picture tell the same story. In every view, each word of the answer, and each word of the live ribbon under it, takes the colour of what the view measured for it. A thread joins the word to its place in the picture, and both appear at the same moment.
+
+## Qwen3.8 Flash Next, from the inside
+
+The pictures below come from one recording of the real model, with this version. It is the abliterated IQ3_S build, whose files are listed in [docs/MODELS.md](docs/MODELS.md).
+
+| | |
+|---|---|
+| ![Well](docs/images/qwen-well.webp) **Well.** "In what year was the fictional astrophysicist Henri Delacroix-Vaneau born?" It answered 1982. For the third digit, the 8 fell in at 31 %, with 7 and 6 close behind. | ![Race](docs/images/qwen-race.webp) **Race.** "The capital of the US state containing Dallas is": the words race through the 48 blocks, and Austin finishes at 99 %. |
+| ![Strands](docs/images/qwen-strands.webp) **Strands.** It looks for a rhyme to "He saw a carrot and had to grab it". Each line is a word of the answer: how far it is ahead of its best rival, block after block. | ![Districts](docs/images/qwen-districts.webp) **Districts.** 24,576 experts, drawn towards the kind of text that uses them most. It writes a poem, in pink, then Python, in blue. |
+| ![Accordion](docs/images/qwen-accordion.webp) **Accordion.** One page per block, 512 experts on each. The path goes through those that work on the current word. | ![Drafts](docs/images/qwen-drafts.webp) **Drafts.** On code, the first guesses are often right: here, four words out of four in one go. |
+
+As films: [Well](docs/videos/qwen-well.mp4) · [Race](docs/videos/qwen-race.mp4) · [Strands](docs/videos/qwen-strands.mp4) · [Districts](docs/videos/qwen-districts.mp4) · [Accordion](docs/videos/qwen-accordion.mp4) · [Drafts](docs/videos/qwen-drafts.mp4).
+
+## NemoChonk Nano, from the inside
 
 ![Galaxy](docs/images/galaxy.webp)
 
@@ -40,7 +56,7 @@ The interface runs on simulated data, without the model and without a GPU. The p
 
 You need:
 
-- Windows 11, and an AMD GPU that can hold about 60 GB, with Vulkan 1.3 and its cooperative matrices (`VK_KHR_cooperative_matrix`). NemoChonk Nano and Qwen3.8 do not start on a GPU of another brand. Tested on one machine only: a Radeon 8060S (Strix Halo) with 128 GB, 96 GB of it given to the GPU.
+- Windows 11, and a Strix Halo chip (Radeon 8060S). Tested on one machine only, with 128 GB, 96 GB of it given to the GPU.
 - The model file `NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf` (about 60 GB): [link and checksum](docs/MODELS.md#files), with those of the other models. The model has its own licence: read it on its page.
 
 Then:
@@ -103,20 +119,36 @@ What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.
 
 ## Speed
 
-Radeon 8060S, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
+### NemoChonk Nano
+
+Radeon 8060S, 28 December 2026, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
 
 | Tokens per second | Halo | llama.cpp, the better of Vulkan and ROCm |
 |---|---|---|
-| Reading a prompt of 4,096 tokens | 2,119 | 934 |
-| Writing, no draft | 40.8 | 21.2 |
-| Writing, 1 draft | 59.6 | 26.6 |
-| Writing, 2 drafts | 64.6 | 25.4 |
+| Reading a prompt of 4,096 tokens | 2,155 | 934 |
+| Writing, no draft | 41.2 | 21.2 |
+| Writing, 1 draft | 58.3 | 26.6 |
+| Writing, 2 drafts | 60.2 | 25.4 |
+| Writing, up to 3 drafts | 62.1 | not tried |
 
-Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 5 % faster without drafts, Gufo reads 3 to 10 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
+Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 4 % faster than Gufo 0.44.0 without drafts, Gufo reads 2 to 13 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
-On Qwen3.8 Flash Next, [Strata](https://github.com/Niko1221/Strata) reads long prompts faster and writes faster on three texts out of four; Halo reads short prompts faster: [same files, same questions](docs/RESULTS.md#against-strata).
+### Qwen3.8 Flash Next
 
-The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
+Radeon 8060S, 28 December 2026, the abliterated IQ3_S build and its draft layer, up to 4 drafts. Median of 5 passes for Halo, 3 for the two others.
+
+| Tokens per second | Halo | General version | Strata, the day before |
+|---|---|---|---|
+| Reading 622 to 695 tokens | 1,057 | 981 | 691 |
+| Reading 5,910 to 6,003 tokens | 1,239 | 1,087 | 1,456 |
+| Writing: why the sky is blue | 49.1 | 46.8 | 48.3 |
+| Writing: a list of numbers | 76.3 | 72.0 | 62.1 |
+| Writing: a C++ header | 75.4 | 70.5 | 77.7 |
+| Writing: a short story | 40.9 | 36.4 | 39.9 |
+
+Same files, same machine, same questions. Against [Strata](https://github.com/Niko1221/Strata), Halo reads short prompts faster and long ones 15 % slower. It writes the list faster; on the three other texts the gap is 3 % at most, too small to mean anything. Minimums, maximums and method: [docs/RESULTS.md](docs/RESULTS.md#against-strata).
+
+On NemoChonk Nano, the probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. On Qwen3.8 Flash Next, these two cost 51 % and 7 %, and each of the others 3 % at most. They only run when a view that needs them is open.
 
 ## Is it right?
 
@@ -141,7 +173,7 @@ Everything stays on the machine. Hidden states can be turned back into text: the
 
 To [@ambroise-leclerc](https://github.com/ambroise-leclerc) and the contributors of [WebFront](https://github.com/BareNative/WebFront). It opens the window, carries the measurements from the C++ engine to the page, and runs the tests of the page.
 
-To the contributors of [Gufo](https://github.com/gufo-org/gufo) (MIT licence): their open code was a help and a point of comparison, and one kernel is adapted from it ([NOTICE](NOTICE)).
+To the contributors of [Gufo](https://github.com/gufo-org/gufo) (MIT licence): their open code was a help and a point of comparison, and several parts of Halo are adapted from it ([NOTICE](NOTICE)).
 
 ## Licence
 

@@ -5,5 +5,7 @@
 #extension GL_EXT_shader_16bit_storage : require
 #include "c.glsl"
 layout(buffer_reference, scalar, buffer_reference_align = 2) writeonly buffer H { float16_t v[]; };
+layout(constant_id = 0) const uint SUM = 1; // `a` comes in that many vectors, to be summed
 layout(push_constant, scalar) uniform P { F a; F h; uint n, low_; } p;
-void main() { const uint t = gl_WorkGroupID.y, i = gl_WorkGroupID.x * 64 + LANE; const float g = p.a.v[t * 2 * p.n + i]; const float v = g / (1 + exp(-g)) * p.a.v[(t * 2 + 1) * p.n + i]; if (p.low_ != 0) H(p.h).v[t * p.n + i] = float16_t(v); else p.h.v[t * p.n + i] = v; }
+float of(uint t, uint i) { float s = 0; [[unroll]] for (uint j = 0; j < SUM; j++) s += p.a.v[(t * SUM + j) * 2 * p.n + i]; return s; }
+void main() { const uint t = gl_WorkGroupID.y, i = gl_WorkGroupID.x * 64 + LANE; const float g = of(t, i); const float v = g / (1 + exp(-g)) * of(t, p.n + i); if (p.low_ != 0) H(p.h).v[t * p.n + i] = float16_t(v); else p.h.v[t * p.n + i] = v; }
