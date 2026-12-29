@@ -30,7 +30,7 @@ struct Hash { using is_transparent = void; usize operator()(std::string_view s) 
 export namespace halo {
 
 /// The control tokens around the reasoning, and those of a call of a tool: its name, then its arguments. None: the model has no such token.
-struct Signs { static constexpr u32 NONE = ~0u; u32 think = NONE, thinkEnd = NONE, call = NONE, arguments = NONE; };
+struct Signs { static constexpr u32 NONE = ~0u; u32 think = NONE, thinkEnd = NONE, call = NONE, arguments = NONE, callEnd = NONE; };
 /// How a prompt leaves the reasoning: its template opened it, closed it, or said nothing.
 enum class Tail : u8 { None, Open, Closed };
 inline Tail tailOf(std::span<const u32> prompt, const Signs& s) { for (usize i = prompt.size(), k = 0; i-- > 0 && k < 8; ++k) if (prompt[i] != Signs::NONE && (prompt[i] == s.think || prompt[i] == s.thinkEnd)) return prompt[i] == s.think ? Tail::Open : Tail::Closed; return Tail::None; }
@@ -57,7 +57,7 @@ public:
         for (u32 b = 0; b < 256; ++b) { const auto i = id_.find(std::string(1, static_cast<char>(b))); single_[b] = i == id_.end() ? none : i->second; }
         if (const auto pre = g.text("tokenizer.ggml.pre"); pre == "gpt-2") cut_ = Cut::Gpt2; else if (pre == "qwen35") cut_ = Cut::Qwen;
         const auto sign = [&](std::string_view a, std::string_view b) { for (const auto x : {a, b}) if (const auto i = special_.find(x); i != special_.end()) return i->second; return Signs::NONE; };
-        signs = {sign("[THINK]", "<think>"), sign("[/THINK]", "</think>"), sign("[TOOL_CALLS]", "[TOOL_CALLS]"), sign("[ARGS]", "[ARGS]")};
+        signs = {sign("[THINK]", "<think>"), sign("[/THINK]", "</think>"), sign("[TOOL_CALLS]", "<tool_call>"), sign("[ARGS]", "[ARGS]"), sign("</tool_call>", "</tool_call>")};
         eos = static_cast<u32>(g.num("tokenizer.ggml.eos_token_id")); bos = static_cast<u32>(g.num("tokenizer.ggml.bos_token_id"));
     }
     /// `special`: recognise the control tokens (chat template); false for text that comes from a user. `s` must be UTF-8.

@@ -31,6 +31,7 @@ import halo.jinja;
 import halo.tokenizer;
 import halo.quant;
 import halo.nano;
+import halo.chat;
 import halo.session;
 import halo.host;
 import halo.ask;
@@ -88,6 +89,28 @@ const Scenario utf8{"UTF-8 pieces", [] {
     given("empty lines between the reasoning and the answer", [&] {
         struct Few { Signs signs = SIGNS; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t; t.said[100] = "hm\n"; t.said[101] = "\n\n"; t.said[102] = "\nyes"; Split s; s.begin(true); for (const u32 i : {100u, THINK_END, 101u, 102u, 101u, 102u}) s.push(t, i);
         then("the answer starts at its first word, and keeps its own empty lines", [&] { expect(s.reason == "hm\n", "reasoning"); expect(s.text == "yes\n\n\nyes", "answer"); });
+    });
+}};
+
+const Scenario tagged{"Tool calls written with tags", [] {
+    const Json offered = parseJson(R"([{"type":"function","function":{"name":"Edit","parameters":{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"},"line":{"type":"integer"},"all":{"type":"boolean"},"tags":{"type":"array"}}}}}])");
+    given("a call with one value of each kind", [&] {
+        const auto c = taggedCall("\n<function=Edit>\n<parameter=path>\na.txt\n</parameter>\n<parameter=text>\n12\n\n</parameter>\n<parameter=line>\n7\n</parameter>\n<parameter=all>\ntrue\n</parameter>\n<parameter=tags>\n[\"x\"]\n</parameter>\n</function>\n", offered);
+        then("texts stay texts, the others take the type of the tool", [&] { expect(c && c->first == "Edit", "name"); expect(c && c->second == dump(parseJson(R"({"path":"a.txt","text":"12\n","line":7,"all":true,"tags":["x"]})")), "arguments"); });
+    });
+    given("a value that holds the marks of the calls", [&] {
+        const auto c = taggedCall("<function=Edit>\n<parameter=text>\nend with </parameter> here\n</parameter>\n</function>", offered);
+        then("it is kept whole", [&] { expect(c && *parseJson(c->second)["text"].str() == "end with </parameter> here", "value"); });
+    });
+    given("an answer, then two calls, each between its marks", [&] {
+        struct Few { Signs signs{THINK, THINK_END, 36, Signs::NONE, 37}; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t;
+        t.said[100] = "I look."; t.said[101] = "\n<function=Edit>\n<parameter=line>\n"; t.said[102] = "3\n</parameter>\n</function>\n"; t.said[103] = "\n"; Split s; s.offered = offered; for (const u32 i : {100u, 36u, 101u, 102u, 37u, 103u, 36u, 101u, 102u}) s.push(t, i); s.finish();
+        then("the text and the calls are told apart, and the last call counts without its mark", [&] { expect(s.text == "I look.", "text"); expect(s.calls.size() == 2 && s.name(1) == "Edit" && s.calls[1].second == s.calls[0].second && *parseJson(s.calls[0].second)["line"].natural() == 3, "calls"); });
+        Split cut; cut.offered = offered; for (const u32 i : {36u, 101u}) cut.push(t, i); cut.finish(); then("a call cut in its middle is not a call", [&] { expect(cut.calls.empty() && cut.text.empty(), "nothing"); });
+    });
+    given("a past call whose arguments came as text", [&] {
+        const auto m = withObjects(parseJson(R"([{"role":"assistant","tool_calls":[{"function":{"name":"Edit","arguments":"{\"line\":3}"}},{"function":{"name":"Edit","arguments":""}}]}])"));
+        then("the template receives an object", [&] { const auto& calls = (*m.array())[0]["tool_calls"]; expect(*(*calls.array())[0]["function"]["arguments"]["line"].natural() == 3 && (*calls.array())[1]["function"]["arguments"].object(), "objects"); });
     });
 }};
 
