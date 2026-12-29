@@ -2,6 +2,8 @@
 
 Speeds and correctness measured on 25 December 2026, the rest on the 24th, on one machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, default mode. "Original" is the private Rust engine this project was ported from.
 
+These speeds are those of the general version. The latest ones on Strix Halo are on the branch written for each model: [`strix-nano`](https://github.com/UnusMundusWave/Halo/blob/strix-nano/docs/RESULTS.md#speed) for NemoChonk Nano, [`strix-qwen`](https://github.com/UnusMundusWave/Halo/blob/strix-qwen/docs/RESULTS.md#branch-strix-qwen) for Qwen3.8 Flash Next.
+
 ## Correctness
 
 | Point | Result |
@@ -49,7 +51,7 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 - Same prompts for the lines with drafts. For reading, each engine reads its own random tokens. Given exactly the 4,096 tokens that Halo reads, `llama-server` reaches about 520 on Vulkan and 870 on ROCm, less than `llama-bench`: the table keeps the higher figure.
 - With no draft, llama.cpp is measured on 100 tokens that follow nothing, Halo on 100 tokens that follow the short prompt.
 - Three drafts were not tried on this build of llama.cpp. llama.cpp moves fast, and these ratios will age.
-- llama.cpp runs hundreds of models on many machines. Halo runs one model, and was written for this chip.
+- llama.cpp runs hundreds of models on many machines. Halo runs three, and was written for this chip.
 
 ## Against Gufo
 
@@ -72,6 +74,7 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 - Reading: each engine reads its own random tokens. Gufo: `gufo bench`, two runs, each one a mean of 3 passes.
 - Drafts: 2 for Halo; Gufo with `--speculative mtp` and its own settings.
 - `gufo bench` shows 170 to 177 tokens per second with drafts, on a text of its own that was not compared.
+- Newer figures, of 28 December 2026: [branch `strix-nano`](https://github.com/UnusMundusWave/Halo/blob/strix-nano/docs/RESULTS.md#against-gufo).
 
 ## Against Strata
 
@@ -90,6 +93,7 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 - 5 passes for Halo, 3 for Strata. They were not measured in turn: Strata ran four hours earlier. From one run to the next, Halo moves by 5 to 15 %, so the small gaps mean little.
 - Halo: context of 16,384 tokens, up to 4 drafts, default mode. Strata: the settings of its launcher, with a context of 262,144 tokens, room for 4 requests at a time, and up to 4 drafts.
 - In its default mode, Halo rounds more when it reads a prompt: [what it changes](MODELS.md#what-is-proved).
+- Newer figures, of 28 December 2026, for this version and for the branch `strix-qwen`: [branch `strix-qwen`](https://github.com/UnusMundusWave/Halo/blob/strix-qwen/docs/RESULTS.md#branch-strix-qwen).
 
 ## Cost of the probes
 
@@ -178,7 +182,7 @@ No small group found this way: the text written afterwards stays correct in ever
 
 ## Limits
 
-- One model, one machine. Nothing was checked elsewhere.
+- One machine. Nothing was checked elsewhere.
 - `indexer` and `streams` have no measured cost.
 - The block used for the analogies is chosen on the same 50 analogies: the score is a little flattering.
 - Steering was judged on two questions, by eye. It is an observation, not a measure.
