@@ -4,6 +4,8 @@
 
 **Watch a 95-billion-parameter language model think, live, on one integrated GPU.**
 
+> **Halo is developed for Strix Halo, on Windows.** New models and new probes go to the branches written for that chip: [`strix-nano`](https://github.com/UnusMundusWave/Halo/tree/strix-nano) (NemoChonk Nano) and [`strix-qwen`](https://github.com/UnusMundusWave/Halo/tree/strix-qwen) (Qwen3.8 Flash Next). This branch is the general version, for other AMD GPUs. It and the Linux build are maintained through pull requests.
+
 **The aim of Halo is to make the latent space of a language model visible.** That takes an engine that can be read from the inside, at any block and for any word, without changing the answer. So the engine was written from scratch, in C++23 and Vulkan compute, to carry probes. [WebFront](https://github.com/BareNative/WebFront) brings what they read to a page, live.
 
 The engine turned out to be very fast: on the machine it was written for, it reads and writes about twice as fast as llama.cpp ([speed](#speed)). Speeds from other machines are welcome: [issue #4](https://github.com/UnusMundusWave/Halo/issues/4).
