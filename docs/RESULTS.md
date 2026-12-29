@@ -96,7 +96,7 @@ Of the 20 answers written with the same question by both versions, 19 are the sa
 
 ## Cost of the probes
 
-2 drafts, 48 tokens, each level in turn with no probe, median of 5 passes (`halo-mistral probes --n 48 --passes 5`). The tokens are the same at every level.
+NemoChonk Nano, 2 drafts, 48 tokens, each level in turn with no probe, median of 5 passes (`halo-mistral probes --n 48 --passes 5`). The tokens are the same at every level.
 
 | Level | Cost per token |
 |---|---|
@@ -107,6 +107,8 @@ Of the 20 answers written with the same question by both versions, 19 are the sa
 | `routes`, `norms`, `state`, `latent`, `attention`, `path` | 0.01 ms or less, within the noise |
 
 Without a probe, a token takes 19.7 ms on this text (50.8 tokens per second). `words` and `choices` were not measured together.
+
+On Qwen3.8 Flash Next, with up to 4 drafts, median of 3 passes on 29 December 2026: `words` costs 11.8 ms per token, 51 %, `choices` 1.6 ms, 7 %, and each of the others 0.6 ms or less, 3 % at most. The same comparison with no probe on either side already gives 0.8 %. The tokens are the same at every level.
 
 With the probes off, the engine does nothing more than without them.
 

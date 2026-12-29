@@ -148,7 +148,7 @@ Radeon 8060S, 28 December 2026, the abliterated IQ3_S build and its draft layer,
 
 Same files, same machine, same questions. Against [Strata](https://github.com/Niko1221/Strata), Halo reads short prompts faster and long ones 15 % slower. It writes the list faster; on the three other texts the gap is 3 % at most, too small to mean anything. Minimums, maximums and method: [docs/RESULTS.md](docs/RESULTS.md#against-strata).
 
-The probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. They only run when a view that needs them is open.
+On NemoChonk Nano, the probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. On Qwen3.8 Flash Next, these two cost 51 % and 7 %, and each of the others 3 % at most. They only run when a view that needs them is open.
 
 ## Is it right?
 
