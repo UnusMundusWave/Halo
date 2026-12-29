@@ -142,6 +142,9 @@ private:
     mutable std::mutex m_; std::vector<std::shared_ptr<Going>> going_; usize requests_ = 0, failures_ = 0, read_ = 0, reused_ = 0, wrote_ = 0; std::optional<Stats> last_;
 };
 
+/// The path of an address, without what follows the question mark.
+inline std::string_view route(std::string_view address) { return address.substr(0, address.find('?')); }
+
 class Server {
 public:
     /// Listens on 127.0.0.1 only. Throws if the port is taken.
@@ -195,7 +198,7 @@ private:
     static bool read(halo_socket s, std::string& in, Request& r) {
         const auto more = [&] { char b[16384]; const int n = recv(s, b, sizeof b, 0); if (n <= 0) return false; in.append(b, static_cast<usize>(n)); return true; }; usize e; while ((e = in.find("\r\n\r\n")) == in.npos) if (in.size() > 65536 || !more()) return false;
         std::string_view h = std::string_view(in).substr(0, e); const auto line = [&] { const auto n = h.find("\r\n"); const auto l = h.substr(0, n); h = n == h.npos ? "" : h.substr(n + 2); return l; }; const auto first = line(); const auto a = first.find(' '), b = first.rfind(' '); if (a == first.npos || b <= a) return false;
-        r.method = first.substr(0, a); r.path = first.substr(a + 1, b - a - 1); r.keep = first.substr(b + 1) == "HTTP/1.1"; while (!h.empty()) { const auto l = line(); const auto c = l.find(':'); if (c == l.npos) return false; auto v = l.substr(c + 1); while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1); while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1); r.headers.emplace_back(l.substr(0, c), v); }
+        r.method = first.substr(0, a); r.path = route(first.substr(a + 1, b - a - 1)); r.keep = first.substr(b + 1) == "HTTP/1.1"; while (!h.empty()) { const auto l = line(); const auto c = l.find(':'); if (c == l.npos) return false; auto v = l.substr(c + 1); while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1); while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1); r.headers.emplace_back(l.substr(0, c), v); }
         in.erase(0, e + 4); if (const auto* c = r.header("Connection")) { if (*c == "close") r.keep = false; } if (const auto* x = r.header("Expect"); x && x->starts_with("100")) send(s, "HTTP/1.1 100 Continue\r\n\r\n");
         if (const auto* c = r.header("Transfer-Encoding"); c && c->contains("chunked")) for (;;) { usize n; while ((n = in.find("\r\n")) == in.npos) if (!more()) return false; usize k = 0; if (std::from_chars(in.data(), in.data() + n, k, 16).ec != std::errc{} || k > BODY || r.body.size() + k > BODY) return false; in.erase(0, n + 2); while (in.size() < k + 2) if (!more()) return false; r.body.append(in, 0, k); in.erase(0, k + 2); if (k == 0) return true; }
         if (const auto* c = r.header("Content-Length")) { usize k = 0; if (std::from_chars(c->data(), c->data() + c->size(), k).ec != std::errc{} || k > BODY) return false; while (in.size() < k) if (!more()) return false; r.body = in.substr(0, k); in.erase(0, k); } return true;

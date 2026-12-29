@@ -92,6 +92,12 @@ const Scenario utf8{"UTF-8 pieces", [] {
     });
 }};
 
+const Scenario address{"The address of a request", [] {
+    given("addresses with and without options", [] {
+        then("only the path counts", [] { expect(route("/v1/messages?beta=true") == "/v1/messages" && route("/v1/messages") == "/v1/messages" && route("/?a=b?c") == "/", "what follows the question mark is left out"); });
+    });
+}};
+
 const Scenario tagged{"Tool calls written with tags", [] {
     const Json offered = parseJson(R"([{"type":"function","function":{"name":"Edit","parameters":{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"},"line":{"type":"integer"},"all":{"type":"boolean"},"tags":{"type":"array"}}}}}])");
     given("a call with one value of each kind", [&] {
