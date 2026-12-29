@@ -223,19 +223,19 @@ int run(int argc, char** argv) {
     else if (c == "streams") {
         const auto t = tokenizer(); const auto all = controlTexts(t); const auto name = a.s("name", "capitale"); const auto i = std::ranges::find(all, name, &Control::name); ensure(i != all.end(), "unknown text: {}", name); auto ids = i->ids; ids.resize(std::min(ids.size(), a.n("n", ALL))); std::vector<usize> lots; for (const auto& x : split(a.s("batches", "2048"), ",")) lots.push_back(std::stoull(x));
         const auto e = load(a.n("ctx", 8192), a.n("ub", 2048), a.n("layers", ALL)); e->look(levelsOf(a.s("probes"))); streamsCommand(*e, ids, lots, a.s("out"));
-    } else if (c == "districts") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); districtsCommand(*e, t);
+    } else if (c == "districts") { const auto t = tokenizer(); const auto e = open(a, load, 4096); districtsCommand(*e, t);
     } else if (c == "memories" || c == "pillars" || c == "lab") { const auto t = tokenizer(); const Chat ch(g, t); const auto e = load(4096, 2048, a.n("layers", ALL)); const auto save = [&](const char* what) { return [&, what](const std::string& s) { std::fflush(stdout); if (const auto to = a.s("out"); !to.empty()) std::ofstream(to + "-" + what + ".json", std::ios::binary) << s; }; }; if (c != "pillars") memoriesCommand(*e, t, ch, save("memories")); if (c != "memories") pillarsCommand(*e, t, ch, save("pillars"));
-    } else if (c == "galaxy") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); std::vector<usize> blocks; for (const auto& x : split(a.s("blocks"), ",")) if (!x.empty()) blocks.push_back(std::stoull(x)); galaxyCommand(*e, t, blocks, a.n("dust", 4096));
+    } else if (c == "galaxy") { const auto t = tokenizer(); const auto e = open(a, load, 4096); std::vector<usize> blocks; for (const auto& x : split(a.s("blocks"), ",")) if (!x.empty()) blocks.push_back(std::stoull(x)); galaxyCommand(*e, t, blocks, a.n("dust", 4096));
     } else if (c == "parity") { const auto t = tokenizer(); const auto e = load(a.n("ctx", 8192), a.n("ub", 2048), a.n("layers", ALL)); Session s(*e, a.n("mtp", 1) > 0 ? 3 : 0); e->look(levelsOf(a.s("probes"))); std::optional<Control> more;
         if (const auto f = a.s("file"); !f.empty()) { const auto b = readFile(f); const usize from = a.n("from", 0), many = std::min(a.n("count", ALL), b.size() / 4 - std::min(from, b.size() / 4)); ensure(many > 0, "no token in {}", f); std::vector<u32> ids(many); std::memcpy(ids.data(), b.data() + from * 4, many * 4); more = Control{"file", ids, ~0u}; }
         parityCommand(s, t, a.s("out", "parity.json"), a.s("only"), a.n("n", 200), a.n("max", ALL), more); }
     else if (c == "plan") planCommand(open(a, load)->plan());
     else if (c == "match") { const auto t = tokenizer(); const auto m = open(a, load); if (const auto to = a.s("experts"); !to.empty()) choicesCommand(*m, a.s("ref"), to); else matchCommand(*m, t, a.s("ref"), a.f("loose", 0.001f), a.n("detail", 0) == 1); }
     else if (c == "truth") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); truthCommand(*e, t); }
-    else if (c == "probes") { const auto t = tokenizer(); const auto e = load(a.n("ctx", 8192), 2048, a.n("layers", ALL)); Session s(*e, few(a)); probesCommand(s, t, a.n("n", 64), a.n("passes", 5)); }
+    else if (c == "probes") { const auto t = tokenizer(); const auto e = open(a, load, 8192); Session s(*e, few(a)); probesCommand(s, t, a.n("n", 64), a.n("passes", 5)); }
     else if (c == "head") { const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); Session s(*e, 0); headCommand(s, t, a.n("n", 60), a.n("passes", 5)); }
     else if (c == "meaning") {
-        const auto t = tokenizer(); const auto e = load(4096, 2048, a.n("layers", ALL)); std::vector<usize> blocks; for (const auto& x : split(a.s("blocks", "18"), ",")) blocks.push_back(std::stoull(x)); std::vector<float> k; for (const auto& x : split(a.s("strengths", "1,2"), ",")) k.push_back(std::stof(x)); senseCommand(*e, t, split(a.s("before", "The word: "), "|"), blocks, k, a.n("n", 60), a.s("question", "Describe a forest in two sentences."));
+        const auto t = tokenizer(); const auto e = open(a, load, 4096); std::vector<usize> blocks; for (const auto& x : split(a.s("blocks", "18"), ",")) blocks.push_back(std::stoull(x)); std::vector<float> k; for (const auto& x : split(a.s("strengths", "1,2"), ",")) k.push_back(std::stof(x)); senseCommand(*e, t, split(a.s("before", "The word: "), "|"), blocks, k, a.n("n", 60), a.s("question", "Describe a forest in two sentences."));
     }
     return 0;
 }

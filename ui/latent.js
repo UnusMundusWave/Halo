@@ -2,7 +2,7 @@
 // View 4. Left: the hidden states of one block, in the three directions that spread them most. Right: the words each block would say if it were the last.
 import { calm, color, css, el, fit, font, heat, hover, kinds, pct, rgb, shown } from "/base.js";
 import { Camera, buffer, layout, program, project, refill, resize, start } from "/gl.js";
-import { CAP, LENS, current, indexOf, known, seen, store, word } from "/store.js";
+import { CAP, LENS, current, indexOf, known, measured, seen, store, word } from "/store.js";
 import { as, wheel } from "/ink.js";
 
 const DOTS = `layout(location=0) in vec3 from; layout(location=1) in vec3 to; layout(location=2) in vec2 look; layout(location=3) in vec3 hue; uniform mat4 view; uniform float move, ratio; out vec3 tint; out float ring, hollow;
@@ -53,6 +53,6 @@ export function create(root, open, changed, bridge) {
         links() { if (!old?.n) return []; const top = newest(), out = [0, 1, 2].filter(d => d <= top).map(d => { const k = top - d; return { i: indexOf(at.tokens[k * 3], at.tokens[k * 3 + 1]), at: seat(k), tone: old.tones[k], k: [1, 0.45, 0.25][d], key: `last${d}` }; }), k = pointOf(store.chosen); if (k !== undefined) out.push({ i: store.chosen, at: seat(k), tone: color.orange }); return out; },
         name: "Latent space", levels: () => { if (first && store.kinds.length) { fill(); first = false; } return block >= 0 ? [`latent=${block}`, "words"] : []; }, select() {}, reset() { old = seenCloud = at = null; first = true; }, answers(f) { answerFrom = f; },
         draw(dt, now) { cloud(dt, now); words(); },
-        table() { const l = store.lens.get(current()); if (!l) return null; return { caption: `Five likeliest words after each block, for “${shown(word(store.id[current() % CAP]))}”`, head: ["Block", "1", "2", "3", "4", "5"], rows: store.kinds.map((_, b) => [b, ...[0, 1, 2, 3, 4].map(k => `${shown(word(l.ids[b * LENS + k]))} (${pct(Math.exp(l.values[b * LENS + k]))})`)]) }; },
+        table() { const i = measured(store.lens), l = store.lens.get(i); if (!l) return null; return { caption: `Five likeliest words after each block, for “${shown(word(store.id[i % CAP]))}”`, head: ["Block", "1", "2", "3", "4", "5"], rows: store.kinds.map((_, b) => [b, ...[0, 1, 2, 3, 4].map(k => `${shown(word(l.ids[b * LENS + k]))} (${pct(Math.exp(l.values[b * LENS + k]))})`)]) }; },
     };
 }

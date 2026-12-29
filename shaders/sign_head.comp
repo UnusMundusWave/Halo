@@ -1,32 +1,40 @@
 #version 460
 // Head of the drafts, first pass.
 // Adapted from Gufo, Copyright (c) 2026 gufo contributors, MIT licence: see NOTICE.
-#define LX 64
+#define LX 512
 #include "c.glsl"
 #define KW 48
 #define LUT (KW * 8 * 16)
 shared float lut[LUT];
+shared float sv[8];
+shared uint sr[8];
 layout(push_constant, scalar) uniform P { U bits; F scale; U places; F x; U list; } p;
 void main() {
-    const uint l = LANE, base = gl_WorkGroupID.x * 512;
-    for (uint e = l; e < LUT; e += 64) {
+    const uint tid = gl_LocalInvocationIndex, sg = gl_SubgroupID, l = LANE;
+    for (uint e = tid; e < LUT; e += LX) {
         const uint g = e / 16u, pat = e % 16u; float s = 0;
         [[unroll]] for (uint i = 0; i < 4; i++) { float a = p.x.v[p.places.v[g * 4 + i]]; s += ((pat >> i) & 1u) != 0u ? a : -a; }
         lut[e] = s;
     }
     barrier();
-    float v[8];
-    [[unroll]] for (uint j = 0; j < 8; j++) v[j] = 0;
-    for (uint k = 0; k < KW; k++) {
-        uint w[8];
-        [[unroll]] for (uint j = 0; j < 8; j++) w[j] = p.bits.v[k * 262144u + base + j * 64 + l];
-        [[unroll]] for (uint n = 0; n < 8; n++) { const uint t = (k * 8 + n) * 16; [[unroll]] for (uint j = 0; j < 8; j++) v[j] += lut[t + ((w[j] >> (4 * n)) & 15u)]; }
-    }
-    [[unroll]] for (uint j = 0; j < 8; j++) v[j] *= p.scale.v[base + j * 64 + l];
-    for (uint r = 0; r < 4; r++) {
-        float m = v[0]; uint b = 0;
-        [[unroll]] for (uint j = 1; j < 8; j++) if (v[j] > m) { m = v[j]; b = j; }
-        float hi = subgroupMax(m); uint row = subgroupMin(m == hi ? base + b * 64 + l : 0xFFFFFFFFu);
-        if (m == hi && row == base + b * 64 + l) { p.list.v[8 + gl_WorkGroupID.x * 4 + r] = row; v[b] = -1e30f; }
+    for (uint chunk = gl_WorkGroupID.x; chunk < 512u; chunk += gl_NumWorkGroups.x) {
+        const uint row = chunk * 512u + tid;
+        float v = 0;
+        for (uint k = 0; k < KW; k++) {
+            const uint w = p.bits.v[k * 262144u + row];
+            const uint t = k * 128u;
+            [[unroll]] for (uint n = 0; n < 8; n++) v += lut[t + n * 16u + ((w >> (4 * n)) & 15u)];
+        }
+        v *= p.scale.v[row];
+        for (uint r = 0; r < 4; r++) {
+            const float wm = subgroupMax(v);
+            const uint wr = subgroupMin(v == wm ? row : 0xFFFFFFFFu);
+            if (l == 0) { sv[sg] = wm; sr[sg] = wr; }
+            barrier();
+            float hi = sv[0]; uint best = sr[0];
+            [[unroll]] for (uint j = 1; j < 8; j++) if (sv[j] > hi || (sv[j] == hi && sr[j] < best)) { hi = sv[j]; best = sr[j]; }
+            if (row == best) { p.list.v[8 + chunk * 4 + r] = row; v = -1e30f; }
+            barrier();
+        }
     }
 }

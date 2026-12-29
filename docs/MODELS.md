@@ -101,6 +101,8 @@ A tie is 0.002 at most. This model is sensitive: a small difference in rounding 
 
 One word of the short texts is left out: in the reference, its two likeliest candidates are too close to call.
 
+On the version for Strix Halo (28 December 2026, same file, `--mode exact`, references rounded as in Halo, which follow the experts this version chose when two scores tie): 118 words of 118 on the short texts, with states within 0.0001. On the long text, 63 words of 63, a 64th being too close to call in the reference; states after the last token within 0.01; no disagreement other than ties among the 115,200 choices of experts.
+
 These numbers replace those published before 27 December 2026. Halo then read the values of the word table (block 1) in the wrong order, and so did the tool that makes the reference: they agreed, and both were wrong. Each format is now also compared with the Python package of ggml.
 
 This table is for the four-part file, with `--mode exact`. In the default mode, the 118 words are the same, but `match --loose 0.005` reports five of the seven short texts as different: the largest gap is about 0.2 on the states, and 0.4 on the log-probabilities of the ten likeliest words.
@@ -122,9 +124,9 @@ The default mode reads a prompt faster and rounds more. `--mode exact` reads it 
 |---|---|---|---|
 | Norms, Activations, Engine, Latent space, Comet, Tapestry, Well, Race, Duel, Crossroads | yes | yes | yes |
 | Routes | no experts | yes | yes |
-| Memory and indexer, in Activations | – | not yet | yes |
-| Drafts | – | yes, but no view of them yet | yes |
-| Galaxy, Compass, Steering, Districts | not yet | not yet | yes |
+| Memory and indexer, in Activations | – | yes | yes |
+| Drafts | – | yes | yes |
+| Galaxy, Compass, Steering, Districts | not yet | yes | yes |
 
 A view that a model cannot fill is not offered.
 

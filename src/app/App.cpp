@@ -42,8 +42,8 @@ public:
         host([this] { return openModel(Gguf::open(options_.model), {.context = options_.ctx, .batch = options_.ub, .layers = options_.layers, .exact = options_.exact, .drafts = options_.drafts > 0, .draft = options_.draft}, [this](usize i, usize n) { done_ = i; total_ = n; }); }, options_.drafts,
              [this](const Job& j) { begins_(j, host.engine()->published()); }) {}
     Description describe() override {
-        Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk", .chats = chat.answers()}; d.error = host.failure();
-        if (auto* e = host.engine()) { const auto& p = e->plan(); d.ready = true; d.ctx = e->context(); d.drafts = std::min(d.drafts, e->drafts()); d.device = e->device(); d.formats = e->formats(); d.gib = e->gib(); d.experts = p.experts; d.chosen = p.chosen; d.heads = p.heads; d.streams = p.streams; d.probes = p.probes; d.memory = p.memory; d.units = p.units; for (usize i = 0; i < p.blocks; ++i) d.kinds.push_back(p.kind(i)); } return d;
+        Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk" || file_.text("general.architecture") == "qwen4exp", .chats = chat.answers()}; d.error = host.failure();
+        if (auto* e = host.engine()) { const auto& p = e->plan(); d.ready = true; d.ctx = e->context(); d.drafts = std::min(d.drafts, e->drafts()); d.device = e->device(); d.formats = e->formats(); d.gib = e->gib(); d.experts = p.experts; d.chosen = p.chosen; d.heads = p.heads; d.streams = p.streams; d.memoryHeads = p.memoryHeads; d.memoryLines = p.memoryLines; d.probes = p.probes; d.memory = p.memory; d.units = p.units; for (usize i = 0; i < p.blocks; ++i) d.kinds.push_back(p.kind(i)); } return d;
     }
     bool frame(Frame& f) override { const std::scoped_lock l(m_); auto* e = studying_ ? nullptr : host.engine(); return e && e->frame(f); }
     std::vector<u32> tokens(const std::string& s) override { return tok.encode(s, false); }
@@ -53,13 +53,13 @@ public:
     /// The directions are carried back through the output projection here, off the engine thread, which only receives the result.
     void aim(usize block, std::vector<float> d) override { auto* e = dynamic_cast<Engine*>(host.engine()); if (!e) return; std::vector<float> o; for (usize a = 0; a < 3; ++a) { const auto x = e->fromValues(block, std::span(d).subspan(a * Engine::D, Engine::D)); o.insert(o.end(), x.begin(), x.end()); } host.soon([o = std::move(o)](Model& x) { if (auto* y = dynamic_cast<Engine*>(&x)) y->aim(o); }); }
     void study(std::function<void(usize, usize)> progress, std::function<void(std::shared_ptr<const Sense>, const std::string&)> done) override {
-        alone<Sense>([this, progress = std::move(progress)](Engine& e, const std::atomic<bool>& off) { return halo::study(e, tok, {}, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
+        aloneModel<Sense>([this, progress = std::move(progress)](Model& m, const std::atomic<bool>& off) { return halo::study(m, tok, {}, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
     }
     void stars(usize block, std::function<void(usize, usize)> progress, std::function<void(std::shared_ptr<const Galaxy>, const std::string&)> done) override {
-        alone<Galaxy>([this, block, progress = std::move(progress)](Engine& e, const std::atomic<bool>& off) { return halo::galaxy(e, tok, block, DUST, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
+        aloneModel<Galaxy>([this, block, progress = std::move(progress)](Model& m, const std::atomic<bool>& off) { return halo::galaxy(m, tok, block, DUST, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
     }
     void domains(std::function<void(usize, usize)> progress, std::function<void(std::shared_ptr<const Districts>, const std::string&)> done) override {
-        alone<Districts>([this, progress = std::move(progress)](Engine& e, const std::atomic<bool>& off) { return halo::districts(e, tok, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
+        aloneModel<Districts>([this, progress = std::move(progress)](Model& m, const std::atomic<bool>& off) { return halo::districts(m, tok, [&](usize i, usize n) { progress(i, n); return !off; }); }, std::move(done));
     }
     u64 lost() override { auto* e = host.engine(); return e ? e->lostFrames() : 0; }
     void look(const ProbeLevels& v) override { host.look(v); }
@@ -77,9 +77,12 @@ private:
     static constexpr usize DUST = 4096; // words without a theme
     app::Options options_; Gguf file_; Size size_; std::mutex m_; bool studying_ = false;
     /// A piece of work that has the engine and its probe for itself.
-    template <typename T> void alone(std::function<std::shared_ptr<const T>(Engine&, const std::atomic<bool>&)> work, std::function<void(std::shared_ptr<const T>, const std::string&)> done) {
+    template <typename T> void aloneModel(std::function<std::shared_ptr<const T>(Model&, const std::atomic<bool>&)> work, std::function<void(std::shared_ptr<const T>, const std::string&)> done) {
         Job j; auto found = std::make_shared<std::shared_ptr<const T>>(); const auto off = j.cancelled; j.done = [found, done = std::move(done)](const Stats&, const std::string& e) { done(*found, e); };
-        j.task = [this, found, off, work = std::move(work)](Model& m) { auto* e = dynamic_cast<Engine*>(&m); ensure(e != nullptr, "this study is not available for this model"); struct Mine { Live& s; explicit Mine(Live& x) : s(x) { set(true); } ~Mine() { set(false); } void set(bool on) { const std::scoped_lock l(s.m_); s.studying_ = on; } } const mine(*this); *found = work(*e, *off); }; host.submit(std::move(j));
+        j.task = [this, found, off, work = std::move(work)](Model& m) { struct Mine { Live& s; explicit Mine(Live& x) : s(x) { set(true); } ~Mine() { set(false); } void set(bool on) { const std::scoped_lock l(s.m_); s.studying_ = on; } } const mine(*this); *found = work(m, *off); }; host.submit(std::move(j));
+    }
+    template <typename T> void alone(std::function<std::shared_ptr<const T>(Engine&, const std::atomic<bool>&)> work, std::function<void(std::shared_ptr<const T>, const std::string&)> done) {
+        aloneModel<T>([work = std::move(work)](Model& m, const std::atomic<bool>& off) { auto* e = dynamic_cast<Engine*>(&m); ensure(e != nullptr, "this study is not available for this model"); return work(*e, off); }, std::move(done));
     }
 public:
     Tokenizer tok; Chat chat;

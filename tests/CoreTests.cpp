@@ -197,6 +197,13 @@ const Scenario meaning{"Study of meaning", [] {
         });
         then("a strength of one adds four tenths of the size of the state", [&] { const std::array<float, 4> one{1, 0, 0, 0}, none{}; const auto v = s.steering(one), z = s.steering(none); double a = 0, along = 0, size = 0; for (usize i = 0; i < v.size(); ++i) a += static_cast<double>(v[i]) * v[i]; for (usize i = 0; i < Sense::D; ++i) { along += static_cast<double>(v[i]) * style[0][i]; size += static_cast<double>(style[0][i]) * style[0][i]; } expect(along / std::sqrt(a * size) > .8, "direction of the style"); expect(std::sqrt(a) > .35 * std::sqrt(size) && std::sqrt(a) < .7 * std::sqrt(size), "size"); expect(std::ranges::all_of(z, [](float x) { return x == 0; }), "nothing at zero"); });
     });
+    given("a four-stream model of width 2560", [&] {
+        constexpr usize D = 2560, S = 4; u64 r = 42424242ull; const auto noise = [&] { std::vector<float> v(D); for (auto& x : v) { r ^= r << 13; r ^= r >> 7; r ^= r << 17; x = static_cast<float>(r >> 40) / (1 << 23) - 1; } return v; };
+        Sense s(3, 1, {0.25f, 0.25f, 0.25f, 0.25f}, std::vector<float>(D, 1.f));
+        for (usize i = 0; i < Sense::count(); ++i) { std::vector<float> path(7 * D); for (usize k = 0; k < 7; ++k) { const auto v = noise(); std::ranges::copy(v, path.begin() + static_cast<std::ptrdiff_t>(k * D)); } std::vector<float> flows(S * D); for (usize k = 0; k < S; ++k) { const auto v = noise(); std::ranges::copy(v, flows.begin() + static_cast<std::ptrdiff_t>(k * D)); } s.take(i, path, flows); }
+        s.conclude(); Galaxy g(1, {"alpha", "omega"}, false, D); for (usize i = 0; i < g.count(); ++i) g.take(i, noise()); g.conclude();
+        then("study, steering and galaxy accept the shape", [&] { expect(s.width() == D && s.streams() == S && s.steering(std::array<float, 4>{1, 0, 0, 0}).size() == S * D, "sense width and streams"); expect(g.width() == D && g.shot(Galaxy::Flight, 0, &s).data.size() == 3 + 25 + 16 + g.count() * 4, "galaxy width"); });
+    });
 }};
 
 const Scenario districts{"The kinds of text and the experts", [] {
