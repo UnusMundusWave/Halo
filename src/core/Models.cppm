@@ -14,7 +14,7 @@ export module halo.models;
 export import halo.model;
 import halo.util;
 import halo.gguf;
-import halo.engine;
+import halo.nano;
 import halo.gpt2;
 import halo.qwen;
 
@@ -29,7 +29,7 @@ inline std::unique_ptr<Model> openModel(Gguf g, const Wanted& w, const Progress&
     if (name == "gpt2") return std::make_unique<Gpt2>(g, w.context);
     if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, w.batch, w.layers, w.drafts ? w.draft : "", w.exact}, progress);
     ensure(name == "nemochonk", "Halo has no code for the architecture “{}”: gpt2, nemochonk or qwen4exp expected", name);
-    return std::make_unique<Engine>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts}, progress);
+    return std::make_unique<Nano>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts}, progress);
 }
 /// Width of the state and size of the vocabulary: known before anything is loaded.
 struct Size { usize width, words; };

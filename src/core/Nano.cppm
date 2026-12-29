@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — engine: forward pass of NemoChonk-Nano-95B on the GPU.
+// Halo — nano: forward pass of NemoChonk-Nano-95B on the GPU.
 // The order of the allocations, of the phases and of the commands inside a phase is that of the Rust engine: tests compare the two traces.
 module;
 #ifndef NOMINMAX
@@ -29,7 +29,7 @@ module;
 #include <string_view>
 #include <utility>
 #include <vector>
-export module halo.engine;
+export module halo.nano;
 export import halo.model;
 import halo.util;
 import halo.gguf;
@@ -86,7 +86,7 @@ bool batched(const Mat& m, usize t) { return t > 4 && m.fmt == Fmt::I8 && !m.byC
 
 export namespace halo {
 
-class Engine final : public Model {
+class Nano final : public Model {
 public:
     static constexpr usize D = 3072, VOCAB = 262144, CH = 16896;
     Gpu gpu; Opts o; Gguf g;
@@ -95,7 +95,7 @@ public:
     /// What the interface looks at. Without a level switched on, a step is exactly the one of an engine without probes.
     std::unique_ptr<Probe> probe;
 
-    Engine(Gguf file, Opts opts, const std::function<void(usize, usize)>& progress) : o(opts), g(std::move(file)) {
+    Nano(Gguf file, Opts opts, const std::function<void(usize, usize)>& progress) : o(opts), g(std::move(file)) {
         ensure(g.text("general.architecture") == "nemochonk", "this engine only reads NemoChonk-Nano-95B (nemochonk architecture)");
         ensure(g.num("nemochonk.embedding_length") == D && g.num("nemochonk.expert_count") == 512 && g.num("nemochonk.expert_used_count") == 10 && g.num("nemochonk.ssm.group_count") == 24, "dimensions other than those of NemoChonk-Nano-95B");
         const usize blocks = g.num("nemochonk.block_count") - g.maybe("nemochonk.nextn_predict_layers").value_or(0); ensure(g.has(std::format("blk.{}.hc_attn_mix.weight", blocks - 1)) && !g.has(std::format("blk.{}.hc_attn_mix.weight", blocks)), "the file announces {} blocks, but holds another number", blocks);

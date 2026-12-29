@@ -87,9 +87,9 @@ inline void gemm(usize rows, usize cols) {
     const auto tmp = (std::filesystem::temp_directory_path() / "halo-gemm-cpp.spv").string();
     for (const auto& [sg, lx, tr, tn, kt, nb] : {std::array{32u, 256u, 256u, 128u, 16u, 2u}, {32, 128, 128, 128, 16, 2}, {32, 128, 128, 128, 32, 2}, {32, 256, 128, 128, 32, 2}, {32, 256, 256, 128, 32, 1}}) {
 #ifdef _WIN32
-        const auto cmd = std::format("\"\"{}\" --target-env=vulkan1.3 -O -I shaders shaders/gemm.comp -o \"{}\" -DSG={} -DLX={} -DTR={} -DTN={} -DKT={} -DNBUF={}\"", glslc, tmp, sg, lx, tr, tn, kt, nb);
+        const auto cmd = std::format("\"\"{}\" --target-env=vulkan1.3 -O -I shaders shaders/nano/gemm.comp -o \"{}\" -DSG={} -DLX={} -DTR={} -DTN={} -DKT={} -DNBUF={}\"", glslc, tmp, sg, lx, tr, tn, kt, nb);
 #else
-        const auto cmd = std::format("\"{}\" --target-env=vulkan1.3 -O -I shaders shaders/gemm.comp -o \"{}\" -DSG={} -DLX={} -DTR={} -DTN={} -DKT={} -DNBUF={}", glslc, tmp, sg, lx, tr, tn, kt, nb);
+        const auto cmd = std::format("\"{}\" --target-env=vulkan1.3 -O -I shaders shaders/nano/gemm.comp -o \"{}\" -DSG={} -DLX={} -DTR={} -DTN={} -DKT={} -DNBUF={}", glslc, tmp, sg, lx, tr, tn, kt, nb);
 #endif
         ensure(std::system(cmd.c_str()) == 0, "glslc"); std::ifstream f(tmp, std::ios::binary); const std::string b{std::istreambuf_iterator<char>(f), {}}; std::vector<u32> spv(b.size() / 4); std::memcpy(spv.data(), b.data(), spv.size() * 4);
         v.push_back({std::format("v{} g{} {}x{}x{} tampons {}", sg, lx, tr, tn, kt, nb), gpu.pipe(spv, {0}, sg), ceilDiv(T, tn), ceilDiv(rows, tr)});

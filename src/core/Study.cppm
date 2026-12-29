@@ -11,7 +11,7 @@ module;
 export module halo.study;
 import halo.util;
 import halo.tokenizer;
-import halo.engine;
+import halo.nano;
 import halo.sense;
 import halo.galaxy;
 import halo.districts;
@@ -24,7 +24,7 @@ struct StudyOptions { usize push = 18; std::string before = "The word: "; }; // 
 inline std::shared_ptr<const Sense> study(Model& e, const Tokenizer& t, const StudyOptions& o, const std::function<bool(usize, usize)>& progress) {
     const auto& pl = e.plan(); const usize D = pl.width, streams = pl.streams, push = std::min(o.push, pl.blocks - 2);
     std::vector<float> flows(streams, 1.f / static_cast<float>(streams)), gains(D, 1.f);
-    if (auto* nano = dynamic_cast<Engine*>(&e)) { const auto hf = nano->headFlows(); flows.assign(hf.begin(), hf.end()); gains = nano->headGains(); }
+    if (auto* nano = dynamic_cast<Nano*>(&e)) { const auto hf = nano->headFlows(); flows.assign(hf.begin(), hf.end()); gains = nano->headGains(); }
     auto s = std::make_shared<Sense>(pl.blocks, push, std::move(flows), std::move(gains)); ProbeLevels v; v.path = true; v.flows = static_cast<int>(push); e.look(v); Frame f; while (e.frame(f)) {}
     // what precedes the words is read once: each word starts again from there, unless it changes the way the introduction is cut
     const bool bos = pl.architecture == "nemochonk";

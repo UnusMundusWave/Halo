@@ -31,7 +31,7 @@ import halo.gguf;
 import halo.json;
 import halo.tokenizer;
 import halo.chat;
-import halo.engine;
+import halo.nano;
 import halo.models;
 import halo.match;
 import halo.session;
@@ -50,7 +50,7 @@ std::string usualModel() {
     if (const char* v = std::getenv("HALO_MODEL"); v && *v) return v;
     std::string s; if (std::ifstream f("model.txt"); f) std::getline(f, s); while (!s.empty() && (s.back() == '\r' || s.back() == ' ')) s.pop_back(); return s;
 }
-constexpr usize D = Engine::D, VOCAB = Engine::VOCAB, ALL = ~usize{0};
+constexpr usize D = Nano::D, VOCAB = Nano::VOCAB, ALL = ~usize{0};
 using Clock = std::chrono::steady_clock;
 double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
 
@@ -73,8 +73,8 @@ void sorted(const Profile& p, const std::function<void(std::string_view, double)
 usize few(const Args& a) { return std::min<usize>(a.n("mtp", a.s("draft").empty() ? 2 : 4), 4); }
 struct Loader {
     const Args& a; std::string model; Mode mode; bool head, mtp;
-    std::unique_ptr<Engine> operator()(usize ctx, usize ub, usize layers) const {
-        const auto t = Clock::now(); Opts o; o.ctx = ctx; o.ub = ub; o.mode = mode; o.layers = layers; o.head = head; o.mtp = mtp; auto e = std::make_unique<Engine>(Gguf::open(model), o, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); });
+    std::unique_ptr<Nano> operator()(usize ctx, usize ub, usize layers) const {
+        const auto t = Clock::now(); Opts o; o.ctx = ctx; o.ub = ub; o.mode = mode; o.layers = layers; o.head = head; o.mtp = mtp; auto e = std::make_unique<Nano>(Gguf::open(model), o, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); });
         std::println(stderr, "\r{}: {:.1f} GiB in {:.1f} s; dense: {}", e->gpu.name, static_cast<double>(e->gpu.used) / (1ull << 30), since(t), e->formats()); return e;
     }
 };
@@ -84,7 +84,7 @@ void checkEach(const Args& a, const Gguf& g, const Loader& load) {
     std::vector<u32> ids; { std::ifstream in(a.s("ids")); for (u32 v; in >> v;) ids.push_back(v); } if (const usize n = a.n("n", 0); n > 0 && n < ids.size()) ids.resize(n); const usize k = ids.size(); const std::span<const u32> v(ids);
     auto st = reference::streams(g, ids, 0); for (usize il = 0; il < a.n("layers", 40); ++il) {
         const auto next = reference::blocks(g, st, il, il + 1); const auto was = std::span<const float>(st), good = std::span<const float>(next); Opts o; o.ctx = 4096; o.ub = 512; o.mode = load.mode; o.first = il; o.layers = 1; o.head = false; o.mtp = false;
-        Engine e(Gguf::open(load.model), o, [](usize, usize) {}); e.raw = true; e.place(was); e.step(v, 0); const auto s = e.streams(k); usize bad = 0; double worst = 0; for (usize i = 0; i < k; ++i) if (const double w = gap(std::span(s).subspan(i * 3 * D, 3 * D), good.subspan(i * 3 * D, 3 * D)); w > worst) { worst = w; bad = i; }
+        Nano e(Gguf::open(load.model), o, [](usize, usize) {}); e.raw = true; e.place(was); e.step(v, 0); const auto s = e.streams(k); usize bad = 0; double worst = 0; for (usize i = 0; i < k; ++i) if (const double w = gap(std::span(s).subspan(i * 3 * D, 3 * D), good.subspan(i * 3 * D, 3 * D)); w > worst) { worst = w; bad = i; }
         e.reset(); double alone = 0; usize where = 0; for (usize i = 0; i < k; ++i) { e.place(was.subspan(i * 3 * D, 3 * D)); e.step(v.subspan(i, 1), 0); if (const double w = gap(e.streams(1), good.subspan(i * 3 * D, 3 * D)); w > alone) { alone = w; where = i; } }
         std::println("block {:2}: batch {}, worst token {} ({}); token by token {} (token {})", il, sci(gap(s, next)), sci(worst), bad, sci(alone), where); std::fflush(stdout); st = next;
     }
@@ -151,7 +151,7 @@ std::unique_ptr<Model> open(const Args& a, const Loader& load, usize ctx = 8192)
 }
 
 void generate(const Args& a, const Gguf& g, const Loader& load) {
-    const Tokenizer t(g); const auto m = open(a, load, 32768); auto* e = dynamic_cast<Engine*>(m.get()); Session s(*m, few(a)); auto ids = e ? prompt(t, a.s("text", "The capital of France is"), true) : t.encode(a.s("text", "The capital of France is"), true); const usize n = a.n("n", 128); const bool bench = a.cmd == "bench";
+    const Tokenizer t(g); const auto m = open(a, load, 32768); auto* e = dynamic_cast<Nano*>(m.get()); Session s(*m, few(a)); auto ids = e ? prompt(t, a.s("text", "The capital of France is"), true) : t.encode(a.s("text", "The capital of France is"), true); const usize n = a.n("n", 128); const bool bench = a.cmd == "bench";
     if (bench) { const usize p = a.n("prompt", 512); while (ids.size() < p) { const std::vector<u32> again(ids.begin() + 1, ids.end()); ids.insert(ids.end(), again.begin(), again.end()); } ids.resize(p); }
     if (!e && bench && a.n("reading", 0) == 1) for (const auto& x : split(a.s("batches", std::to_string(m->batch())), ",")) {
         if (const auto f = a.s("file", ""); !f.empty()) { const auto y = t.encode(readFile(f), false); for (usize i = 1; i < ids.size(); ++i) ids[i] = y[(i - 1) % y.size()]; }

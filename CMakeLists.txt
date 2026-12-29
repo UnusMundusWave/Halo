@@ -35,7 +35,7 @@ endif()
 
 add_library(halo_core STATIC)
 target_sources(halo_core PUBLIC FILE_SET CXX_MODULES BASE_DIRS src/core FILES
-    src/core/Util.cppm src/core/Quant.cppm src/core/Blocks.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Strix.cppm src/core/Probe.cppm src/core/Model.cppm src/core/Gpt2.cppm src/core/Qwen.cppm src/core/Engine.cppm src/core/Models.cppm
+    src/core/Util.cppm src/core/Quant.cppm src/core/Blocks.cppm src/core/Gguf.cppm src/core/Json.cppm src/core/Jinja.cppm src/core/Tokenizer.cppm src/core/Chat.cppm src/core/Spirv.cppm src/core/Strix.cppm src/core/Probe.cppm src/core/Model.cppm src/core/Gpt2.cppm src/core/Qwen.cppm src/core/Nano.cppm src/core/Models.cppm
     src/core/Session.cppm src/core/Match.cppm src/core/Reference.cppm src/core/Parity.cppm src/core/Bench.cppm src/core/Host.cppm src/core/Ask.cppm src/core/Server.cppm src/core/Pca.cppm src/core/Roads.cppm src/core/Sense.cppm src/core/Galaxy.cppm src/core/Districts.cppm src/core/Study.cppm src/core/Lab.cppm src/core/Source.cppm src/core/Demo.cppm src/core/Watch.cppm)
 target_include_directories(halo_core PRIVATE src/core "${HALO_VULKAN_INCLUDE_DIR}")
 if(MSVC)
@@ -47,12 +47,12 @@ else()
     target_link_libraries(halo_core PUBLIC ${CMAKE_DL_LIBS} Threads::Threads)
 endif()
 halo_add_shaders(halo_core
-    matmul|matmul expert_up|expert stream|stream gdp_conv|gdp_conv gdp_delta|gdp_delta gdp_out|gdp_out route|route tiles|tiles expert_sum|expert_sum matmul|rows|-DROWS
-    sieve_level|sieve_level sieve_sort|sieve_sort mqa_batch|mqa_batch mqa_part|mqa_part mqa_comb|mqa_comb idx_score|idx_score colmul|colmul
-    moetiles|moetiles tohalf|tohalf expert_down|expert_col kv_write|kv_write layernorm|layernorm idx_topk|idx_topk
-    gemmreg|gemm_reg gemmreg|gemm_real|-DREAL|-DRB=1 gdp_batch|gdp_batch gdp_ring|gdp_ring mqa_wave|mqa_wave layernorm|layernorm_h|-DYH=1
-    moereg|moe_up_reg moereg|moe_down_reg|-DDOWN
-    embed|embed argmax|argmax cat|cat mix|mix copy|copy sign_head|sign_head sign_best|sign_best
+    nano/matmul|matmul nano/expert_up|expert nano/stream|stream nano/gdp_conv|gdp_conv nano/gdp_delta|gdp_delta nano/gdp_out|gdp_out nano/route|route nano/tiles|tiles nano/expert_sum|expert_sum nano/matmul|rows|-DROWS
+    nano/sieve_level|sieve_level nano/sieve_sort|sieve_sort nano/mqa_batch|mqa_batch nano/mqa_part|mqa_part nano/mqa_comb|mqa_comb nano/idx_score|idx_score nano/colmul|colmul
+    nano/moetiles|moetiles tohalf|tohalf nano/expert_down|expert_col nano/kv_write|kv_write nano/layernorm|layernorm nano/idx_topk|idx_topk
+    nano/gemmreg|gemm_reg nano/gemmreg|gemm_real|-DREAL|-DRB=1 nano/gdp_batch|gdp_batch nano/gdp_ring|gdp_ring nano/mqa_wave|mqa_wave nano/layernorm|layernorm_h|-DYH=1
+    nano/moereg|moe_up_reg nano/moereg|moe_down_reg|-DDOWN
+    nano/embed|embed nano/argmax|argmax nano/cat|cat nano/mix|mix copy|copy nano/sign_head|sign_head nano/sign_best|sign_best
     probe/norm|probe_norm probe/units|probe_units probe/state|probe_state probe/best|probe_best probe/attention|probe_attention steer|steer
     qwen/mat|mat1 qwen/mat|mat2|-DNT=2 qwen/mat|mat3|-DNT=3 qwen/mat|mat4|-DNT=4 qwen/mat|mat5|-DNT=5 qwen/expert_up|expert_up qwen/expert_down|expert_down qwen/expert_sum|experts_sum qwen/glu|glu qwen/route|qwen_route qwen/start|start qwen/streams|streams qwen/read|read
     qwen/memory_in|memory_in qwen/memory|memory qwen/memory_few|memory_few qwen/memory_out|memory_out qwen/attention_in|attention_in qwen/attention|attention qwen/index_in|index_in qwen/index_key|index_key qwen/index_score|index_score qwen/index_best|index_best qwen/table|table qwen/table_conv|table_conv
