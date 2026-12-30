@@ -19,7 +19,7 @@ const uint NK = C / 32 / CUT, HEAD = OWN == 1 ? (C + 511) / 512 : (C + 1023) / 1
 #define CODES(u, s) (unpackFloat2x16(((u) >> (s) & 0x000F000Fu) | 0x64006400u) - f16vec2(1032))
 void main() {
     const uint l = LANE & 15, hi = LANE >> 4, r0 = gl_WorkGroupID.y * 32, ri = r0 + LANE, row = ri / 64 * 64 * ROW + ri % 64, xo = l * (p.xs / 8), k0 = gl_WorkGroupID.x * NK; const bool on = l < p.T;
-    ACC a0 = ACC(0.0), a1 = ACC(0.0);
+    ACC a0 = ACC(0.0); ACC a1 = ACC(0.0);
     float s = 0, was = 1; vec2 far = vec2(0);
     for (uint b = 0; b < NK; b += AHEAD) {
         uvec4 w[AHEAD], v[AHEAD * 4]; [[unroll]] for (uint j = 0; j < AHEAD; j++) { w[j] = p.w.v[row + (HEAD + k0 + b + j) * 64]; [[unroll]] for (uint i = 0; i < 4; i++) v[j * 4 + i] = on ? p.x.v[xo + (k0 + b + j) * 4 + i] : uvec4(0); }
@@ -30,7 +30,7 @@ void main() {
         [[unroll]] for (uint j = 0; j < AHEAD; j++) {
             const uvec4 peer = subgroupShuffleXor(w[j], 16), c0 = hi == 0 ? w[j] : peer, c1 = hi == 0 ? peer : w[j];
             [[unroll]] for (uint q = 0; q < 2; q++) {
-                MA x; MB w0, w1; [[unroll]] for (uint i = 0; i < 8; i++) {
+                MA x; MB w0; MB w1; [[unroll]] for (uint i = 0; i < 8; i++) {
                     const uint u = v[j * 4 + q * 2 + i / 4][i % 4]; const f16vec2 y = unpackFloat2x16(u), a = CODES(c0[q * 2 + i / 4], i % 4 * 4), z = CODES(c1[q * 2 + i / 4], i % 4 * 4);
                     x[2 * i] = y.x; x[2 * i + 1] = y.y; w0[2 * i] = a.x; w0[2 * i + 1] = a.y; w1[2 * i] = z.x; w1[2 * i + 1] = z.y;
                 }

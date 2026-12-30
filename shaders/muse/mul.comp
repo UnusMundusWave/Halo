@@ -26,7 +26,7 @@ ACC acc[2 * CB];
 void compute(uvec4 mine, uint b, uint nb, uint hi, bool use1) {
     const uvec4 peer = subgroupShuffleXor(mine, 16), c0 = hi == 0 ? mine : peer, c1 = hi == 0 ? peer : mine;
     [[unroll]] for (uint q = 0; q < 2; q++) {
-        MB w0, w1;
+        MB w0; MB w1;
         [[unroll]] for (uint i = 0; i < 8; i++) { const f16vec2 a = CODES(c0[q * 2 + i / 4], i % 4 * 4), z = CODES(c1[q * 2 + i / 4], i % 4 * 4); w0[2 * i] = a.x; w0[2 * i + 1] = a.y; w1[2 * i] = z.x; w1[2 * i + 1] = z.y; }
         [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
             MA x; coopMatLoad(x, xt, ((b * 2 + q) * TN + n * 16) * 2, 2, gl_CooperativeMatrixLayoutRowMajor);
