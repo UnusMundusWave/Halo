@@ -1,6 +1,6 @@
 // Author: UnusMundusWave
 //
-// Halo — session: a live conversation: prefix reuse, sampling, speculative loop.
+// Halo — session: live conversations: prefix reuse, sampling, speculative loop.
 module;
 #include <algorithm>
 #include <array>
@@ -11,6 +11,7 @@ module;
 #include <functional>
 #include <immintrin.h>
 #include <map>
+#include <memory>
 #include <optional>
 #include <set>
 #include <span>
@@ -105,49 +106,93 @@ public:
     /// Called between two steps on the engine thread; false stops the run. The interface changes its probes here.
     std::function<bool()> between;
 
+    /// An answer on its way: what was asked, how far the model has read, and the last word chosen, not read yet.
+    struct Turn {
+        Turn(std::span<const u32> p, usize m, const Sampling& s, u32 e, Profile* f, std::function<bool(u32)> c, const Thought& t) : prompt(p.begin(), p.end()), max(m), sampling(s), eos(e), prof(f), cb(std::move(c)), thought(t), rng(s.seed), said(s, t) {}
+        std::vector<u32> prompt; usize max; Sampling sampling; u32 eos; Profile* prof; std::function<bool(u32)> cb; Thought thought; Rng rng; Said said; Stats stats; std::optional<float> margin;
+        usize seat = 0, start = 0, tail = 0, at = 0; u32 next = 0; bool begun = false, writing = false, over = false; std::vector<u32> hist; ///< hist: tokens read by the engine, once it writes
+        /// It reads what others may share: better not to stop now, they are waiting for it.
+        bool opening() const { return begun && at < start; }
+    };
+
     /// `nd`: drafts asked for; a model never gets more than it can write.
-    Session(Model& model, usize nd) : e(model), drafts(nd) {}
-    /// Forgets the conversation and the saved prefixes.
-    void forget() { hist_.clear(); snaps_ = {}; clock_ = 0; }
+    Session(Model& model, usize nd) : e(model), drafts(nd), talks_(model.seats()) {}
+    /// Forgets the conversations and the saved prefixes.
+    void forget() { for (auto& k : talks_) { const bool busy = k.busy; k = {}; k.busy = busy; } }
 
     /// Reads `prompt`, reusing what it can, then generates. `cb` receives each token and returns false to stop.
     Stats run(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, const std::function<bool(u32)>& cb, const Thought& th = {}) {
-        using Clock = std::chrono::steady_clock; const auto since = [](Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); };
-        ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + th.lead.size() + 5 < e.context(), "prompt of {} tokens, context of {}", prompt.size(), e.context()); auto t0 = Clock::now();
-        e.margin = sieve && !s.weighs() && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt;
-        const usize common = static_cast<usize>(std::ranges::mismatch(hist_, prompt).in1 - hist_.begin()), lim = prompt.size() - 1; usize from = 0; const usize end = prompt.size();
-        if (common == hist_.size() && common <= lim && common > 0) from = common;
-        else {
-            // the attention caches beyond the divergence are about to be written again: longer snapshots are worth nothing any more
-            for (auto& x : snaps_) if (x && x->first.size() > common) x.reset();
-            std::optional<usize> best; for (usize k = 0; k < Model::SNAPS; ++k) if (snaps_[k] && snaps_[k]->first.size() <= end && std::ranges::equal(snaps_[k]->first, prompt.first(snaps_[k]->first.size())) && (!best || snaps_[k]->first.size() >= snaps_[*best]->first.size())) best = k;
-            if (best) { from = snaps_[*best]->first.size(); e.snapshot(*best, from); } else e.reset();
-        }
-        hist_.clear(); Stats st; st.prompt = prompt.size(); st.reused = from; Rng rng(s.seed); const usize ub = e.batch(); const auto go = [&] { return !between || between(); };
-        // snapshot taken at the end of the prompt: the next turn often removes the reasoning from the history
-        e.expect(prompt.subspan(from)); for (usize i = from; i < end; i += ub) { if (!go()) { e.reset(); e.margin.reset(); st.stop = "abort"; return st; } e.step(prompt.subspan(i, std::min(ub, end - i)), i + ub >= end); }
-        if (end - from >= 32) { ++clock_; usize k = 0; for (usize i = 1; i < Model::SNAPS; ++i) if ((snaps_[i] ? snaps_[i]->second : 0) < (snaps_[k] ? snaps_[k]->second : 0)) k = i; snaps_[k].reset(); e.snapshot(k, {}); snaps_[k] = {std::vector(prompt.begin(), prompt.begin() + static_cast<std::ptrdiff_t>(end)), clock_}; }
-        go(); if (!th.lead.empty()) e.step(th.lead, 1); else if (from == end) e.again(); /* the same prompt again */ Said said(s, th); u32 next = choose(0, s, rng, said); st.promptS = since(t0); std::vector<u32> hist(prompt.begin(), prompt.end()); hist.insert(hist.end(), th.lead.begin(), th.lead.end()); t0 = Clock::now();
-        // `hist`: tokens read by the engine; `next` is chosen and sent out, but not read yet
-        for (bool on = true; on;) {
-            if (next == eos) { st.stop = "stop"; break; } ++st.gen; if (!cb(next) || !go()) { st.stop = "abort"; break; } if (st.gen >= max) break;
-            const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 && !e.paced() ? pace_.best(3) : most, max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) break;
-            if (nd == 0) { e.step({&next, 1}, 1, prof); hist.push_back(next); next = choose(0, s, rng, said); if (!e.paced()) pace_.add(0, 0, since(c0)); continue; }
-            const auto d = e.spec(next, nd, prof); const usize n = d.size(); usize a = 0; u32 fresh = choose(0, s, rng, said); while (a < n && fresh == d[a] && fresh != eos) { ++a; fresh = choose(a, s, rng, said); }
-            if (!e.paced()) pace_.add(n, a, since(c0)); e.accept(d, a); hist.push_back(next); hist.insert(hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += n; st.accepted += a;
-            for (usize i = 0; i < a && on; ++i) { ++st.gen; if (!cb(d[i])) { st.stop = "abort"; on = false; } else if (st.gen >= max) on = false; } next = fresh;
-        }
-        e.margin.reset(); hist_ = std::move(hist); st.genS = since(t0); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } return st;
+        const auto t = begin(prompt, max, s, eos, prof, cb, th); try { while (go(*t)) {} } catch (...) { drop(*t); throw; } return t->stats;
     }
+    /// The same, one step at a time: `begin`, then `go` until it says no. As many of them at once as the model keeps conversations. `start`: how many tokens at the beginning other conversations may share.
+    std::unique_ptr<Turn> begin(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, std::function<bool(u32)> cb, const Thought& th = {}, usize start = 0) {
+        ensure(!prompt.empty(), "empty prompt"); if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } /* states read under another steering are worth nothing here */ ensure(prompt.size() + th.lead.size() + 5 < e.context(), "prompt of {} tokens, context of {}", prompt.size(), e.context());
+        auto t = std::make_unique<Turn>(prompt, max, s, eos, prof, std::move(cb), th); t->margin = sieve && !s.weighs() && reach(s) <= 6 ? std::optional(reach(s) + widen) : std::nullopt;
+        if (th.begun) for (usize n = 1; n <= std::min<usize>(4, prompt.size() - 1); ++n) if (prompt[prompt.size() - n] == th.open) { t->tail = n; break; } // the next turn may write the reasoning in another way, or leave it out
+        t->start = start + t->tail < prompt.size() ? start : 0; t->stats.prompt = prompt.size(); ensure(begun_ < talks_.size(), "every conversation is busy"); ++begun_; return t;
+    }
+    /// Reads a part of the prompt, or writes a few words. False once the answer is over.
+    bool go(Turn& t) {
+        if (t.over) return false; const auto t0 = Clock::now(); if (!t.begun) { take(t); t.begun = true; t.stats.reused = t.at; e.expect(std::span(t.prompt).subspan(t.at)); } e.seat(t.seat); e.margin = t.margin; auto& spent = t.writing ? t.stats.genS : t.stats.promptS; if (t.writing) write(t); else read(t); spent += since(t0);
+        if (t.over) { --begun_; e.margin.reset(); auto& k = talks_[t.seat]; k.hist = std::move(t.hist); k.busy = false; if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } } return !t.over;
+    }
+    /// An answer that will not go on: nothing is kept of its conversation.
+    void drop(Turn& t) { if (t.over) return; if (t.begun) talks_[t.seat] = {}; t.over = true; --begun_; e.margin.reset(); }
 
 private:
-    Pace pace_;
+    using Clock = std::chrono::steady_clock; static double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
     using Snap = std::optional<std::pair<std::vector<u32>, u64>>;
-    std::vector<u32> hist_; std::array<Snap, Model::SNAPS> snaps_; u64 clock_ = 0, steered_ = 0;
+    /// A conversation. `asked`: the length of its last prompt; `used`: when it was last asked for something.
+    struct Talk { std::vector<u32> hist; std::array<Snap, Model::SNAPS> snaps{}; usize asked = 0; u64 used = 0; bool busy = false; };
+    Pace pace_; std::vector<Talk> talks_; usize begun_ = 0; u64 clock_ = 0, steered_ = 0;
+
+    /// Finds the conversation that this prompt goes on with, or room for a new one, and brings the model back to the last place they share.
+    void take(Turn& t) {
+        const std::span<const u32> p(t.prompt); const auto shared = [&](const std::vector<u32>& v) { return static_cast<usize>(std::ranges::mismatch(v, p).in1 - v.begin()); }; const auto whole = [&](const Snap& s) { return s && s->first.size() <= p.size() && shared(s->first) == s->first.size(); };
+        std::optional<usize> seat; usize common = 0; for (usize i = 0; i < talks_.size(); ++i) if (const auto& k = talks_[i]; !k.busy && !k.hist.empty()) if (const usize n = shared(k.hist); n >= k.asked && (!seat || n > common)) { seat = i; common = n; }
+        if (!seat) { // a new one: takes the place of the one that would cost the least to read again, the older the cheaper
+            double least = 0; for (usize i = 0; i < talks_.size(); ++i) if (const auto& k = talks_[i]; !k.busy) { const double cost = static_cast<double>(k.hist.size()) / static_cast<double>(clock_ + 1 - k.used); if (!seat || cost < least) { seat = i; least = cost; } }
+            common = shared(talks_[*seat].hist);
+        }
+        auto& k = talks_[*seat]; t.seat = *seat; e.seat(*seat);
+        if (common == k.hist.size() && common < p.size() && common > 0) t.at = common;
+        else {
+            // the attention caches beyond the divergence are about to be written again: longer snapshots are worth nothing any more
+            for (auto& x : k.snaps) if (x && x->first.size() > common) x.reset();
+            std::optional<std::pair<usize, usize>> best; for (usize i = 0; i < talks_.size(); ++i) for (usize j = 0; j < Model::SNAPS; ++j) if (const auto& x = talks_[i].snaps[j]; whole(x)) if (const usize n = x->first.size(); !best || n > t.at || (n == t.at && i == *seat)) { best = {i, j}; t.at = n; }
+            if (!best) e.reset(); else { const auto [from, j] = *best; if (from != *seat) { e.adopt(from, j, t.at); k.snaps = {}; k.snaps[j] = talks_[from].snaps[j]; } e.snapshot(j, t.at); }
+        }
+        k.hist.clear(); k.asked = p.size() - t.tail; k.used = ++clock_; k.busy = true;
+    }
+    /// Saves the state after the first `n` tokens: in the first place for a start that others may share, else in the oldest one.
+    void keep(Turn& t, usize n) {
+        auto& s = talks_[t.seat].snaps; const usize first = t.start > 0 ? 1 : 0; usize k = n == t.start ? 0 : first; if (n != t.start) for (usize i = first + 1; i < Model::SNAPS; ++i) if ((s[i] ? s[i]->second : 0) < (s[k] ? s[k]->second : 0)) k = i;
+        ++clock_; s[k].reset(); e.snapshot(k, {}); s[k] = {std::vector(t.prompt.begin(), t.prompt.begin() + static_cast<std::ptrdiff_t>(n)), clock_};
+    }
+    void read(Turn& t) {
+        const std::span<const u32> p(t.prompt); const usize end = p.size(), last = end - t.tail;
+        if (t.at < end) {
+            if (between && !between()) { e.reset(); t.over = true; t.stats.stop = "abort"; return; }
+            const usize to = t.at < t.start ? t.start : t.at < last ? last : end, n = std::min(e.batch(), to - t.at); e.step(p.subspan(t.at, n), t.at + n == end); t.at += n;
+            // the end of the prompt is kept: the next turn often removes the reasoning from the history
+            if (t.at == to && (to == last || to == t.start) && to - std::min(to, t.stats.reused) >= 32) keep(t, to); if (t.at < end) return;
+        }
+        if (between) between(); if (!t.thought.lead.empty()) e.step(t.thought.lead, 1); else if (t.stats.reused == end) e.again(); /* the same prompt again */
+        t.next = choose(0, t); t.hist = t.prompt; t.hist.insert(t.hist.end(), t.thought.lead.begin(), t.thought.lead.end()); t.writing = true;
+    }
+    void write(Turn& t) {
+        auto& st = t.stats; const auto stop = [&](std::string_view why) { t.over = true; st.stop = why; };
+        if (t.next == t.eos) return stop("stop"); ++st.gen; if (!t.cb(t.next) || (between && !between())) return stop("abort"); if (st.gen >= t.max) return stop("length");
+        const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 && !e.paced() ? pace_.best(3) : most, t.max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) return stop("length");
+        if (nd == 0) { e.step({&t.next, 1}, 1, t.prof); t.hist.push_back(t.next); t.next = choose(0, t); if (!e.paced()) pace_.add(0, 0, since(c0)); return; }
+        const auto d = e.spec(t.next, nd, t.prof); const usize n = d.size(); usize a = 0; u32 fresh = choose(0, t); while (a < n && fresh == d[a] && fresh != t.eos) { ++a; fresh = choose(a, t); }
+        if (!e.paced()) pace_.add(n, a, since(c0)); e.accept(d, a); t.hist.push_back(t.next); t.hist.insert(t.hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += n; st.accepted += a;
+        for (usize i = 0; i < a && !t.over; ++i) { ++st.gen; if (!t.cb(d[i])) stop("abort"); else if (st.gen >= t.max) stop("length"); } t.next = fresh;
+    }
 
     /// The next token of the text: imposed, or drawn from what the engine gives at position `i`.
-    u32 choose(usize i, const Sampling& s, Rng& r, Said& said) {
-        const auto must = said.forced(); u32 t; if (must) t = *must; else if (s.weighs()) { const auto l = e.logitsOf(i); std::vector<float> w(l.begin(), l.end()); said.weigh(w); t = sample(w, s, r); } else t = drawn(i, s, r); said.add(t); return t;
+    u32 choose(usize i, Turn& x) {
+        const auto& s = x.sampling; const auto must = x.said.forced(); u32 t; if (must) t = *must; else if (s.weighs()) { const auto l = e.logitsOf(i); std::vector<float> w(l.begin(), l.end()); x.said.weigh(w); t = sample(w, s, x.rng); } else t = drawn(i, s, x.rng); x.said.add(t); return t;
     }
     u32 drawn(usize i, const Sampling& s, Rng& r) {
         if (!e.filtered()) return sample(e.logitsOf(i), s, r);

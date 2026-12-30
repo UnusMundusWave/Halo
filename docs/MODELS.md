@@ -32,13 +32,16 @@ Qwen4 35B-A3B has the architecture of Qwen3.8 with other sizes, and some of its 
 | Qwen3.8 Flash Next, smaller, 1 of 2 | [Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF/resolve/ce215a14b122365549de2d69c5ea480ff32233d6/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf) | 55.1 GB | `40f369eca301ec6ea318dbb671b3132c26a2f0b89aa5458a7051b33215ee296c` |
 | Qwen3.8 Flash Next, smaller, 2 of 2 | [Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF/resolve/ce215a14b122365549de2d69c5ea480ff32233d6/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf) | 28.8 GB | `316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113` |
 | Its draft layer | [mtp-q2_0.gguf](https://huggingface.co/SC117/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-GGUF/resolve/ce215a14b122365549de2d69c5ea480ff32233d6/mtp-q2_0.gguf) | 0.9 GB | `a22206a4d74eafbf31063a84610292535fb3b49af9a339963817fd04aed81e4d` |
+| Its image part | [mmproj-Qwen3.8-Flash-Next-BF16.gguf](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF/resolve/9f47b00b7e93105076cd26ec6bb67c5c2db96d04/mmproj-Qwen3.8-Flash-Next-BF16.gguf) | 0.9 GB | `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0` |
 | NemoChonk Nano 95B | [NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/5b23cecc099385045e5a93341377e3996b42a536/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf) | 59.9 GB | `52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115` |
+| Its image part | [mmproj-NemoChonk-Nano-95B-A7B-Uncensored-BF16.gguf](https://huggingface.co/Orion-zhen/NemoChonk-Nano-95B-A7B-Uncensored-Gufo-GGUF/resolve/9e0c3af65bbdef2b973b422236d6d710804a6099/mmproj-NemoChonk-Nano-95B-A7B-Uncensored-BF16.gguf) | 3.4 GB | `8974004dca37ee3948073432eaa17d0f8881b3b2d22122b78ead9b067f5c9ee6` |
 
 These are the files Halo was tested with; each link points to that exact version. To check one: `certutil -hashfile <file> SHA256`.
 
 - GPT-2 also needs `config.json`, `vocab.json` and `merges.txt` from the same page, then `python tools/gpt2_gguf.py <folder> gpt2.gguf`.
 - Qwen3.8: keep the parts of one version in one folder, and give the first one to `--model`. Both versions were edited so that they do not refuse. The smaller one takes about 57 GB of the memory of the GPU.
 - Qwen3.8 can write with drafts: its draft layer is a file of its own, given with `--draft layer.gguf`. `--mtp n` sets how many drafts it may write per step (0 to 4); the text is the same with and without them.
+- Qwen3.8 and NemoChonk Nano read images with their image part, a file of its own given with `--mmproj`: see [the API](API.md). It takes about 1.2 GB more for Qwen3.8 and 3.7 GB for Nano. `halo-mistral image --mmproj file.gguf --file photo.jpg` tries it alone.
 - NemoChonk Nano: the page now offers a later version, in two files. It was not tested.
 - Each model has its own licence: read it on its page.
 

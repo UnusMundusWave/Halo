@@ -14,6 +14,7 @@ module;
 export module halo.model;
 export import halo.probe;
 import halo.util;
+import halo.picture;
 
 export namespace halo {
 
@@ -58,12 +59,19 @@ public:
     virtual std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) = 0;
     /// All that the next steps will read.
     virtual void expect(std::span<const u32>) {}
+    /// For a model that sees: what turns an image into tokens. The tokens read must come from it, and the images stay held until they are read. Null: it reads text only.
+    virtual Album* album() { return nullptr; }
     /// The logits of the last token read, once more.
     virtual std::span<const float> again() = 0;
     /// Whole logits of position `i` of the last call.
     virtual std::span<const float> logitsOf(usize i) const = 0;
     /// Saves the state in a slot, right after `step`; or, with `restore` = position, brings it back.
     virtual void snapshot(usize k, std::optional<usize> restore) = 0;
+    /// Conversations kept side by side. `seat` says which one the next calls are about; the others stay as they are.
+    virtual usize seats() const { return 1; }
+    virtual void seat(usize) {}
+    /// Copies here the snapshot `k` of another conversation, taken after `n` tokens, with all that goes with it.
+    virtual void adopt(usize, usize, usize) { fail("this model keeps one conversation"); }
 
     // --- drafts and filter: a model without them keeps these answers
     virtual usize drafts() const { return 0; }

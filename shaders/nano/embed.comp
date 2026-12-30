@@ -4,9 +4,10 @@
 #include "c.glsl"
 layout(constant_id = 1) const uint Q8 = 0;
 layout(buffer_reference, scalar, buffer_reference_align = 2) readonly buffer Half { uint16_t v[]; };
-layout(push_constant, scalar) uniform P { U ids; U tab; F y; } p;
+layout(push_constant, scalar) uniform P { U ids; U tab; F y; F shown; } p; // an id with its high bit: a row of `shown`
 void main() {
     uint t = gl_WorkGroupID.x, r = p.ids.v[t];
+    if (r >= 0x80000000u) { const uint from = (r & 0x7FFFFFFFu) * 3072; for (uint c = LANE; c < 3072; c += 64) p.y.v[t * 3072 + c] = p.shown.v[from + c]; return; }
     for (uint c = LANE; c < 1536; c += 64) {
         vec2 x;
         if (Q8 != 0) { const uint b = r * 1632 + c / 16 * 17; const int w = int(uint(Half(p.tab).v[b + 1 + c % 16])); x = vec2((w << 24) >> 24, (w << 16) >> 24) * unpackHalf2x16(uint(Half(p.tab).v[b])).x; }

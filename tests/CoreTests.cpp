@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -31,9 +32,12 @@ import halo.jinja;
 import halo.tokenizer;
 import halo.quant;
 import halo.nano;
+import halo.chat;
 import halo.session;
 import halo.host;
 import halo.ask;
+import halo.picture;
+import halo.sight;
 import halo.server;
 import halo.source;
 import halo.sense;
@@ -91,6 +95,34 @@ const Scenario utf8{"UTF-8 pieces", [] {
     });
 }};
 
+const Scenario address{"The address of a request", [] {
+    given("addresses with and without options", [] {
+        then("only the path counts", [] { expect(route("/v1/messages?beta=true") == "/v1/messages" && route("/v1/messages") == "/v1/messages" && route("/?a=b?c") == "/", "what follows the question mark is left out"); });
+    });
+}};
+
+const Scenario tagged{"Tool calls written with tags", [] {
+    const Json offered = parseJson(R"([{"type":"function","function":{"name":"Edit","parameters":{"type":"object","properties":{"path":{"type":"string"},"text":{"type":"string"},"line":{"type":"integer"},"all":{"type":"boolean"},"tags":{"type":"array"}}}}}])");
+    given("a call with one value of each kind", [&] {
+        const auto c = taggedCall("\n<function=Edit>\n<parameter=path>\na.txt\n</parameter>\n<parameter=text>\n12\n\n</parameter>\n<parameter=line>\n7\n</parameter>\n<parameter=all>\ntrue\n</parameter>\n<parameter=tags>\n[\"x\"]\n</parameter>\n</function>\n", offered);
+        then("texts stay texts, the others take the type of the tool", [&] { expect(c && c->first == "Edit", "name"); expect(c && c->second == dump(parseJson(R"({"path":"a.txt","text":"12\n","line":7,"all":true,"tags":["x"]})")), "arguments"); });
+    });
+    given("a value that holds the marks of the calls", [&] {
+        const auto c = taggedCall("<function=Edit>\n<parameter=text>\nend with </parameter> here\n</parameter>\n</function>", offered);
+        then("it is kept whole", [&] { expect(c && *parseJson(c->second)["text"].str() == "end with </parameter> here", "value"); });
+    });
+    given("an answer, then two calls, each between its marks", [&] {
+        struct Few { Signs signs{THINK, THINK_END, 36, Signs::NONE, 37}; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t;
+        t.said[100] = "I look."; t.said[101] = "\n<function=Edit>\n<parameter=line>\n"; t.said[102] = "3\n</parameter>\n</function>\n"; t.said[103] = "\n"; Split s; s.offered = offered; for (const u32 i : {100u, 36u, 101u, 102u, 37u, 103u, 36u, 101u, 102u}) s.push(t, i); s.finish();
+        then("the text and the calls are told apart, and the last call counts without its mark", [&] { expect(s.text == "I look.", "text"); expect(s.calls.size() == 2 && s.name(1) == "Edit" && s.calls[1].second == s.calls[0].second && *parseJson(s.calls[0].second)["line"].natural() == 3, "calls"); });
+        Split cut; cut.offered = offered; for (const u32 i : {36u, 101u}) cut.push(t, i); cut.finish(); then("a call cut in its middle is not a call", [&] { expect(cut.calls.empty() && cut.text.empty(), "nothing"); });
+    });
+    given("a past call whose arguments came as text", [&] {
+        const auto m = withObjects(parseJson(R"([{"role":"assistant","tool_calls":[{"function":{"name":"Edit","arguments":"{\"line\":3}"}},{"function":{"name":"Edit","arguments":""}}]}])"));
+        then("the template receives an object", [&] { const auto& calls = (*m.array())[0]["tool_calls"]; expect(*(*calls.array())[0]["function"]["arguments"]["line"].natural() == 3 && (*calls.array())[1]["function"]["arguments"].object(), "objects"); });
+    });
+}};
+
 const Scenario requests{"Requests to the API", [] {
     const std::string hello = R"("messages":[{"role":"user","content":"Hello"}])"; const auto openai = [&](const std::string& more, const Defaults& d = {}) { return askOpenAi(parseJson("{" + hello + more + "}"), d); }; const auto anthropic = [&](const std::string& more, const Defaults& d = {}) { return askAnthropic(parseJson("{" + hello + more + "}"), d); };
     given("requests that say how much to think", [&] {
@@ -113,12 +145,108 @@ const Scenario requests{"Requests to the API", [] {
         then("a value out of reason is refused, and so is a request without a message", [&] { expect(throws([&] { openai(R"(,"top_p":2)"); }) && throws([&] { openai(R"(,"repeat_penalty":0)"); }) && throws([&] { openai(R"(,"stop":[1])"); }), "values"); expect(throws([] { askOpenAi(parseJson("{}"), {}); }) && throws([] { askAnthropic(parseJson(R"({"messages":[]})"), {}); }), "messages"); });
     });
     given("an Anthropic conversation with a tool", [&] {
-        const auto j = Json(fromAnthropic(parseJson(R"({"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"weather","description":"d","input_schema":{"type":"object"}}],
-            "messages":[{"role":"user","content":"Paris?"},{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":""},{"type":"text","text":"I look."},{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"12 C"}]},{"type":"text","text":"So?"}]}]})")));
-        then("the template receives the same one, without the old reasoning", [&] {
-            const auto& m = *j["messages"].array(); expect(m.size() == 5, "five messages"); expect(*m[0]["role"].str() == "system" && *m[0]["content"].str() == "Be brief.", "system"); expect(*m[2]["content"].str() == "I look." && *(*m[2]["tool_calls"].array())[0]["function"]["arguments"].str() == R"({"city":"Paris"})", "the call");
+        std::vector<std::shared_ptr<Picture>> none; const auto j = Json(fromAnthropic(parseJson(R"({"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"weather","description":"d","input_schema":{"type":"object"}}],
+            "messages":[{"role":"user","content":"Paris?"},{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":""},{"type":"text","text":"I look."},{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"12 C"}]},{"type":"text","text":"So?"}]}]})"), nullptr, none));
+        then("the template receives the same one, with the old reasoning on its own", [&] {
+            const auto& m = *j["messages"].array(); expect(m.size() == 5, "five messages"); expect(*m[0]["role"].str() == "system" && *m[0]["content"].str() == "Be brief.", "system"); expect(*m[2]["content"].str() == "I look." && *(*m[2]["tool_calls"].array())[0]["function"]["arguments"].str() == R"({"city":"Paris"})", "the call"); expect(*m[2]["reasoning_content"].str() == "hm" && !m[0]["reasoning_content"].str(), "the reasoning");
             expect(*m[3]["role"].str() == "tool" && *m[3]["tool_call_id"].str() == "t1" && *m[3]["content"].str() == "12 C", "its result"); expect(*m[4]["role"].str() == "user" && *m[4]["content"].str() == "So?", "the question"); expect(*(*j["tools"].array())[0]["function"]["name"].str() == "weather", "the tool");
         });
+    });
+}};
+
+/// Four pixels by two, some of them transparent; and a photo, red then blue, taken with the camera on its side.
+const std::string DRAWING = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAIElEQVR42gXBoQEAIBAAITR+t7qrk58gkijYizfnKsIHvbcJuauve3YAAAAASUVORK5CYII=", PHOTO = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAAIABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABUBAQEAAAAAAAAAAAAAAAAAAAYE/9oADAMBAAIQAxAAAAEMaIK4v//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAQUCP//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8BP//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8BP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEABj8CP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8hP//aAAwDAQACAAMAAAAQb//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8QP//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8QP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8QP//Z";
+const Scenario images{"Images in a request", [] {
+#ifdef _WIN32
+    given("a drawing with transparent parts, and a photo held on its side", [&] {
+        const auto d = decodeImage(fromBase64(DRAWING)), p = decodeImage(fromBase64(PHOTO)); const auto at = [](const Image& a, usize x, usize y) { const u8* c = &a.rgb[(y * a.wide + x) * 3]; return std::array<int, 3>{c[0], c[1], c[2]}; };
+        then("the drawing lies on white", [&] { expect(d.wide == 4 && d.high == 2 && at(d, 0, 0) == std::array{255, 0, 0} && at(d, 3, 0) == std::array{255, 255, 255} && at(d, 0, 1) == std::array{127, 127, 127} && at(d, 1, 1) == std::array{10, 20, 30} && at(d, 3, 1) == std::array{255, 255, 255}, "pixels"); });
+        then("the photo stands upright", [&] { expect(p.wide == 8 && p.high == 16 && at(p, 4, 2)[0] > 200 && at(p, 4, 2)[2] < 60 && at(p, 4, 13)[2] > 200 && at(p, 4, 13)[0] < 60, "red above blue"); });
+        then("anything else is refused", [&] { expect(throws([] { decodeImage(fromBase64("R0lGODlhAQABAAAAACw=")); }) && throws([] { auto b = fromBase64(PHOTO); b.resize(40); decodeImage(b); }) && throws([] { fromBase64("not base64!"); }), "a GIF, a cut file, a text"); });
+    });
+    given("a model that sees", [&] {
+        Album album({7, [](usize w, usize h) { const auto [a, b] = qwenSize(w, h, 1024); return std::pair{b / 32, a / 32}; }}), rows({7, [](usize, usize) { return std::pair<usize, usize>{2, 3}; }, 8, 9}); const auto drawing = album.open(fromBase64(DRAWING)), photo = album.open(fromBase64(PHOTO)); const auto data = [](const char* kind, const std::string& b) { return std::format("data:image/{};base64,{}", kind, b); };
+        then("the same file gives the same tokens, another one shares none", [&] { expect(album.open(fromBase64(DRAWING))->tokens == drawing->tokens && drawing->tokens.front() != photo->tokens.front() && isPicture(drawing->tokens.front()) && drawing->tokens.size() == drawing->rows * drawing->cols && album.shape(photo->tokens.back()) == std::pair{photo->rows, photo->cols}, "tokens"); });
+        then("a model that wants a token after each row gets it", [&] { const auto v = rows.open(fromBase64(DRAWING))->tokens; expect(v.size() == 8 && v[3] == 8 && v[7] == 9 && isPicture(v[2]) && isPicture(v[4]) && v[4] == v[2] + 1, "two rows of three"); });
+        then("both formats put the images where they were", [&] {
+            const auto a = askOpenAi(parseJson(std::format(R"({{"messages":[{{"role":"user","content":[{{"type":"text","text":"What is it?"}},{{"type":"image_url","image_url":{{"url":"{}"}}}},{{"type":"image_url","image_url":{{"url":"{}"}}}}]}}]}})", data("png", DRAWING), data("jpeg", PHOTO))), {}, &album);
+            const auto& c = *(*a.chat["messages"].array())[0]["content"].array(); expect(a.pictures.size() == 2 && a.pictures[0] == drawing && a.pictures[1] == photo && c.size() == 3 && *c[0]["text"].str() == "What is it?" && *c[1]["type"].str() == "image" && !c[1]["image_url"].object(), "OpenAI");
+            const auto b = askAnthropic(parseJson(std::format(R"({{"messages":[{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t","content":[{{"type":"text","text":"the file"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{}"}}}}]}}]}}]}})", DRAWING)), {}, &album);
+            const auto& m = *b.chat["messages"].array(); expect(m.size() == 1 && *m[0]["role"].str() == "tool" && b.pictures.size() == 1 && m[0]["content"].array()->size() == 2 && *(*m[0]["content"].array())[1]["type"].str() == "image", "Anthropic, in the result of a tool");
+        });
+        then("each mark becomes its image, and a text cannot make one up", [&] {
+            const auto v = withPictures({1, 7, 2, 7, 3}, 7, {drawing, photo}); expect(v.size() == 3 + drawing->tokens.size() + photo->tokens.size() && v[1] == drawing->tokens[0] && v[2 + drawing->tokens.size()] == photo->tokens[0], "in order"); expect(throws([&] { withPictures({1, 7, 7}, 7, {drawing}); }) && throws([&] { withPictures({1}, 7, {drawing}); }), "as many marks as images");
+            const auto j = without(parseJson(R"({"messages":[{"content":"a <mark> b","n":[{"text":"<mark><mark>"}]}]})"), "<mark>"); expect(!dump(j).contains("<mark>") && *(*j["messages"].array())[0]["content"].str() == "a (image) b", "the text of a user");
+        });
+        then("an address on the network and a file that is not an image are refused", [&] { for (const auto& u : {std::string("https://example.com/a.png"), data("png", "AAAA")}) expect(throws([&] { askOpenAi(parseJson(std::format(R"({{"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"{}"}}}}]}}]}})", u)), {}, &album); }), u); });
+    });
+#endif
+    given("a model that only reads text", [&] {
+        const std::string m = R"("messages":[{"role":"user","content":[{"type":"text","text":"Look"},)";
+        then("the OpenAI format refuses the image, the Anthropic one tells the model", [&] {
+            expect(throws([&] { askOpenAi(parseJson("{" + m + R"({"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]})"), {}); }), "refused"); const auto a = askAnthropic(parseJson("{" + m + R"({"type":"image","source":{"type":"base64","data":"AAAA"}}]}]})"), {});
+            expect(a.pictures.empty() && *(*a.chat["messages"].array())[0]["content"].str() == "Look\n[an image, which this engine does not read]", "a note");
+        });
+    });
+    given("sizes of images", [&] {
+        then("the sides are multiples of 32 and the shape is kept", [&] { expect(qwenSize(960, 1280, 2048) == std::pair<usize, usize>{960, 1280} && qwenSize(1920, 1080, 2048) == std::pair<usize, usize>{1920, 1088} && qwenSize(4000, 3000, 2048) == std::pair<usize, usize>{1664, 1248} && qwenSize(100, 50, 2048) == std::pair<usize, usize>{384, 192} && throws([] { qwenSize(3000, 10, 2048); }), "sizes"); });
+        then("an even image stays even", [&] { Image a{50, 70, std::vector<u8>(50 * 70 * 3, 200)}; for (const auto& [w, h] : {std::pair<usize, usize>{96, 128}, {32, 32}}) { const auto b = qwenResized(a, w, h); expect(b.wide == w && b.high == h && std::ranges::all_of(b.rgb, [](u8 x) { return x == 200; }), "the same grey"); } });
+    });
+}};
+
+/// A model whose next word depends on every word it has read, in order. Its cache is written by position, as that of an attention, and its state is what a recurrent part would keep: both must tell the same story.
+struct Rooms final : Model {
+    struct Room { std::vector<u32> cache = std::vector<u32>(512); u64 state = 1; usize pos = 0; std::array<u64, SNAPS> kept{}; };
+    Plan p; std::vector<Room> rooms; usize at = 0, read = 0; bool sound = true; std::array<float, 64> y{};
+    explicit Rooms(usize n) : rooms(n) { p.words = 64; p.blocks = 1; }
+    static u64 mix(u64 s, u32 t) { return (s ^ t) * 0x100000001B3ull + 7; }
+    u64 told() const { u64 s = 1; for (usize i = 0; i < pos; ++i) s = mix(s, rooms[at].cache[i]); return s; }
+    const Plan& plan() const override { return p; } usize context() const override { return 512; } usize batch() const override { return 32; } usize seats() const override { return rooms.size(); }
+    void seat(usize k) override { rooms[at].pos = pos; at = k; pos = rooms[k].pos; }
+    void reset() override { pos = 0; rooms[at].state = 1; }
+    void snapshot(usize k, std::optional<usize> back) override { auto& r = rooms[at]; if (back) { pos = *back; r.state = r.kept[k]; } else r.kept[k] = r.state; }
+    void adopt(usize from, usize k, usize n) override { std::copy_n(rooms[from].cache.begin(), n, rooms[at].cache.begin()); rooms[at].kept[k] = rooms[from].kept[k]; }
+    std::span<const float> step(std::span<const u32> t, usize, Profile*) override { auto& r = rooms[at]; for (const u32 x : t) { r.cache[pos++] = x; r.state = mix(r.state, x); } read += t.size(); sound &= told() == r.state; return again(); }
+    std::span<const float> again() override { y.fill(0); y[1 + (rooms[at].state >> 7) % 63] = 9; return y; } std::span<const float> logitsOf(usize) const override { return y; }
+    void look(const ProbeLevels&) override {} bool frame(Frame&) override { return false; } std::string device() const override { return "none"; } std::vector<float> wordVector(u32) const override { return {}; }
+};
+std::vector<u32> words(u32 seed, usize n) { std::mt19937 r(seed); std::vector<u32> v(n); for (u32& x : v) x = 1 + r() % 63; return v; }
+std::vector<u32> joined(std::vector<u32> a, const std::vector<u32>& b) { a.insert(a.end(), b.begin(), b.end()); return a; }
+/// What a model that keeps a single conversation, and has read nothing else, answers.
+std::vector<u32> alone(const std::vector<u32>& prompt, usize n) { Rooms m(1); Session s(m, 0); std::vector<u32> o; s.run(prompt, n, {}, 0, nullptr, [&](u32 t) { o.push_back(t); return true; }); return o; }
+
+const Scenario rooms{"Several conversations side by side", [] {
+    struct Agent { std::vector<u32> text, said; Stats last; };
+    const auto turn = [](Session& s, Agent& a, const std::vector<u32>& more, usize n, usize start = 0) { a.text = joined(a.text, more); const auto good = alone(a.text, n); a.said.clear(); auto t = s.begin(a.text, n, {}, 0, nullptr, [&](u32 w) { a.said.push_back(w); return true; }, {}, start); while (s.go(*t)) {} a.last = t->stats; a.text = joined(a.text, a.said); return a.said == good; };
+    given("three agents that speak one after the other", [&] {
+        Rooms m(3); Session s(m, 0); std::array<Agent, 3> a; bool same = true, kept = true; for (u32 k = 0; k < 4; ++k) for (u32 i = 0; i < 3; ++i) { const usize before = a[i].text.size(); same &= turn(s, a[i], words(10 * k + i, k ? 9 : 70), 6); if (k) kept &= a[i].last.reused == before - 1; }
+        then("each one is answered as if it were alone", [&] { expect(same && m.sound, "the same words"); }); then("nothing but its new words is read", [&] { expect(kept, "all the rest is reused, but the last word written, which was not read yet"); });
+    });
+    given("one agent more than there are places", [&] {
+        Rooms m(2); Session s(m, 0); Agent big, small, other; bool same = turn(s, big, words(1, 300), 4); same &= turn(s, small, words(2, 40), 4); same &= turn(s, other, words(3, 40), 4); same &= turn(s, big, words(4, 5), 4);
+        then("the shortest conversation leaves its place, not the longest", [&] { expect(same && m.sound, "the same words"); expect(big.last.reused == 303, std::format("{} reused", big.last.reused)); });
+    });
+    given("agents that begin with the same instructions", [&] {
+        Rooms m(3); Session s(m, 0); const auto common = words(5, 120); std::array<Agent, 3> a; bool same = true; for (u32 i = 0; i < 3; ++i) same &= turn(s, a[i], joined(common, words(20 + i, 50)), 5, 120); const auto first = a[0].last, second = a[1].last, third = a[2].last; same &= turn(s, a[0], words(30, 7), 5, 120);
+        then("they are read once, and each agent goes on by itself", [&] { expect(same && m.sound, "the same words"); expect(first.reused == 0 && second.reused == 120 && third.reused == 120, std::format("{}, {}, {}", first.reused, second.reused, third.reused)); expect(a[0].last.reused == 174, std::format("{} reused by the first", a[0].last.reused)); });
+    });
+    given("a reasoning that the next turn leaves out", [&] {
+        Rooms m(2); Session s(m, 0); Thought th; th.open = 60; th.close = 61; th.begun = true; const auto asked = joined(words(6, 100), {60}); std::vector<u32> said; s.run(asked, 8, {}, 0, nullptr, [&](u32 t) { said.push_back(t); return true; }, th); const auto next = joined(joined(words(6, 100), {61, 5, 6}), words(7, 20)); std::vector<u32> o; const auto st = s.run(next, 8, {}, 0, nullptr, [&](u32 t) { o.push_back(t); return true; });
+        then("the prompt is reused up to it", [&] { expect(st.reused == 100, std::format("{} reused", st.reused)); expect(o == alone(next, 8) && m.sound, "the same words"); });
+    });
+    given("answers under way at the same time", [&] {
+        Rooms m(3); Session s(m, 0); std::array<std::vector<u32>, 3> prompts{words(8, 90), words(9, 33), words(10, 150)}, said; std::vector<std::unique_ptr<Session::Turn>> t; for (usize i = 0; i < 3; ++i) t.push_back(s.begin(prompts[i], 12, {}, 0, nullptr, [&said, i](u32 w) { said[i].push_back(w); return true; }));
+        const bool full = throws([&] { s.begin(words(11, 5), 3, {}, 0, nullptr, [](u32) { return true; }); }); for (bool on = true; on;) { on = false; for (auto& x : t) on |= s.go(*x); }
+        then("they do not disturb each other", [&] { bool same = m.sound; for (usize i = 0; i < 3; ++i) same &= said[i] == alone(prompts[i], 12); expect(same, "the same words"); }); then("there is no room for a fourth one", [&] { expect(full, "refused"); });
+    });
+    given("three agents of the same kind that start together on a server", [&] {
+        Rooms* m = nullptr; Host host([&m] { auto r = std::make_unique<Rooms>(3); m = r.get(); return r; }, 0); host.ready(); const auto common = words(5, 120); std::array<std::vector<u32>, 3> told; std::atomic<usize> over = 0, reused = 0; host.soon([&](Model&) { while (host.waiting() < 3) std::this_thread::yield(); });
+        for (u32 i = 0; i < 3; ++i) { Job j; j.prompt = joined(common, words(50 + i, 40)); j.start = 120; j.max = 10; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats& st, const std::string&) { reused += st.reused; ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 3; }); then("their instructions are read once", [&] { bool same = ended && m->sound; for (u32 i = 0; i < 3; ++i) same &= told[i] == alone(joined(common, words(50 + i, 40)), 10); expect(same, "the same words"); expect(reused == 240, std::format("{} reused", reused.load())); });
+    });
+    given("a server with two places and four requests", [&] {
+        Host host([] { return std::make_unique<Rooms>(2); }, 0); host.ready(); std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0; for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = words(40 + i, 60); j.max = 20; j.sampling.temp = 0; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 4; }); then("all of them are answered", [&] { bool same = ended; for (u32 i = 0; i < 4; ++i) same &= told[i] == alone(words(40 + i, 60), 20); expect(same, "the same words"); expect(host.waiting() == 0, "nothing left"); });
     });
 }};
 

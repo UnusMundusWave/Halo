@@ -2,6 +2,7 @@
 #
 # Halo — reference_qwen4exp: what the code published with the architecture (transformers, qwen4_exp) finds with the weights of a GGUF file.
 # One block in memory at a time, and only the experts called. Writes <out>.json and <out>.f32, read by `halo-mistral match`.
+# A text may show images: "seen", one entry each, [rows, tokens in a row, file.f32 written by `halo-mistral image --out`], in place of the marks that "ids" repeats.
 #   python tools/reference_qwen4exp.py <first part.gguf> <texts.json: [{"text", "ids"}]> <out> [first blocks only, 0 for all] [experts chosen by Halo]
 import json, os, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -62,10 +63,19 @@ def block(i):
     missing, extra = layer.load_state_dict(w, strict=False, assign=True); assert not extra and all("ple_embedding" in k for k in missing), (missing, extra); return layer.eval()
 
 
+def shown(t, e):
+    """The words of a text with its images among them, and the place of each token: rank, row and column."""
+    place, now, i = [], 0, 0; images = iter(t.get("seen", []))
+    while i < len(t["ids"]):
+        if t["ids"][i] != m["ple.image_token_id"]: place.append([now] * 3); now += 1; i += 1; continue
+        rows, cols, file = next(images); n = rows * cols; e[0, i:i + n] = torch.from_numpy(np.fromfile(file, np.float32).reshape(n, -1)); place += [[now, now + r, now + k] for r in range(rows) for k in range(cols)]; now += max(rows, cols); i += n
+    return e, torch.tensor(place).T[:, None]
+
+
 all_ = json.load(open(texts, encoding="utf8")); rope = q.Qwen4ExpTextRotaryEmbedding(c); head = q.Qwen4ExpTextGatedResidual(c, use_combine=False); head.load_state_dict(hyper("output_hc")); x, given, states, seen, routed = [], [], [[] for _ in all_], [None] * len(all_), [[] for _ in all_]
 for t in all_:
-    ids = torch.tensor([t["ids"]]); e = T("token_embd.weight", t["ids"])[None]; n = ids.shape[1]; common = {"config": c, "inputs_embeds": e, "attention_mask": None, "cache": None}
-    x.append(e.repeat(1, 1, c.hc_count)); given.append({"position_embeddings": rope(e, torch.arange(n).view(1, 1, -1).expand(3, 1, -1)), "attention_mask": q.create_compression_mask(**common), "conv_mask": q.create_recurrent_attention_mask(**common), "ple_input_ids": ids})
+    ids = torch.tensor([t["ids"]]); e, place = shown(t, T("token_embd.weight", t["ids"])[None]); common = {"config": c, "inputs_embeds": e, "attention_mask": None, "cache": None}
+    x.append(e.repeat(1, 1, c.hc_count)); given.append({"position_embeddings": rope(e, place), "attention_mask": q.create_compression_mask(**common), "conv_mask": q.create_recurrent_attention_mask(**common), "ple_input_ids": ids})
 
 
 LAST = 256  # of a long text, only the last words are predicted

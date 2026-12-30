@@ -21,15 +21,16 @@ import halo.qwen;
 export namespace halo {
 
 /// What is asked of a model when it is opened; each one keeps what it has a use for.
-struct Wanted { usize context = 32768, batch = 2048, layers = ~usize{0}; bool exact = false, head = true, drafts = true; std::string draft = {}; };
+struct Wanted { usize context = 32768, batch = 2048, layers = ~usize{0}; bool exact = false, head = true, drafts = true; std::string draft = {}; usize seats = 1; std::string eyes = {}; usize squares = 0; };
 using Progress = std::function<void(usize done, usize total)>;
 
 inline std::unique_ptr<Model> openModel(Gguf g, const Wanted& w, const Progress& progress) {
     const auto name = g.text("general.architecture");
+    ensure(w.eyes.empty() || name == "qwen4exp" || name == "nemochonk", "--mmproj: only Qwen3.8 Flash Next and NemoChonk Nano read images here");
     if (name == "gpt2") return std::make_unique<Gpt2>(g, w.context);
-    if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, w.batch, w.layers, w.drafts ? w.draft : "", w.exact}, progress);
+    if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, w.batch, w.layers, w.drafts ? w.draft : "", w.exact, w.seats, w.eyes, w.squares}, progress);
     ensure(name == "nemochonk", "Halo has no code for the architecture “{}”: gpt2, nemochonk or qwen4exp expected", name);
-    return std::make_unique<Nano>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts}, progress);
+    return std::make_unique<Nano>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts, .eyes = w.eyes, .squares = w.squares}, progress);
 }
 /// Width of the state and size of the vocabulary: known before anything is loaded.
 struct Size { usize width, words; };

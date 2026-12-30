@@ -1,0 +1,14 @@
+#version 460
+// Author: UnusMundusWave
+// A vector at unit spread, around its mean or around zero, then its gain, and its offset if there is one; in half precision.
+#include "c.glsl"
+layout(constant_id = 0) const uint W = 1152;
+layout(constant_id = 1) const uint MEAN = 1; // around its mean, with an offset
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 x; V4 gain; V4 off; W2O o; float eps; } p;
+void main() {
+    const uint Q = W / 4, t = gl_WorkGroupID.x * Q; float m = 0, s = 0;
+    if (MEAN == 1) { for (uint i = LANE; i < Q; i += 64) m += dot(p.x.v[t + i], vec4(1)); m = subgroupAdd(m) / W; }
+    for (uint i = LANE; i < Q; i += 64) { const vec4 d = p.x.v[t + i] - m; s += dot(d, d); } s = inversesqrt(subgroupAdd(s) / W + p.eps);
+    for (uint i = LANE; i < Q; i += 64) { vec4 v = (p.x.v[t + i] - m) * s * p.gain.v[i]; if (MEAN == 1) v += p.off.v[i]; p.o.v[t + i] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw)); }
+}
