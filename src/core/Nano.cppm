@@ -67,7 +67,7 @@ struct Mtp { Mat eh; Buf ne, nh, norm; Mat qkv, small, wo; Mqa mix; Buf fnorm; M
 struct Sieve { Mat m; Buf err; float nmax = 0; Buf app, list, val; };
 struct Sign { Buf bits, scale, places, list, val; static constexpr u32 FOUND = 2048; };
 struct Lane { usize seat = 0, pos = 0, slot = 0, from = 0, size = 0; };
-struct Feed { u64 ids = 0, h = 0; Lane lane; };
+struct Intake { u64 ids = 0, h = 0; Lane lane; };
 struct Tmp { Buf pa, pm, emb, st, xa, xm, xf, y, sm, conv, o, on, ua, h, us, ur, g, lat, ids, w, tiles, sorted, ind, eh, ed, lo, qin, iq, score, sel, logits, hid, hsnap, tok, ctok, e2, cat, mx, mr, mh, dl; };
 
 struct Pipes {
@@ -421,10 +421,10 @@ private:
         const bool aside = row_ != 0 && !std::ranges::contains(seats, seat_); if (aside) ph.push_back({copy(tmp_.hid.addr, of(hold_, seat_), ROWS * D)});
         for (usize j = 0; j < seats.size(); ++j) { const u32 w = tokens[j]; const usize to = shared_[j].from; if (mtp_) tmp_.tok.write(to * 4, bytesOf(std::span(&w, 1))); else tmp_.emb.write(row(to), bytesOf(g.rows(g.t("token_embd.weight"), w, 1))); }
         if (mtp_) {
-            for (const auto& l : shared_) if (auto& p = kept_[l.seat]; l.size == 1 && p.row != 0) { const usize a = p.owed.size(); if (a > 0) { const Feed f{tmp_.ctok.addr + used * 4, home(l.seat) + row(p.row), {l.seat, p.pos - 1 - a, 0, 0, a}}; tmp_.ctok.write(used * 4, bytesOf(p.owed)); used += a; mtpKeys(ph, a, {&f, 1}); } ph.push_back({copy(home(l.seat) + row(p.row + a), home(l.seat), D)}); p.row = 0; p.owed.clear(); }
+            for (const auto& l : shared_) if (auto& p = kept_[l.seat]; l.size == 1 && p.row != 0) { const usize a = p.owed.size(); if (a > 0) { const Intake f{tmp_.ctok.addr + used * 4, home(l.seat) + row(p.row), {l.seat, p.pos - 1 - a, 0, 0, a}}; tmp_.ctok.write(used * 4, bytesOf(p.owed)); used += a; mtpKeys(ph, a, {&f, 1}); } ph.push_back({copy(home(l.seat) + row(p.row + a), home(l.seat), D)}); p.row = 0; p.owed.clear(); }
             draftAll(ph, used, home); labels_.assign(ph.size(), "draft");
         }
-        record(ph, t, t, shared_); std::vector<Feed> late; if (mtp_) for (const auto& l : shared_) if (l.size == 1 && l.pos > 0) late.push_back({tmp_.tok.addr + l.from * 4, home(l.seat), {l.seat, l.pos - 1, 0, late.size(), 1}}); if (!late.empty()) mtpKeys(ph, late.size(), late);
+        record(ph, t, t, shared_); std::vector<Intake> late; if (mtp_) for (const auto& l : shared_) if (l.size == 1 && l.pos > 0) late.push_back({tmp_.tok.addr + l.from * 4, home(l.seat), {l.seat, l.pos - 1, 0, late.size(), 1}}); if (!late.empty()) mtpKeys(ph, late.size(), late);
         Phase out, in; if (aside) in.push_back(copy(of(hold_, seat_), tmp_.hid.addr, ROWS * D)); for (const auto& l : shared_) { const usize to = l.size > 1; out.push_back(copy(tmp_.hid.addr + row(1 + l.from), of(hold_, l.seat) + row(to), l.size * D)); if (l.seat == seat_) in.push_back(copy(of(hold_, l.seat) + row(to), tmp_.hid.addr + row(to), l.size * D)); }
         if (!forgetful) { ph.push_back(std::move(out)); if (!in.empty()) ph.push_back(std::move(in)); } labels_.resize(ph.size(), "mtp"); submit(ph, prof);
         for (const auto& l : shared_) { auto& p = kept_[l.seat]; p.pos += l.size; p.slot = (p.slot + l.size) % 5; } const auto& p = kept_[seat_]; pos = p.pos; slot_ = p.slot; row_ = p.row; owed_ = p.owed;
@@ -459,15 +459,15 @@ private:
     /// Embedding + hidden state -> input of the MTP block -> K, V and indexer key for `t` positions.
     void mtpKeys(Phases& ph, usize t, u64 ids, u64 h, usize mpos) const {
         if (t > PACKET) { for (const auto& [b, n] : packets(t)) mtpKeys(ph, n, ids + b * 4, h + b * D * 4, mpos + b); return; }
-        const Feed one{ids, h, {seat_, mpos, 0, 0, t}}; mtpKeys(ph, t, {&one, 1});
+        const Intake one{ids, h, {seat_, mpos, 0, 0, t}}; mtpKeys(ph, t, {&one, 1});
     }
-    void mtpKeys(Phases& ph, usize t, std::span<const Feed> who) const {
+    void mtpKeys(Phases& ph, usize t, std::span<const Intake> who) const {
         const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto add = [&](Phase&& pre, Phase&& c) { if (!pre.empty()) ph.push_back(std::move(pre)); ph.push_back(std::move(c)); };
         Phase in, cat, kv, first; for (const auto& [ids, h, l] : who) in.push_back(go(pipes_["embed"], Pc().p(ids).p(m.emb.addr).p(b.e2.addr + l.from * D * 4).p(shown_.addr), l.size, 1)); ph.push_back(std::move(in)); for (const auto& [ids, h, l] : who) cat.push_back(go(pipes_["cat"], Pc().p(b.e2.addr + l.from * D * 4).p(h).p(m.ne.addr).p(m.nh.addr).p(b.cat.addr + l.from * 2 * D * 4), l.size, 1)); ph.push_back(std::move(cat));
         { Phase pre; auto c = prod(pre, m.eh, b.cat.addr, 0, b.mx.addr, t, D); add(std::move(pre), std::move(c)); }
         ph.push_back({go(pipes_.sp.at({"mix", 1}), Pc().p(b.mx.addr).p(0).p(0).p(0).p(m.norm.addr).p(b.xa.addr).p(m.moe.norm.addr).p(b.xm.addr).u(8), t, 1)});
         { Phase pre; auto c = prod(pre, m.qkv, b.xa.addr, 0, b.y.addr, t, 21504); c.push_back(mul(m.small, b.xa.addr, b.sm.addr, t, 256, false)); add(std::move(pre), std::move(c)); }
-        for (usize i = 0; i < who.size(); ++i) (std::ranges::any_of(who.first(i), [&](const Feed& f) { return f.lane.seat == who[i].lane.seat; }) ? first : kv).push_back(cache(x, who[i].lane)); if (!first.empty()) ph.push_back(std::move(first)); ph.push_back(std::move(kv));
+        for (usize i = 0; i < who.size(); ++i) (std::ranges::any_of(who.first(i), [&](const Intake& f) { return f.lane.seat == who[i].lane.seat; }) ? first : kv).push_back(cache(x, who[i].lane)); if (!first.empty()) ph.push_back(std::move(first)); ph.push_back(std::move(kv));
     }
     /// One draft token: `t` rows to catch up, of which only the last goes to the head; writes the argmax to `dst`.
     void draft(Phases& ph, usize t, u64 ids, u64 h, usize mpos, u64 dst) const {
@@ -495,10 +495,10 @@ private:
     void draftAll(Phases& ph, usize used, const std::function<u64(usize)>& home) const {
         const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto row = [](usize i) { return i * D * 4; }; std::vector<const Lane*> was;
         for (usize r = 0;; ++r) {
-            std::vector<const Lane*> on; for (const auto& l : shared_) if (l.size > r + 1) on.push_back(&l); if (on.empty()) return; const usize n = on.size(); usize t = n; std::vector<Feed> who; std::vector<Lane> last;
+            std::vector<const Lane*> on; for (const auto& l : shared_) if (l.size > r + 1) on.push_back(&l); if (on.empty()) return; const usize n = on.size(); usize t = n; std::vector<Intake> who; std::vector<Lane> last;
             for (usize i = 0; i < n; ++i) {
                 const auto& l = *on[i]; const auto& p = kept_[l.seat]; const usize a = r ? 0 : p.owed.size(); last.push_back({l.seat, l.pos - 1 + r, 0, i, 1}); who.push_back({b.tok.addr + (l.from + r) * 4, r ? b.mh.addr + row(static_cast<usize>(std::ranges::find(was, on[i]) - was.begin())) : home(l.seat) + row(p.row + a), last.back()}); if (a == 0) continue;
-                b.ctok.write(used * 4, bytesOf(p.owed)); Feed f{b.ctok.addr + used * 4, home(l.seat) + row(p.row), {l.seat, l.pos - 1 - a, 0, t, a}}; used += a; if (t + a <= WORDS) { who.push_back(f); t += a; } else { f.lane.from = 0; mtpKeys(ph, a, {&f, 1}); }
+                b.ctok.write(used * 4, bytesOf(p.owed)); Intake f{b.ctok.addr + used * 4, home(l.seat) + row(p.row), {l.seat, l.pos - 1 - a, 0, t, a}}; used += a; if (t + a <= WORDS) { who.push_back(f); t += a; } else { f.lane.from = 0; mtpKeys(ph, a, {&f, 1}); }
             }
             mtpKeys(ph, t, who); was = on; Phases a(1); auto [chosen, heads] = attend(x, last);
             if (std::ranges::any_of(last, beyond)) { a[0].push_back(go(pipes_["ln"], Pc().p(b.xa.addr).p(x.qn.addr).p(x.qnb.addr).p(b.qin.addr), n, 1)); a.push_back({mul(x.qb, b.qin.addr, b.iq.addr, n, 512, false)}); for (auto& c : chosen) a.push_back(std::move(c)); a.emplace_back(); }
