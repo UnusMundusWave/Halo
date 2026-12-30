@@ -1,0 +1,21 @@
+#version 460
+// Author: UnusMundusWave
+#define LX 32
+#include "c.glsl"
+#include "half.glsl"
+layout(constant_id = 0) const uint HEADS = 32;
+layout(constant_id = 1) const uint KEYS = 2;
+layout(constant_id = 3) const uint SUM = 1;
+layout(constant_id = 2) const uint TURNS = 1;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 y; V4 qn; V4 kn; V4 turn; W2O q; W2O kc; W2O vc; uint pos, ys, rows; } p;
+vec4 of(uint t, uint i) { vec4 v = vec4(0); [[unroll]] for (uint j = 0; j < SUM; j++) v += p.y.v[(t * SUM + j) * (p.ys / 4) + i]; return v; }
+void main() {
+    const uint g = gl_WorkGroupID.x, t = gl_WorkGroupID.y, l = LANE, b = g * 32; vec4 v = of(t, b + l);
+    if (g < HEADS + KEYS) {
+        const bool ask = g < HEADS; const float n = inversesqrt(subgroupAdd(dot(v, v)) / 128 + 1e-5); v *= n * (ask ? p.qn.v[l] : p.kn.v[l]); const uint r = (p.pos + t) * 32;
+        if (TURNS == 1) { const vec4 c = p.turn.v[r + l / 2], s = p.turn.v[r + 16 + l / 2]; const vec2 x = (l & 1) == 0 ? c.xy : c.zw, z = (l & 1) == 0 ? s.xy : s.zw; v = vec4(v.x * x.x - v.y * z.x, v.x * z.x + v.y * x.x, v.z * x.y - v.w * z.y, v.z * z.y + v.w * x.y); }
+        if (TURNS == 2) { const uint o = l ^ 16; const vec4 w = of(t, b + o) * n * (ask ? p.qn.v[o] : p.kn.v[o]), c = p.turn.v[r + (l & 15)], s = p.turn.v[r + 16 + (l & 15)]; v = l < 16 ? v * c - w * s : v * c + w * s; }
+    }
+    const uvec2 h = half4(v); if (g < HEADS) p.q.v[(t * HEADS + g) * 32 + l] = h; else { const uint k = g - HEADS, at = (k % KEYS * p.rows + p.pos + t) * 32 + l; if (k < KEYS) p.kc.v[at] = h; else p.vc.v[at] = h; }
+}

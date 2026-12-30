@@ -102,7 +102,7 @@ public:
         if (!v.empty()) PrefetchVirtualMemory(GetCurrentProcess(), v.size(), v.data(), 0); // a refusal changes nothing in the result
         parallelFor(rows.size(), [&](usize i) { f(i, base + rows[i] * rb); });
 #else
-        parallelFor(rows.size(), [&](usize i) { std::vector<u8> x(rb); readAt(t, rows[i] * rb, x); f(i, x.data()); });
+        parallelFor(rows.size(), [&](usize i) { thread_local std::vector<u8> x; if (x.size() < rb) x.resize(rb); readAt(t, rows[i] * rb, std::span(x).first(rb)); f(i, x.data()); });
 #endif
     }
     /// Rows [r0, r0+n) as f32.
@@ -189,8 +189,8 @@ private:
 
 /// Weights kept as they are for the GPU (`shaders/qwen/w.glsl`).
 struct RawShape { usize per, size, from; }; // columns of a block, its length in uvec4, bytes in the file
-inline RawShape rawShape(Ty t) { switch (t) { case Ty::F32: return {64, 16, 256}; case Ty::Bf16: return {64, 8, 128}; case Ty::Q8_0: return {128, 9, 136}; case Ty::Q5_1: return {64, 3, 48}; case Ty::Q4_K: return {256, 9, 144}; case Ty::Q5_K: return {256, 11, 176}; case Ty::Q6_K: return {256, 14, 210}; default: fail("{}: no kernel for this format", name(t)); } }
-inline u32 rawFormat(Ty t) { if (!coded(t)) rawShape(t); return info(t).number; }
+inline RawShape rawShape(Ty t) { switch (t) { case Ty::F32: return {64, 16, 256}; case Ty::Bf16: return {64, 8, 128}; case Ty::Q8_0: return {128, 9, 136}; case Ty::Q5_1: return {64, 3, 48}; case Ty::Q4_1: return {64, 3, 40}; case Ty::Q4_K: return {256, 9, 144}; case Ty::Q5_K: return {256, 11, 176}; case Ty::Q6_K: return {256, 14, 210}; default: fail("{}: no kernel for this format", name(t)); } }
+inline u32 rawFormat(Ty t) { if (!coded(t)) rawShape(t); return info(t == Ty::Q4_1 ? Ty::Q5_1 : t).number; }
 /// Of a row held as codes, in uvec4: its scales, then the rest.
 inline std::pair<usize, usize> codedRow(Ty t, usize cols) { switch (t) { case Ty::Q2_0: return {ceilDiv(cols, 512), ceilDiv(cols, 64)}; case Ty::Iq2S: return {ceilDiv(cols, 2048), cols / 256 * 5}; case Ty::Iq3Xxs: return {ceilDiv(cols, 2048) + ceilDiv(cols, 1024), cols / 256 * 6}; case Ty::Iq3S: return {cols / 256, cols / 256 * 6}; default: return {ceilDiv(cols, 256), ceilDiv(cols, 32)}; } }
 inline usize rawTile(Ty t, usize cols) { if (coded(t)) { const auto [a, b] = codedRow(t, cols); return (a + b) * 64 * 16; } const auto s = rawShape(t); return ceilDiv(cols, s.per) * s.size * 64 * 16; }
@@ -218,6 +218,7 @@ inline std::vector<u8> packRaw(Ty t, std::span<const u8> src, usize cols) {
     for (usize r = 0; r < rows; ++r) for (usize b = 0; b < blocks; ++b) {
         const u8* x = src.data() + r * rb + b * s.from; const usize n = std::min(s.from, rb - b * s.from); const auto at = [&](usize k) { return &o[((b * s.size + k) * 64 + r) * 16]; };
         if (t == Ty::Q8_0) for (usize i = 0; i < n / 34; ++i) { std::memcpy(at(0) + 2 * i, x + 34 * i, 2); for (usize k = 0; k < 32; ++k) at(1 + 2 * i + k / 16)[k % 16] = x[34 * i + 2 + k] ^ 128; }
+        else if (t == Ty::Q4_1) for (usize i = 0; i < n / 20; ++i) { std::memcpy(at(0) + 8 * i, x + 20 * i, 4); std::memcpy(at(1 + i), x + 20 * i + 4, 16); }
         else if (t == Ty::Q5_1) for (usize i = 0; i < n / 24; ++i) { std::memcpy(at(0) + 8 * i, x + 24 * i, 8); std::memcpy(at(1 + i), x + 24 * i + 8, 16); }
         else for (usize k = 0; k * 16 < n; ++k) std::memcpy(at(k), x + 16 * k, std::min<usize>(16, n - 16 * k));
     }

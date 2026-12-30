@@ -1,6 +1,5 @@
 #version 460
 // Author: UnusMundusWave
-// Attention between patches, without order: one head, sixteen patches that look at all of them. x: patches, y: head.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
@@ -12,7 +11,15 @@
 #define HEAD 72
 #endif
 layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
+#ifdef WINDOWS
+layout(push_constant, scalar) uniform P { H heads; H o; uint n, N, from; } p;
+#define FROM p.from
+#define BLOCKS ((p.n + 15) / 16)
+#else
 layout(push_constant, scalar) uniform P { H heads; H o; uint n, N; } p;
+#define FROM 0
+#define BLOCKS (p.N / 16)
+#endif
 const uint NSG = LX / 32, WIDE = (HEAD + 15) / 16 * 16, PER = WIDE / 16;
 shared float sc[NSG * 256], all_[LX], top[NSG * 16]; // [subgroup][patch that looks][patch looked at]
 shared float16_t ps[NSG * 256];
@@ -21,7 +28,7 @@ shared float16_t ps[NSG * 256];
 #define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
 #define SYNC subgroupMemoryBarrierShared(); subgroupBarrier()
 void main() {
-    const uint l = LANE, sg = gl_SubgroupID, base = sg * 256, row = l % 16, part = l / 16 * 8, so = base + row * 16 + part, first = gl_WorkGroupID.x * 16, h = gl_WorkGroupID.y, NB = p.N / 16, one = p.N * WIDE, qs = (h * p.N + first) * WIDE, ks = (16 + h) * one, vs = (32 + h) * one;
+    const uint l = LANE, sg = gl_SubgroupID, base = sg * 256, row = l % 16, part = l / 16 * 8, so = base + row * 16 + part, first = FROM + gl_WorkGroupID.x * 16, h = gl_WorkGroupID.y, NB = BLOCKS, one = p.N * WIDE, qs = (h * p.N + first) * WIDE, ks = (16 + h) * one + FROM * WIDE, vs = (32 + h) * one + FROM * WIDE;
     const float scale = inversesqrt(float(HEAD)); MA q[PER]; [[unroll]] for (uint c = 0; c < PER; c++) coopMatLoad(q[c], p.heads.v, qs + c * 16, WIDE, gl_CooperativeMatrixLayoutRowMajor);
 #define SCORES(b) { ACC s = ACC(0.0); [[unroll]] for (uint c = 0; c < PER; c++) { MB k; coopMatLoad(k, p.heads.v, ks + (b) * 16 * WIDE + c * 16, WIDE, gl_CooperativeMatrixLayoutColumnMajor); s = coopMatMulAdd(q[c], k, s); } coopMatStore(s, sc, base, 16, gl_CooperativeMatrixLayoutRowMajor); SYNC; }
     float high = -1e30, sum = 0;

@@ -73,16 +73,30 @@ u64 now() { return static_cast<u64>(std::chrono::duration_cast<std::chrono::mill
 
 export namespace halo {
 
+inline Json valueOf(std::string_view v, const std::string* kind) { if (kind ? *kind != "string" : v.starts_with("{") || v.starts_with("[")) { try { return v == "True" ? Json(true) : v == "False" ? Json(false) : parseJson(v); } catch (const Error&) {} } return std::string(v); }
+inline Json kindsOf(const Json& offered, std::string_view name) { if (const auto* t = offered.array()) for (const auto& x : *t) if (const auto* n = x["function"]["name"].str(); n && *n == name) return x["function"]["parameters"]["properties"]; return {}; }
+inline std::optional<std::pair<std::string, std::string>> atemCall(std::string_view s, const Json& offered) {
+    const auto plain = [](std::string x) { for (const auto& [a, b] : {std::pair{"&lt;", "<"}, {"&gt;", ">"}, {"&quot;", "\""}, {"&#39;", "'"}, {"&amp;", "&"}}) for (usize i = 0; (i = x.find(a, i)) != x.npos; ++i) x.replace(i, std::string_view(a).size(), b); return x; };
+    const auto open = [&](std::string_view tag) -> std::optional<std::string> { const auto a = s.find(tag); if (a == s.npos) return {}; const auto from = a + tag.size(), b = s.find("\">", from); if (b == s.npos) return {}; auto n = plain(std::string(s.substr(from, b - from))); s.remove_prefix(b + 2); return n; };
+    const auto name = open("<atem:invoke name=\""); if (!name || name->empty()) return {}; const Json kinds = kindsOf(offered, *name); Json o = JsonObject{};
+    while (const auto key = open("<atem:parameter name=\"")) {
+        constexpr std::string_view END = "</atem:parameter>"; usize e = s.find(END);
+        for (; e != s.npos; e = s.find(END, e + 1)) { const auto next = s.find_first_not_of(" \t\r\n", e + END.size()); if (next == s.npos || s.substr(next).starts_with("<atem:parameter ") || s.substr(next).starts_with("</atem:invoke>")) break; }
+        if (e == s.npos) e = std::min(s.find("</atem:invoke>"), s.size()); o.set(*key, valueOf(s.substr(0, e), kinds[*key]["type"].str())); s.remove_prefix(e);
+    }
+    return std::pair{*name, dump(o)};
+}
+
 /// A call written <function=name>, then <parameter=key> blocks: its name, and its arguments as JSON. The types of the tools `offered` say how to read a value.
 inline std::optional<std::pair<std::string, std::string>> taggedCall(std::string_view s, const Json& offered) {
     const auto trim = [](std::string_view x) { const auto a = x.find_first_not_of(" \t\r\n"); return a == x.npos ? std::string() : std::string(x.substr(a, x.find_last_not_of(" \t\r\n") - a + 1)); };
     const auto open = [&](std::string_view tag) -> std::optional<std::string> { const auto a = s.find(tag); if (a == s.npos) return {}; const auto b = s.find('>', a); if (b == s.npos) return {}; auto n = trim(s.substr(a + tag.size(), b - a - tag.size())); s.remove_prefix(b + 1); return n; };
-    const auto name = open("<function="); if (!name || name->empty()) return {}; Json kinds, o = JsonObject{}; if (const auto* t = offered.array()) for (const auto& x : *t) if (const auto* n = x["function"]["name"].str(); n && *n == *name) kinds = x["function"]["parameters"]["properties"];
+    const auto name = open("<function="); if (!name || name->empty()) return {}; const Json kinds = kindsOf(offered, *name); Json o = JsonObject{};
     while (const auto key = open("<parameter=")) {
         constexpr std::string_view END = "</parameter>"; usize e = s.find(END), next = 0; // a value may hold these very words: its end is followed by another parameter or by the end of the call
         for (; e != s.npos; e = s.find(END, e + 1)) { next = s.find_first_not_of(" \t\r\n", e + END.size()); if (next == s.npos || s.substr(next).starts_with("<parameter=") || s.substr(next).starts_with("</function>")) break; }
         if (e == s.npos) e = std::min(s.find("</function>"), s.size()); auto v = s.substr(0, e); s.remove_prefix(e); if (v.starts_with("\n")) v.remove_prefix(1); if (v.ends_with("\n")) v.remove_suffix(1);
-        const auto* kind = kinds[*key]["type"].str(); Json x = std::string(v); if (kind ? *kind != "string" : v.starts_with("{") || v.starts_with("[")) { try { x = v == "True" ? Json(true) : v == "False" ? Json(false) : parseJson(v); } catch (const Error&) {} } o.set(*key, std::move(x));
+        o.set(*key, valueOf(v, kinds[*key]["type"].str()));
     }
     return std::pair{*name, dump(o)};
 }
@@ -93,21 +107,24 @@ public:
     std::string text, reason; std::vector<std::pair<std::string, std::string>> calls; bool tools = true; Json offered; ///< offered: the tools of the request
     struct Piece { bool reasoning; std::string text; };
     std::optional<Piece> push(const auto& t, u32 i) {
-        const auto& g = t.signs; if (i == g.think || i == g.thinkEnd) { think_ = i == g.think; fresh_ = !think_; return {}; } if (i == g.call) { if (tools && g.callEnd != Signs::NONE) { auto p = close(false); tool_ = 3; return p; } if (tools) { tool_ = 1; calls.emplace_back(); } return {}; } if (i == g.callEnd) return close(true); if (i == g.arguments && tool_ == 1) { tool_ = 2; return {}; }
+        const auto& g = t.signs; if (heads_.push(i, t.piece(i), t.control[i], g)) {
+            if (i == g.end) return close(true); if (i != g.header) return {}; think_ = heads_.inner(); if (tools && heads_.tool()) { tool_ = 4; return {}; } if (think_ || text.empty()) return {}; text += "\n\n"; return Piece{false, "\n\n"};
+        }
+        if (i == g.think || i == g.thinkEnd) { think_ = i == g.think; fresh_ = !think_; return {}; } if (i == g.call) { if (tools && g.callEnd != Signs::NONE) { auto p = close(false); tool_ = 3; return p; } if (tools) { tool_ = 1; calls.emplace_back(); } return {}; } if (i == g.callEnd) return close(true); if (i == g.arguments && tool_ == 1) { tool_ = 2; return {}; }
         if (t.control[i]) return {}; buf_ += t.piece(i); usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok) { n = cut ? n : buf_.size(); break; } n += k; } if (n == 0) return {};
-        auto s = utf8Lossy(std::string_view(buf_).substr(0, n)); buf_.erase(0, n); if (tool_ == 3) { raw_ += s; return {}; } if (tool_ > 0) { auto& c = calls.back(); (tool_ == 1 ? c.first : c.second) += s; return {}; } if (fresh_) { s.erase(0, s.find_first_not_of("\r\n")); if (s.empty()) return {}; fresh_ = false; } // the empty lines after the reasoning are not the answer
+        auto s = utf8Lossy(std::string_view(buf_).substr(0, n)); buf_.erase(0, n); if (tool_ >= 3) { raw_ += s; return {}; } if (tool_ > 0) { auto& c = calls.back(); (tool_ == 1 ? c.first : c.second) += s; return {}; } if (fresh_) { s.erase(0, s.find_first_not_of("\r\n")); if (s.empty()) return {}; fresh_ = false; }
         (think_ ? reason : text) += s; return Piece{think_, std::move(s)};
     }
     /// Nothing more will come: a call whose last mark is missing still counts if it was whole.
     std::optional<Piece> finish() { return close(false); }
-    /// The prompt already opened the reasoning.
-    void begin(bool thinking) { think_ = thinking; }
+    void begin(Tail t) { think_ = t == Tail::Open; heads_ = Heads(t); }
     std::string name(usize i) const { auto n = calls[i].first; n.erase(0, n.find_first_not_of(" \t\r\n")); n.erase(n.find_last_not_of(" \t\r\n") + 1); return n; }
     Json made() const { JsonArray a; for (usize i = 0; i < calls.size(); ++i) { a.push_back(JsonObject{{"index", static_cast<u64>(i)}, {"id", std::format("call_{}_{:x}", i, now())}, {"type", "function"}, {"function", JsonObject{{"name", name(i)}, {"arguments", calls[i].second}}}}); } return a; }
 private:
-    bool think_ = false, fresh_ = false; int tool_ = 0; std::string buf_, raw_;
+    bool think_ = false, fresh_ = false; int tool_ = 0; std::string buf_, raw_; Heads heads_;
     /// End of a call between two marks. What is not a call is given back as text.
     std::optional<Piece> close(bool marked) {
+        if (tool_ == 4) { tool_ = 0; const auto s = std::exchange(raw_, {}); if (auto c = marked || s.contains("</atem:invoke>") ? atemCall(s, offered) : std::nullopt) { calls.push_back(std::move(*c)); return {}; } if (!marked) return {}; text += s; return Piece{false, s}; }
         if (tool_ != 3) return {}; tool_ = 0; fresh_ = true; const auto s = std::exchange(raw_, {}); if (!marked && !s.contains("</function>")) return {};
         if (auto c = taggedCall(s, offered)) { calls.push_back(std::move(*c)); return {}; } text += s; return Piece{false, s};
     }
@@ -248,7 +265,7 @@ private:
     std::optional<std::pair<int, std::string>> prepare(Live& c, const Request& r, Run& run, Ask (*read)(const Json&, const Defaults&, Album*)) {
         auto* e = host_.engine(); if (!e) { const auto w = host_.failure(); return std::pair{w.empty() ? 503 : 500, w.empty() ? std::string("the model is loading") : w}; }
         auto& a = run.ask; auto& j = run.job; try { a = read(parseJson(r.body), defaults_, e->album()); j.prompt = tokensOf(a, e->album()); j.pictures = a.pictures; } catch (const Error& x) { return std::pair{400, std::string(x.what())}; }
-        const auto tail = tailOf(j.prompt, tok_.signs); j.thought = a.thought(tok_.signs, tail); run.split.begin(tail == Tail::Open); run.asked = j.prompt.size(); const usize most = e->context() - std::min(e->context(), j.thought.lead.size() + 6); if (run.asked > most) return std::pair{400, std::format("prompt is too long: {} tokens > {} maximum", run.asked, most)}; // clients look for these words to shorten the conversation
+        const auto tail = tailOf(j.prompt, tok_.signs); j.thought = a.thought(tok_.signs, tail); run.split.begin(j.thought.lead.empty() ? tail : Tail::None); run.asked = j.prompt.size(); const usize most = e->context() - std::min(e->context(), j.thought.lead.size() + 6); if (run.asked > most) return std::pair{400, std::format("prompt is too long: {} tokens > {} maximum", run.asked, most)};
         j.sampling = a.sampling; j.sampling.seed = a.seed.value_or(now()); j.max = a.max.value_or(1 << 20); j.eos = tok_.eos; j.cancelled = c.cancel; run.stops = Stops(a.stops); const auto* tools = a.chat["tools"].array(); run.split.tools = tools && !tools->empty(); run.split.offered = a.chat["tools"];
         if (const auto* said = a.chat["messages"].array(); e->seats() > 1 && tok_.signs.turn != Signs::NONE && said && !said->empty()) if (const auto* who = said->front()["role"].str(); run.split.tools || (who && *who == "system")) { const auto i = std::ranges::find(j.prompt.begin() + 1, j.prompt.end(), tok_.signs.turn); if (const auto k = static_cast<usize>(i - j.prompt.begin()); i != j.prompt.end() && k >= 256) j.start = k; } // what other agents may have in common with this one: instructions and tools
         run.going->prompt = run.asked; j.started = [m = meter_, g = run.going] { m->starts(g); }; j.done = [m = meter_, g = run.going, box = run.box](const Stats& s, const std::string& w) { m->ends(g, s, w.empty()); box->finish(s, w); };

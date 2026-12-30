@@ -1,0 +1,27 @@
+#version 460
+// Author: UnusMundusWave
+#include "c.glsl"
+#include "half.glsl"
+#ifndef SIDE
+#define SIDE 0
+#endif
+layout(constant_id = 0) const uint D = 6656;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+#if SIDE == 0
+layout(push_constant, scalar) uniform P { W2 x; V4 base; F own; W2O o; } p;
+vec4 at(uint i) { const uvec2 h = p.x.v[i]; return vec4(unpackHalf2x16(h.x), unpackHalf2x16(h.y)); }
+#else
+layout(push_constant, scalar) uniform P { V4 x; V4 base; F own; VW o; } p;
+vec4 at(uint i) { return p.x.v[i]; }
+#endif
+void main() {
+    const uint Q = D / 4, G = D / 16, t = gl_WorkGroupID.x;
+    for (uint i = LANE; i < Q; i += 64) {
+        const uint k = t * 4 * G + SIDE * 2 * G + i / 4; vec4 v = (p.own.v[k] + p.base.v[SIDE * 2 * Q + i]) * at(t * Q + i); if (t > 0) v += (p.own.v[k + G] + p.base.v[(SIDE * 2 + 1) * Q + i]) * at((t - 1) * Q + i);
+#if SIDE == 0
+        p.o.v[t * Q + i] = half4(v);
+#else
+        p.o.v[t * Q + i] += v;
+#endif
+    }
+}

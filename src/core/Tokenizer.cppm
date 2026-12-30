@@ -7,6 +7,7 @@
 module;
 #include <format>
 #include <algorithm>
+#include <array>
 #include <span>
 #include <string>
 #include <string_view>
@@ -30,10 +31,29 @@ struct Hash { using is_transparent = void; usize operator()(std::string_view s) 
 export namespace halo {
 
 /// The control tokens around the reasoning, and those of a call of a tool: its name, then its arguments. None: the model has no such token.
-struct Signs { static constexpr u32 NONE = ~0u; u32 think = NONE, thinkEnd = NONE, call = NONE, arguments = NONE, callEnd = NONE, turn = NONE; }; // turn: a message begins
-/// How a prompt leaves the reasoning: its template opened it, closed it, or said nothing.
-enum class Tail : u8 { None, Open, Closed };
-inline Tail tailOf(std::span<const u32> prompt, const Signs& s) { for (usize i = prompt.size(), k = 0; i-- > 0 && k < 8; ++k) if (prompt[i] != Signs::NONE && (prompt[i] == s.think || prompt[i] == s.thinkEnd)) return prompt[i] == s.think ? Tail::Open : Tail::Closed; return Tail::None; }
+struct Signs {
+    static constexpr u32 NONE = ~0u; u32 think = NONE, thinkEnd = NONE, call = NONE, arguments = NONE, callEnd = NONE, turn = NONE;
+    u32 header = NONE, end = NONE; std::array<u32, 4> straight{NONE, NONE, NONE, NONE};
+};
+enum class Tail : u8 { None, Open, Closed, Head };
+inline Tail tailOf(std::span<const u32> prompt, const Signs& s) {
+    if (s.header != Signs::NONE) { for (usize i = prompt.size(); i-- > 0;) if (prompt[i] == s.turn || prompt[i] == s.header) return prompt[i] == s.turn ? Tail::Head : Tail::None; return Tail::None; }
+    for (usize i = prompt.size(), k = 0; i-- > 0 && k < 8; ++k) if (prompt[i] != Signs::NONE && (prompt[i] == s.think || prompt[i] == s.thinkEnd)) return prompt[i] == s.think ? Tail::Open : Tail::Closed; return Tail::None;
+}
+class Heads {
+public:
+    explicit Heads(Tail t = Tail::None) : head_(t == Tail::Head) {}
+    bool push(u32 i, std::string_view piece, bool control, const Signs& s) {
+        if (s.header == Signs::NONE) return false; if (i == s.turn) { head_ = true; said_.clear(); return true; } if (i == s.end) return true;
+        if (i == s.header) { head_ = false; const auto p = said_.find("to="); to = p == said_.npos ? "" : said_.substr(p + 3); to.erase(std::min(to.find_first_of(" \t\r\n"), to.size())); said_.clear(); return true; }
+        if (head_ && !control) said_ += piece; return head_;
+    }
+    bool inner() const { return to == "self"; }
+    bool tool() const { return !to.empty() && to != "self" && to != "user" && to != "commentary"; }
+    std::string to;
+private:
+    bool head_; std::string said_;
+};
 
 class Tokenizer {
 public:
@@ -55,10 +75,12 @@ public:
             const auto x = id_.find(a), y = id_.find(b), z = id_.find(a + b); if (x != id_.end() && y != id_.end() && z != id_.end()) rank_.try_emplace(pair(x->second, y->second), Merge{r, z->second});
         }
         for (u32 b = 0; b < 256; ++b) { const auto i = id_.find(std::string(1, static_cast<char>(b))); single_[b] = i == id_.end() ? none : i->second; }
-        if (const auto pre = g.text("tokenizer.ggml.pre"); pre == "gpt-2") cut_ = Cut::Gpt2; else if (pre == "qwen35") cut_ = Cut::Qwen;
+        if (const auto pre = g.text("tokenizer.ggml.pre"); pre == "gpt-2") cut_ = Cut::Gpt2; else if (pre == "qwen35") cut_ = Cut::Qwen; else if (pre == "inkling2") cut_ = Cut::Muse;
         const auto sign = [&](std::string_view a, std::string_view b) { for (const auto x : {a, b}) if (const auto i = special_.find(x); i != special_.end()) return i->second; return Signs::NONE; };
-        signs = {sign("[THINK]", "<think>"), sign("[/THINK]", "</think>"), sign("[TOOL_CALLS]", "<tool_call>"), sign("[ARGS]", "[ARGS]"), sign("</tool_call>", "</tool_call>"), sign("<|im_start|>", "<|im_start|>")};
+        signs = {sign("[THINK]", "<think>"), sign("[/THINK]", "</think>"), sign("[TOOL_CALLS]", "<tool_call>"), sign("[ARGS]", "[ARGS]"), sign("</tool_call>", "</tool_call>"), sign("<|im_start|>", "<|start|>"), sign("<|message|>", "<|message|>"), sign("<|eom|>", "<|eom|>"), {Signs::NONE, Signs::NONE, Signs::NONE, Signs::NONE}};
         eos = static_cast<u32>(g.num("tokenizer.ggml.eos_token_id")); bos = static_cast<u32>(g.num("tokenizer.ggml.bos_token_id"));
+        if (const auto i = special_.find("<|eot|>"); cut_ == Cut::Muse && i != special_.end()) eos = i->second;
+        if (signs.header != Signs::NONE) { auto v = encode(" to=user", false); v.push_back(signs.header); if (v.size() <= signs.straight.size()) std::ranges::copy(v, signs.straight.begin()); }
     }
     /// `special`: recognise the control tokens (chat template); false for text that comes from a user. `s` must be UTF-8.
     std::vector<u32> encode(std::string_view s, bool special) const {
@@ -78,7 +100,7 @@ public:
 private:
     struct Merge { u32 rank, to; };
     static constexpr u32 none = 0xFFFFFFFF;
-    std::unordered_map<std::string, u32, Hash, std::equal_to<>> id_, special_; std::vector<std::string> bytes_; std::unordered_map<u64, Merge> rank_; usize longest_ = 0; enum class Cut { Mistral, Gpt2, Qwen } cut_ = Cut::Mistral; bool starts_[256] = {}; u32 single_[256];
+    std::unordered_map<std::string, u32, Hash, std::equal_to<>> id_, special_; std::vector<std::string> bytes_; std::unordered_map<u64, Merge> rank_; usize longest_ = 0; enum class Cut { Mistral, Gpt2, Qwen, Muse } cut_ = Cut::Mistral; bool starts_[256] = {}; u32 single_[256];
 
     static u64 pair(u32 a, u32 b) { return static_cast<u64>(a) << 32 | b; }
     static u32 decode(std::string_view s, usize i, usize n) { const auto at = [&](usize k) { return static_cast<u32>(static_cast<u8>(s[i + k])); }; switch (n) { case 1: return at(0); case 2: return (at(0) & 31) << 6 | (at(1) & 63); case 3: return (at(0) & 15) << 12 | (at(1) & 63) << 6 | (at(2) & 63); default: return (at(0) & 7) << 18 | (at(1) & 63) << 12 | (at(2) & 63) << 6 | (at(3) & 63); } }
@@ -116,12 +138,13 @@ private:
             const usize z = run(i, Space); for (usize q = z; q > i; --q) if (v[q - 1].c == 1) return q;
             return z < e && z - i > 1 ? z - 1 : z;
         };
+        const auto ended = [&](usize i) -> usize { if (cut_ != Cut::Muse || i >= e || s[v[i].at] != '\'') return i; std::string l; for (usize k = 1; k <= 2 && i + k < e; ++k) if (const char c = s[v[i + k].at]; static_cast<u8>(c) < 128) l += static_cast<char>(c | 32); else break; for (const std::string_view x : {"s", "t", "re", "ve", "m", "ll", "d"}) if (l.starts_with(x)) return i + 1 + x.size(); return i; };
         const auto next = [&](usize i) -> usize {
             if (cut_ == Cut::Gpt2) return old(i);
             if (cut_ == Cut::Qwen) return qwen(i);
-            for (int o = lead(i) ? 1 : 0; o >= 0; --o) { const usize a = i + o, z = run(a, Upper); for (usize q = z + 1; q-- > a;) if (is(q, Lower)) return run(q, Lower); }
-            for (int o = lead(i) ? 1 : 0; o >= 0; --o) if (const usize a = i + o, z = run(a, Upper); z > a) return run(z, Lower);
-            if (is(i, N)) { const usize n = run(i, N) - i; for (usize k = std::min<usize>(3, n); k > 0; --k) if ((n - k) % 3 == 0) return i + k; return i + std::min<usize>(2, n); }
+            for (int o = lead(i) ? 1 : 0; o >= 0; --o) { const usize a = i + o, z = run(a, Upper); for (usize q = z + 1; q-- > a;) if (is(q, Lower)) return ended(run(q, Lower)); }
+            for (int o = lead(i) ? 1 : 0; o >= 0; --o) if (const usize a = i + o, z = run(a, Upper); z > a) return ended(run(z, Lower));
+            if (is(i, N)) { const usize n = run(i, N) - i; if (cut_ == Cut::Muse) return i + std::min<usize>(3, n); for (usize k = std::min<usize>(3, n); k > 0; --k) if ((n - k) % 3 == 0) return i + k; return i + std::min<usize>(2, n); }
             { usize a = i + (v[i].c == 3 ? 1 : 0); const usize b = a; while (a < e && !(v[a].k & (Space | L | N))) ++a; if (a > b) { while (a < e && (v[a].c == 1 || v[a].c == 2)) ++a; return a; } }
             const usize z = run(i, Space); for (usize q = z; q > i; --q) if (v[q - 1].c == 1) return q;
             return z < e && z - i > 1 ? z - 1 : z;

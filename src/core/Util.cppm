@@ -2,6 +2,7 @@
 //
 // Halo — util: thread pool, hashes, text helpers. Nothing here depends on the model.
 module;
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <condition_variable>
@@ -82,9 +83,10 @@ public:
     void run(usize n, const std::function<void(usize)>& f) {
         if (n == 0) return;
         if (n == 1) { f(0); return; }
+        const usize chunk = n <= size() * 8 ? 1 : std::min<usize>(64, n / (size() * 4));
         const std::scoped_lock one(serial_);
-        { const std::scoped_lock l(m_); f_ = &f; n_ = n; next_ = 0; busy_ = threads_.size(); error_ = nullptr; ++round_; }
-        wake_.notify_all(); work(f, n);
+        { const std::scoped_lock l(m_); f_ = &f; n_ = n; chunk_ = chunk; next_ = 0; busy_ = threads_.size(); error_ = nullptr; ++round_; }
+        wake_.notify_all(); work(f, n, chunk);
         std::unique_lock l(m_); done_.wait(l, [&] { return busy_ == 0; }); f_ = nullptr;
         if (error_) std::rethrow_exception(error_);
     }
@@ -92,19 +94,23 @@ public:
 private:
     Pool() { const usize n = std::max(2u, std::thread::hardware_concurrency()) - 1; for (usize i = 0; i < n; ++i) threads_.emplace_back([this](std::stop_token s) { loop(s); }); }
     ~Pool() { for (auto& t : threads_) t.request_stop(); wake_.notify_all(); }
-    void work(const std::function<void(usize)>& f, usize n) {
-        for (usize i; (i = next_.fetch_add(1)) < n;) try { f(i); } catch (...) { const std::scoped_lock l(m_); if (!error_) error_ = std::current_exception(); next_ = n; }
+    void work(const std::function<void(usize)>& f, usize n, usize chunk) {
+        for (usize start; (start = next_.fetch_add(chunk, std::memory_order_relaxed)) < n;) {
+            const usize end = std::min(start + chunk, n);
+            try { for (usize i = start; i < end; ++i) f(i); }
+            catch (...) { const std::scoped_lock l(m_); if (!error_) error_ = std::current_exception(); next_.store(n, std::memory_order_relaxed); return; }
+        }
     }
     void loop(std::stop_token s) {
         u64 seen = 0;
         for (;;) {
-            const std::function<void(usize)>* f; usize n;
-            { std::unique_lock l(m_); wake_.wait(l, [&] { return s.stop_requested() || round_ != seen; }); if (s.stop_requested()) return; seen = round_; f = f_; n = n_; }
-            work(*f, n);
+            const std::function<void(usize)>* f; usize n, chunk;
+            { std::unique_lock l(m_); wake_.wait(l, [&] { return s.stop_requested() || round_ != seen; }); if (s.stop_requested()) return; seen = round_; f = f_; n = n_; chunk = chunk_; }
+            work(*f, n, chunk);
             { const std::scoped_lock l(m_); --busy_; } done_.notify_one();
         }
     }
-    std::mutex serial_, m_; std::condition_variable wake_, done_; const std::function<void(usize)>* f_ = nullptr; usize n_ = 0, busy_ = 0; std::atomic<usize> next_{0}; u64 round_ = 0; std::exception_ptr error_;
+    std::mutex serial_, m_; std::condition_variable wake_, done_; const std::function<void(usize)>* f_ = nullptr; usize n_ = 0, chunk_ = 1, busy_ = 0; std::atomic<usize> next_{0}; u64 round_ = 0; std::exception_ptr error_;
     std::vector<std::jthread> threads_;
 };
 template <typename F> void parallelFor(usize n, F&& f) { const std::function<void(usize)> g = std::forward<F>(f); Pool::get().run(n, g); }

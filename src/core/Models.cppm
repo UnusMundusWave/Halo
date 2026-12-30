@@ -17,20 +17,22 @@ import halo.gguf;
 import halo.nano;
 import halo.gpt2;
 import halo.qwen;
+import halo.muse;
 
 export namespace halo {
 
 /// What is asked of a model when it is opened; each one keeps what it has a use for.
-struct Wanted { usize context = 32768, batch = 2048, layers = ~usize{0}; bool exact = false, head = true, drafts = true; std::string draft = {}; usize seats = 1; std::string eyes = {}; usize squares = 0; };
+struct Wanted { usize context = 32768, batch = 2048, layers = ~usize{0}; bool exact = false, head = true, drafts = true; std::string draft = {}; usize seats = 1; std::string eyes = {}; usize squares = 0; float sureness = 0.4f; };
 using Progress = std::function<void(usize done, usize total)>;
 
 inline std::unique_ptr<Model> openModel(Gguf g, const Wanted& w, const Progress& progress) {
     const auto name = g.text("general.architecture");
-    ensure(w.eyes.empty() || name == "qwen4exp" || name == "nemochonk", "--mmproj: only Qwen3.8 Flash Next and NemoChonk Nano read images here");
+    ensure(w.eyes.empty() || name == "qwen4exp" || name == "nemochonk" || name == "muse-glimmer", "--mmproj: only Qwen3.8 Flash Next, NemoChonk Nano and Muse Glimmer read images here");
     if (name == "gpt2") return std::make_unique<Gpt2>(g, w.context);
-    if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, w.batch, w.layers, w.drafts ? w.draft : "", w.exact, w.seats, w.eyes, w.squares}, progress);
-    ensure(name == "nemochonk", "Halo has no code for the architecture “{}”: gpt2, nemochonk or qwen4exp expected", name);
-    return std::make_unique<Nano>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts, .eyes = w.eyes, .squares = w.squares}, progress);
+    if (name == "qwen4exp") return std::make_unique<Qwen>(std::move(g), Qwen::Options{w.context, w.batch, w.layers, w.drafts ? w.draft : "", w.exact, w.seats, w.eyes, w.squares, w.sureness}, progress);
+    if (name == "muse-glimmer") return std::make_unique<Muse>(std::move(g), Muse::Options{w.context, w.batch, w.layers, w.drafts ? w.draft : "", w.exact, w.seats, w.eyes, w.squares}, progress);
+    ensure(name == "nemochonk", "Halo has no code for the architecture “{}”: gpt2, muse-glimmer, nemochonk or qwen4exp expected", name);
+    return std::make_unique<Nano>(std::move(g), Opts{.ctx = w.context, .ub = w.batch, .mode = w.exact ? Mode::Exact : Mode::Q8, .layers = w.layers, .head = w.head, .mtp = w.drafts, .eyes = w.eyes, .squares = w.squares, .seats = w.seats}, progress);
 }
 /// Width of the state and size of the vocabulary: known before anything is loaded.
 struct Size { usize width, words; };
@@ -47,6 +49,6 @@ inline std::vector<float> patternsOf(const Gguf& g, usize block) {
 }
 
 /// How the answers of the API name the model.
-inline std::string idOf(const Gguf& g) { const auto name = g.text("general.architecture"); return name == "gpt2" ? "gpt2" : name == "qwen4exp" ? "qwen3.8-flash-next" : "mistral-5-nano"; }
+inline std::string idOf(const Gguf& g) { const auto name = g.text("general.architecture"); return name == "gpt2" ? "gpt2" : name == "qwen4exp" ? "qwen3.8-flash-next" : name == "muse-glimmer" ? "muse-glimmer-1.5" : "mistral-5-nano"; }
 
 } // namespace halo

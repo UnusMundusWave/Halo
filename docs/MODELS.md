@@ -1,6 +1,6 @@
 # Models
 
-Halo computes three architectures, and eight more are planned. Each one has its own code; the session, the API and the views only know what they have in common (`src/core/Model.cppm`).
+Halo computes four architectures, and eight more are planned. Each one has its own code; the session, the API and the views only know what they have in common (`src/core/Model.cppm`).
 
 | Model | Architecture in the file | Blocks | Width | Writes | Points read | State |
 |---|---|---|---|---|---|---|
@@ -15,6 +15,7 @@ Halo computes three architectures, and eight more are planned. Each one has its 
 | Qwen4 35B-A3B (2026) | `qwen4exp` | 40 | 2,048 | 80 | 81 | planned |
 | Qwen3.8 Flash Next (2026) | `qwen4exp` | 48 | 2,560 | 97 | 98 | runs |
 | NemoChonk Nano 95B (2026) | `nemochonk` | 40 | 3,072 | 72 | 73 | runs |
+| Muse Glimmer 1.5 30B (2026) | `muse-glimmer` | 52 | 6,656 | 104 | 105 | runs |
 
 Qwen4 35B-A3B has the architecture of Qwen3.8 with other sizes, and some of its weights are joined in one tensor. The code only takes the sizes of Qwen3.8 for now, and refuses the others.
 
@@ -35,6 +36,9 @@ Qwen4 35B-A3B has the architecture of Qwen3.8 with other sizes, and some of its 
 | Its image part | [mmproj-Qwen3.8-Flash-Next-BF16.gguf](https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-Coder-GGUF/resolve/9f47b00b7e93105076cd26ec6bb67c5c2db96d04/mmproj-Qwen3.8-Flash-Next-BF16.gguf) | 0.9 GB | `b1a82259702816a5330d7bd7607cd9676b11780e79ff7348c21103ff3ce49bd0` |
 | NemoChonk Nano 95B | [NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf](https://huggingface.co/ggml-org/NemoChonk-Nano-95B-A7B-Preview-GGUF/resolve/5b23cecc099385045e5a93341377e3996b42a536/NemoChonk-Nano-95B-A7B-Preview-MXFP4.gguf) | 59.9 GB | `52fdf74c8b99e85edf99ba063331668c2001119cc6b1c3d505ac723499928115` |
 | Its image part | [mmproj-NemoChonk-Nano-95B-A7B-Uncensored-BF16.gguf](https://huggingface.co/Orion-zhen/NemoChonk-Nano-95B-A7B-Uncensored-Gufo-GGUF/resolve/9e0c3af65bbdef2b973b422236d6d710804a6099/mmproj-NemoChonk-Nano-95B-A7B-Uncensored-BF16.gguf) | 3.4 GB | `8974004dca37ee3948073432eaa17d0f8881b3b2d22122b78ead9b067f5c9ee6` |
+| Muse Glimmer 1.5 30B | [Muse-Glimmer-1.5-30B-Unbound-INT4-Q4_K.gguf](https://huggingface.co/nokeepai/Muse-Glimmer-1.5-30B-Unbound-GGUF/resolve/403793ef54824fbda7f3ce8475eb22c67bbea2c0/Muse-Glimmer-1.5-30B-Unbound-INT4-Q4_K.gguf) | 15.7 GB | `84a4226172ec421ce4cfe0ae982df59ca85b0378e6aef58868a2a19adda8e04d` |
+| Its draft model | [dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf](https://huggingface.co/nokeepai/Muse-Glimmer-1.5-30B-Unbound-GGUF/resolve/403793ef54824fbda7f3ce8475eb22c67bbea2c0/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf) | 1.9 GB | `f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2` |
+| Its image part | [mmproj-Muse-Glimmer-1.5-30B-INT4.gguf](https://huggingface.co/nokeepai/Muse-Glimmer-1.5-30B-Unbound-GGUF/resolve/403793ef54824fbda7f3ce8475eb22c67bbea2c0/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf) | 1.7 GB | `7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827` |
 
 These are the files Halo was tested with; each link points to that exact version. To check one: `certutil -hashfile <file> SHA256`.
 
@@ -43,6 +47,7 @@ These are the files Halo was tested with; each link points to that exact version
 - Qwen3.8 can write with drafts: its draft layer is a file of its own, given with `--draft layer.gguf`. `--mtp n` sets how many drafts it may write per step (0 to 4); the text is the same with and without them.
 - Qwen3.8 and NemoChonk Nano read images with their image part, a file of its own given with `--mmproj`: see [the API](API.md). It takes about 1.2 GB more for Qwen3.8 and 3.7 GB for Nano. `halo-mistral image --mmproj file.gguf --file photo.jpg` tries it alone.
 - NemoChonk Nano: the page now offers a later version, in two files. It was not tested.
+- Muse Glimmer: this version was edited so that it does not refuse. Its weights were trained for this format, four bits, and are read as they are. Its draft model is given with `--draft`, and `--mtp n` sets how many drafts it may write per step (0 to 15); the text is the same with and without them. Its image part is given with `--mmproj`.
 - Each model has its own licence: read it on its page.
 
 ## Where the probes go
@@ -119,6 +124,8 @@ The smaller file rounds its weights much more, and small differences grow faster
 
 The default mode reads a prompt faster and rounds more. `--mode exact` reads it as it writes, a few tokens at a time.
 
+**Muse Glimmer 1.5**, against the code published with the architecture, on the weights of the same file, 4 texts: every next word is the same, 284 of 284. On the two shorter texts the states are within 0.001 of the reference and the log-probabilities of the ten likeliest words within 0.005. On the two longer ones the gaps are larger: up to 0.01 on the states and 0.06 on the log-probabilities, so `match --loose 0.01` reports them as different. The text is the same with no draft and with 15.
+
 **NemoChonk Nano** writes the same text as the version before the other models came in.
 
 ## What each model shows
@@ -135,7 +142,7 @@ A view that a model cannot fill is not offered.
 
 ## Known limits
 
-- **GPT-2** is computed on the processor, the two others on the GPU. It has no chat template: it continues the text it is given. It was not trained to answer questions.
+- **GPT-2** is computed on the processor, the others on the GPU. It has no chat template: it continues the text it is given. It was not trained to answer questions.
 - **Qwen3.8** keeps the keys and values of its attention in half precision, where the published code keeps 32 bits. Compare it with `--mode exact --loose 0.005`, and a long text with a reference made with `HALF=1`.
 - **Qwen3.8**, letters with accents typed as two characters (a letter, then its accent) are not joined before the text is cut into tokens, as the official code does. Most keyboards and files write a single character.
 - **Qwen3.8**, calls to tools come out as plain text; the API does not turn them into `tool_calls`.

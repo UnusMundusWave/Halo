@@ -1,0 +1,12 @@
+#version 460
+// Author: UnusMundusWave
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 x; U o; uint n, groups; } p;
+void main() {
+    const uint b = gl_WorkGroupID.x * 4096, many = min(4096, p.n - b), at = (gl_WorkGroupID.y * p.n + b) / 4 + LANE, o = (gl_WorkGroupID.y * p.groups + gl_WorkGroupID.x) * 32; vec4 v[16];
+    [[unroll]] for (uint i = 0; i < 16; i++) v[i] = i * 256 < many ? p.x.v[at + i * 64] : vec4(-1e38);
+    for (uint r = 0; r < 16; r++) {
+        float top = -1e38; uint k = 0; [[unroll]] for (uint i = 0; i < 16; i++) [[unroll]] for (uint c = 0; c < 4; c++) if (v[i][c] > top) { top = v[i][c]; k = i * 4 + c; }
+        const float m = subgroupMax(top); const uint who = subgroupMin(top == m ? LANE : 64); if (LANE == who) { p.o.v[o + 2 * r] = b + k / 4 * 256 + LANE * 4 + k % 4; p.o.v[o + 2 * r + 1] = floatBitsToUint(top); v[k / 4][k % 4] = -1e38; }
+    }
+}

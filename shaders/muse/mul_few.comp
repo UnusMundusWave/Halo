@@ -1,0 +1,45 @@
+#version 460
+// Author: UnusMundusWave
+#define LX 32
+#include "c.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(constant_id = 0) const uint C = 6656;
+layout(constant_id = 1) const uint OWN = 0;
+layout(constant_id = 2) const uint CUT = 1;
+layout(push_constant, scalar) uniform P { W4 w; W4 x; F y; uint R, T, xs, ys; vec2 unit; } p;
+#define AHEAD 4
+const uint NK = C / 32 / CUT, HEAD = OWN == 1 ? (C + 511) / 512 : (C + 1023) / 1024, ROW = HEAD + C / 32;
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define CODES(u, s) (unpackFloat2x16(((u) >> (s) & 0x000F000Fu) | 0x64006400u) - f16vec2(1032))
+void main() {
+    const uint l = LANE & 15, hi = LANE >> 4, r0 = gl_WorkGroupID.y * 32, ri = r0 + LANE, row = ri / 64 * 64 * ROW + ri % 64, xo = l * (p.xs / 8), k0 = gl_WorkGroupID.x * NK; const bool on = l < p.T;
+    ACC a0 = ACC(0.0); ACC a1 = ACC(0.0);
+    float s = 0, was = 1; vec2 far = vec2(0);
+    for (uint b = 0; b < NK; b += AHEAD) {
+        uvec4 w[AHEAD], v[AHEAD * 4]; [[unroll]] for (uint j = 0; j < AHEAD; j++) { w[j] = p.w.v[row + (HEAD + k0 + b + j) * 64]; [[unroll]] for (uint i = 0; i < 4; i++) v[j * 4 + i] = on ? p.x.v[xo + (k0 + b + j) * 4 + i] : uvec4(0); }
+        if (b % 8 == 0) {
+            const uint B = (k0 + b) / 8; const vec2 dm = OWN == 1 ? uintBitsToFloat((B & 1) == 0 ? p.w.v[row + B / 2 * 64].xy : p.w.v[row + B / 2 * 64].zw) : unpackHalf2x16(p.w.v[row + B / 4 * 64][B & 3]) * p.unit, own = vec2(was / dm.x, 8 - dm.y / dm.x), other = subgroupShuffleXor(own, 16), a = hi == 0 ? own : other, z = hi == 0 ? other : own; was = dm.x; far = vec2(a.y, z.y);
+            [[unroll]] for (uint e = 0; e < 8; e++) { a0[e] *= a.x; a1[e] *= z.x; }
+        }
+        [[unroll]] for (uint j = 0; j < AHEAD; j++) {
+            const uvec4 peer = subgroupShuffleXor(w[j], 16), c0 = hi == 0 ? w[j] : peer, c1 = hi == 0 ? peer : w[j];
+            [[unroll]] for (uint q = 0; q < 2; q++) {
+                MA x; MB w0; MB w1; [[unroll]] for (uint i = 0; i < 8; i++) {
+                    const uint u = v[j * 4 + q * 2 + i / 4][i % 4]; const f16vec2 y = unpackFloat2x16(u), a = CODES(c0[q * 2 + i / 4], i % 4 * 4), z = CODES(c1[q * 2 + i / 4], i % 4 * 4);
+                    x[2 * i] = y.x; x[2 * i + 1] = y.y; w0[2 * i] = a.x; w0[2 * i + 1] = a.y; w1[2 * i] = z.x; w1[2 * i + 1] = z.y;
+                }
+                [[unroll]] for (uint i = 0; i < 2; i++) { const uvec4 u = v[j * 4 + q * 2 + i]; s += dot(vec4(unpackHalf2x16(u.x), unpackHalf2x16(u.y)) + vec4(unpackHalf2x16(u.z), unpackHalf2x16(u.w)), vec4(1)); }
+                a0 = coopMatMulAdd(x, w0, a0); a1 = coopMatMulAdd(x, w1, a1);
+            }
+        }
+        if ((b + AHEAD) % 8 == 0) { [[unroll]] for (uint e = 0; e < 8; e++) { const float even = subgroupBroadcast(s, 2 * e), odd = subgroupBroadcast(s, 2 * e + 1), x = hi == 0 ? even : odd; a0[e] += far.x * x; a1[e] += far.y * x; } s = 0; }
+    }
+    const float peer = subgroupShuffleXor(was, 16), d0 = hi == 0 ? was : peer, d1 = hi == 0 ? peer : was; [[unroll]] for (uint e = 0; e < 8; e++) { a0[e] *= d0; a1[e] *= d1; }
+    [[unroll]] for (uint e = 0; e < 8; e++) { const uint t = 2 * e + hi; if (t < p.T) { p.y.v[(t * CUT + gl_WorkGroupID.x) * p.ys + r0 + l] = a0[e]; p.y.v[(t * CUT + gl_WorkGroupID.x) * p.ys + r0 + 16 + l] = a1[e]; } }
+}

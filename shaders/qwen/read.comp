@@ -9,6 +9,6 @@ vec4 of(V4 a, uint i) { if ((p.flags & 2) == 0) return a.v[i]; const uvec2 h = W
 void main() {
     const uint t = gl_WorkGroupID.y, Q = D / 4, i = gl_WorkGroupID.x * 64 + LANE; vec4 a = vec4(0), m = vec4(0);
     [[unroll]] for (uint s = 0; s < 4; s++) { const uint b = (t * 4 + s) * Q + i; const vec4 v = of(p.n, b); m += v / (1 + exp(-of(p.u, b))); if ((p.flags & 1) != 0) [[unroll]] for (uint r = 0; r < 4; r++) a[r] += dot(v, p.inject.v[(r * 4 + s) * Q + i]); }
-    m *= 0.25; p.x.v[t * Q + i] = m; if ((p.flags & 2) != 0) p.h.v[t * Q + i] = uvec2(packHalf2x16(m.xy), packHalf2x16(m.zw));
+    m *= 0.25; if ((p.flags & 4) == 0) p.x.v[t * Q + i] = m; if ((p.flags & 2) != 0) p.h.v[t * Q + i] = uvec2(packHalf2x16(m.xy), packHalf2x16(m.zw));
     if ((p.flags & 1) != 0) { a = subgroupAdd(a); if (LANE == 0) p.strength.v[t * (D / 256) + gl_WorkGroupID.x] = a; }
 }

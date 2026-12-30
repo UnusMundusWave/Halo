@@ -90,7 +90,7 @@ const Scenario utf8{"UTF-8 pieces", [] {
         then("the first piece is reasoning, the second is the answer", [&] { expect(a && a->kind == 1 && a->text == "hm", "reasoning"); expect(b && b->kind == 0 && b->text == "yes", "answer"); });
     });
     given("empty lines between the reasoning and the answer", [&] {
-        struct Few { Signs signs = SIGNS; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t; t.said[100] = "hm\n"; t.said[101] = "\n\n"; t.said[102] = "\nyes"; Split s; s.begin(true); for (const u32 i : {100u, THINK_END, 101u, 102u, 101u, 102u}) s.push(t, i);
+        struct Few { Signs signs = SIGNS; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t; t.said[100] = "hm\n"; t.said[101] = "\n\n"; t.said[102] = "\nyes"; Split s; s.begin(Tail::Open); for (const u32 i : {100u, THINK_END, 101u, 102u, 101u, 102u}) s.push(t, i);
         then("the answer starts at its first word, and keeps its own empty lines", [&] { expect(s.reason == "hm\n", "reasoning"); expect(s.text == "yes\n\n\nyes", "answer"); });
     });
 }};
@@ -120,6 +120,29 @@ const Scenario tagged{"Tool calls written with tags", [] {
     given("a past call whose arguments came as text", [&] {
         const auto m = withObjects(parseJson(R"([{"role":"assistant","tool_calls":[{"function":{"name":"Edit","arguments":"{\"line\":3}"}},{"function":{"name":"Edit","arguments":""}}]}])"));
         then("the template receives an object", [&] { const auto& calls = (*m.array())[0]["tool_calls"]; expect(*(*calls.array())[0]["function"]["arguments"]["line"].natural() == 3 && (*calls.array())[1]["function"]["arguments"].object(), "objects"); });
+    });
+}};
+
+const Scenario headed{"Messages that say to whom they go", [] {
+    const Json offered = parseJson(R"([{"type":"function","function":{"name":"Edit","parameters":{"type":"object","properties":{"path":{"type":"string"},"line":{"type":"integer"},"text":{"type":"string"}}}}}])"); constexpr u32 START = 40, HEADER = 41, END = 42;
+    struct Few { Signs signs; std::vector<bool> control = std::vector<bool>(120); std::vector<std::string> said = std::vector<std::string>(120); const std::string& piece(u32 i) const { return said[i]; } } t; t.signs.turn = START; t.signs.header = HEADER; t.signs.end = END; for (const u32 i : {START, HEADER, END}) t.control[i] = true;
+    t.said[100] = "assistant"; t.said[101] = " to=self"; t.said[102] = " to=user"; t.said[103] = " to=Edit"; t.said[104] = "I think."; t.said[105] = "Here it is."; t.said[106] = "<atem:function_calls>\n<atem:invoke name=\"Edit\">\n<atem:parameter name=\"path\">a & b.txt</atem:parameter>\n<atem:parameter name=\"line\">3</atem:parameter>\n"; t.said[107] = "<atem:parameter name=\"text\"> 12\n</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"; t.said[108] = " to=commentary"; t.said[109] = "I look first.";
+    given("a prompt that ends at the name of the one who answers", [&] { then("the model still has to say to whom", [&] { expect(tailOf(std::vector<u32>{START, 100, HEADER, 105, END, START, 100}, t.signs) == Tail::Head && tailOf(std::vector<u32>{START, 100, 102, HEADER}, t.signs) == Tail::None, "the end of the prompt"); }); });
+    given("reasoning, a word to the user, a call, then an answer", [&] {
+        Split s; s.offered = offered; s.begin(Tail::Head); for (const u32 i : {101u, HEADER, 104u, END, START, 100u, 108u, HEADER, 109u, END, START, 100u, 103u, HEADER, 106u, 107u, END, START, 100u, 102u, HEADER, 105u}) s.push(t, i); s.finish();
+        then("each goes to its place, and no head is shown", [&] { expect(s.reason == "I think.", "reasoning"); expect(s.text == "I look first.\n\nHere it is.", "answer"); expect(s.calls.size() == 1 && s.name(0) == "Edit", "one call"); });
+        then("the values keep their spaces and the types of the tool", [&] { expect(s.calls.size() == 1 && s.calls[0].second == dump(parseJson(R"({"path":"a & b.txt","line":3,"text":" 12\n"})")), "arguments"); });
+    });
+    given("a call cut in its middle", [&] { Split s; s.offered = offered; s.begin(Tail::Head); for (const u32 i : {103u, HEADER, 106u}) s.push(t, i); s.finish(); then("it is not a call", [&] { expect(s.calls.empty() && s.text.empty(), "nothing"); }); });
+}};
+
+const Scenario written{"Templates of the later models", [] {
+    const auto say = [](const std::string& s, const Json& v) { return Template(s).render(v); };
+    given("the words that Muse Glimmer uses", [&] {
+        then("texts are replaced, lists sorted once each, and blocks of generation kept", [&] {
+            expect(say("{{ 'a<|b<|c' | replace('<|', '< |') }}", {{JsonObject{}}}) == "a< |b< |c", "replace"); expect(say("{{ ['b', 'a', 'B', 'a'] | unique(case_sensitive=true) | sort(case_sensitive=true) | join(',') }}", {{JsonObject{}}}) == "B,a,b", "unique, then sort");
+            expect(say("{% if x is sameas false %}yes{% endif %}{% if y is sameas false %}no{% endif %}", Json(JsonObject{{"x", false}, {"y", u64{0}}})) == "yes", "sameas"); expect(say("{% generation %}ok{% endgeneration %}{{ 'abcd'[:-1] }}{{ 'abcd'[1:] }}", {{JsonObject{}}}) == "okabcbcd", "generation, and parts of a text");
+        });
     });
 }};
 
@@ -190,24 +213,35 @@ const Scenario images{"Images in a request", [] {
     });
     given("sizes of images", [&] {
         then("the sides are multiples of 32 and the shape is kept", [&] { expect(qwenSize(960, 1280, 2048) == std::pair<usize, usize>{960, 1280} && qwenSize(1920, 1080, 2048) == std::pair<usize, usize>{1920, 1088} && qwenSize(4000, 3000, 2048) == std::pair<usize, usize>{1664, 1248} && qwenSize(100, 50, 2048) == std::pair<usize, usize>{384, 192} && throws([] { qwenSize(3000, 10, 2048); }), "sizes"); });
-        then("an even image stays even", [&] { Image a{50, 70, std::vector<u8>(50 * 70 * 3, 200)}; for (const auto& [w, h] : {std::pair<usize, usize>{96, 128}, {32, 32}}) { const auto b = qwenResized(a, w, h); expect(b.wide == w && b.high == h && std::ranges::all_of(b.rgb, [](u8 x) { return x == 200; }), "the same grey"); } });
+        then("an even image stays even", [&] { Image a{50, 70, std::vector<u8>(50 * 70 * 3, 200)}; for (const auto& [w, h] : {std::pair<usize, usize>{96, 128}, {32, 32}}) { for (const bool lanczos : {false, true}) { const auto b = resized(a, w, h, lanczos); expect(b.wide == w && b.high == h && std::ranges::all_of(b.rgb, [](u8 x) { return x == 200; }), "the same grey"); } } });
+        then("Muse Glimmer reads whole squares of 28 pixels, in the shape nearest to that of the image", [&] { expect(museSize(560, 420, 4096) == std::pair<usize, usize>{560, 420} && museSize(1000, 700, 4096) == std::pair<usize, usize>{1008, 700} && museSize(10, 10, 4096) == std::pair<usize, usize>{28, 28}, "sizes"); for (const auto& [w, h] : {std::pair<usize, usize>{4000, 3000}, {1, 9000}, {9000, 1}, {12000, 700}}) { const auto [a, b] = museSize(w, h, 4096); expect(a % 28 == 0 && b % 28 == 0 && a > 0 && b > 0 && a / 28 * (b / 28) <= 4096, "within the limit"); } });
     });
 }};
 
-/// A model whose next word depends on every word it has read, in order. Its cache is written by position, as that of an attention, and its state is what a recurrent part would keep: both must tell the same story.
 struct Rooms final : Model {
-    struct Room { std::vector<u32> cache = std::vector<u32>(512); u64 state = 1; usize pos = 0; std::array<u64, SNAPS> kept{}; };
-    Plan p; std::vector<Room> rooms; usize at = 0, read = 0; bool sound = true; std::array<float, 64> y{};
+    struct Room { std::vector<u32> cache = std::vector<u32>(512); u64 state = 1, layer = 1; usize pos = 0, row = 0; std::vector<u32> owed, log; std::array<u64, 5> hold{}; std::array<std::array<u64, 2>, SNAPS> kept{}; };
+    Plan p; std::vector<Room> rooms; usize at = 0, read = 0; bool sound = true, careful = true; std::array<float, 64 * 4> y{}; std::array<u64, 5> hid{};
     explicit Rooms(usize n) : rooms(n) { p.words = 64; p.blocks = 1; }
     static u64 mix(u64 s, u32 t) { return (s ^ t) * 0x100000001B3ull + 7; }
     u64 told() const { u64 s = 1; for (usize i = 0; i < pos; ++i) s = mix(s, rooms[at].cache[i]); return s; }
     const Plan& plan() const override { return p; } usize context() const override { return 512; } usize batch() const override { return 32; } usize seats() const override { return rooms.size(); }
-    void seat(usize k) override { rooms[at].pos = pos; at = k; pos = rooms[k].pos; }
-    void reset() override { pos = 0; rooms[at].state = 1; }
-    void snapshot(usize k, std::optional<usize> back) override { auto& r = rooms[at]; if (back) { pos = *back; r.state = r.kept[k]; } else r.kept[k] = r.state; }
+    void seat(usize k) override { rooms[at].pos = pos; if (careful) rooms[at].hold = hid; at = k; pos = rooms[k].pos; if (careful) hid = rooms[k].hold; }
+    void reset() override { auto& r = rooms[at]; pos = r.row = 0; r.owed.clear(); r.state = r.layer = hid[0] = 1; }
+    void snapshot(usize k, std::optional<usize> back) override { auto& r = rooms[at]; if (back) { pos = *back; r.state = hid[0] = r.kept[k][0]; r.layer = r.kept[k][1]; r.row = 0; r.owed.clear(); } else { sound &= r.row == 0; r.kept[k] = {r.state, r.layer}; } }
     void adopt(usize from, usize k, usize n) override { std::copy_n(rooms[from].cache.begin(), n, rooms[at].cache.begin()); rooms[at].kept[k] = rooms[from].kept[k]; }
-    std::span<const float> step(std::span<const u32> t, usize, Profile*) override { auto& r = rooms[at]; for (const u32 x : t) { r.cache[pos++] = x; r.state = mix(r.state, x); } read += t.size(); sound &= told() == r.state; return again(); }
-    std::span<const float> again() override { y.fill(0); y[1 + (rooms[at].state >> 7) % 63] = 9; return y; } std::span<const float> logitsOf(usize) const override { return y; }
+    std::span<const float> step(std::span<const u32> t, usize, Profile*) override { settle(); auto& r = rooms[at]; for (const u32 x : t) { learn(x, hid[0]); take(x); hid[0] = r.state; } sound &= told() == r.state; return again(); }
+    std::span<const float> again() override { say(0); return logitsOf(0); } std::span<const float> logitsOf(usize i) const override { return std::span<const float>(y).subspan(i * 64, 64); }
+    static u32 word(u64 s) { return 1 + static_cast<u32>((s >> 7) % 63); }
+    void say(usize i) { std::fill_n(y.begin() + static_cast<std::ptrdiff_t>(i * 64), 64, 0.f); y[i * 64 + word(rooms[at].state)] = 9; }
+    void take(u32 t) { auto& r = rooms[at]; r.cache[pos++] = t; r.state = mix(r.state, t); ++read; }
+    void learn(u32 t, u64 before) { auto& r = rooms[at]; r.layer = mix(r.layer ^ before, t); }
+    void settle() { auto& r = rooms[at]; for (usize i = 0; i < r.owed.size(); ++i) learn(r.owed[i], hid[r.row + i]); hid[0] = hid[r.row + r.owed.size()]; r.row = 0; r.owed.clear(); }
+    usize drafts() const override { return 3; }
+    std::vector<u32> spec(u32 next, usize nd, Profile*) override {
+        settle(); learn(next, hid[0]); auto& r = rooms[at]; std::vector<u32> d; u64 s = mix(r.state, next); for (usize i = 0; i < nd; ++i) { const u32 w = word(s); d.push_back((r.layer >> (9 * i + 5)) % 4 != 0 ? w : w % 63 + 1); s = mix(s, d[i]); }
+        for (usize i = 0; i <= nd; ++i) { take(i > 0 ? d[i - 1] : next); hid[i + 1] = r.state; say(i); } r.log.insert(r.log.end(), d.begin(), d.end()); return d;
+    }
+    void accept(std::span<const u32> d, usize a) override { auto& r = rooms[at]; pos -= d.size() - a; r.state = hid[a + 1]; r.row = 1; r.owed.assign(d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); r.log.push_back(100 + static_cast<u32>(a)); sound &= told() == r.state; }
     void look(const ProbeLevels&) override {} bool frame(Frame&) override { return false; } std::string device() const override { return "none"; } std::vector<float> wordVector(u32) const override { return {}; }
 };
 std::vector<u32> words(u32 seed, usize n) { std::mt19937 r(seed); std::vector<u32> v(n); for (u32& x : v) x = 1 + r() % 63; return v; }
@@ -239,6 +273,13 @@ const Scenario rooms{"Several conversations side by side", [] {
         const bool full = throws([&] { s.begin(words(11, 5), 3, {}, 0, nullptr, [](u32) { return true; }); }); for (bool on = true; on;) { on = false; for (auto& x : t) on |= s.go(*x); }
         then("they do not disturb each other", [&] { bool same = m.sound; for (usize i = 0; i < 3; ++i) same &= said[i] == alone(prompts[i], 12); expect(same, "the same words"); }); then("there is no room for a fourth one", [&] { expect(full, "refused"); });
     });
+    given("answers that write drafts, and lose their turn right after some were accepted", [&] {
+        using Told = std::vector<std::pair<std::vector<u32>, std::vector<u32>>>; const std::vector<std::vector<u32>> prompts{words(8, 90), words(9, 33), words(10, 150)};
+        const auto play = [](const std::vector<std::vector<u32>>& asked, bool careful) { Rooms m(asked.size()); m.careful = careful; Session s(m, 2); Told o(asked.size()); std::vector<std::unique_ptr<Session::Turn>> t; for (usize i = 0; i < asked.size(); ++i) t.push_back(s.begin(asked[i], 40, {}, 0, nullptr, [&o, i](u32 w) { o[i].first.push_back(w); return true; })); for (bool on = true; on;) { on = false; for (auto& x : t) on |= s.go(*x); } for (usize i = 0; i < asked.size(); ++i) o[i].second = m.rooms[t[i]->seat].log; if (!m.sound) o.clear(); return o; };
+        Told good; for (const auto& x : prompts) for (const auto& y : play({x}, true)) good.push_back(y); const auto now = play(prompts, true), careless = play(prompts, false);
+        then("their words, their drafts and those accepted are what each one gives alone", [&] { bool some = good.size() == 3; for (const auto& x : good) some &= x.first.size() == 40 && std::ranges::any_of(x.second, [](u32 k) { return k > 100; }); expect(some, "drafts were accepted"); expect(now == good, "the same"); });
+        then("a place that does not keep what its drafts need is seen in the drafts, never in the words", [&] { bool same = good.size() == 3 && careless.size() == 3, other = same; for (usize i = 0; same && i < 3; ++i) { same &= careless[i].first == good[i].first; other &= careless[i].second != good[i].second; } expect(same, "the same words"); expect(other, "other drafts"); });
+    });
     given("three agents of the same kind that start together on a server", [&] {
         Rooms* m = nullptr; Host host([&m] { auto r = std::make_unique<Rooms>(3); m = r.get(); return r; }, 0); host.ready(); const auto common = words(5, 120); std::array<std::vector<u32>, 3> told; std::atomic<usize> over = 0, reused = 0; host.soon([&](Model&) { while (host.waiting() < 3) std::this_thread::yield(); });
         for (u32 i = 0; i < 3; ++i) { Job j; j.prompt = joined(common, words(50 + i, 40)); j.start = 120; j.max = 10; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats& st, const std::string&) { reused += st.reused; ++over; }; host.submit(std::move(j)); }
@@ -247,6 +288,269 @@ const Scenario rooms{"Several conversations side by side", [] {
     given("a server with two places and four requests", [&] {
         Host host([] { return std::make_unique<Rooms>(2); }, 0); host.ready(); std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0; for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = words(40 + i, 60); j.max = 20; j.sampling.temp = 0; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++over; }; host.submit(std::move(j)); }
         const bool ended = soon([&] { return over == 4; }); then("all of them are answered", [&] { bool same = ended; for (u32 i = 0; i < 4; ++i) same &= told[i] == alone(words(40 + i, 60), 20); expect(same, "the same words"); expect(host.waiting() == 0, "nothing left"); });
+    });
+}};
+
+struct Crowd {
+    struct One : Order::Line { usize who = 0, words = 1; double since = 0; };
+    usize places; double lot; Order order{100, places}; std::vector<One> live{}; double now = 0, worst = 0; usize last = 0; bool single = true;
+    static bool distant(const One& x) { return x.waits && x.owes > 100; }
+    void come(usize who, usize read, usize words) { One x; x.owes = read; x.who = who; x.words = words; x.since = now; live.push_back(x); }
+    bool step() {
+        const auto x = order.pick(live, now); worst = std::max(worst, now - x->since); last = x->who; x->begun = true; bool over = false; if (x->owes > 0) { const usize n = std::min<usize>(x->owes, 100); x->owes -= n; now += lot * static_cast<double>(n) / 100; } else { x->waits = false; now += .05; over = --x->words == 0; } x->since = now; if (over) live.erase(x);
+        const One* head = nullptr; for (const auto& y : live) if (distant(y)) { single &= !(head && head->begun && y.begun); if (!head || (y.begun && !head->begun)) head = &y; } for (auto& y : live) if (distant(y) && &y != head) y.since = now; return over;
+    }
+    double longest() const { double w = worst; for (const auto& x : live) w = std::max(w, now - x.since); return w; }
+    double bound() const { const double n = static_cast<double>(places); return 2 * n * (n - 1) * (lot + .05) + (2 * n - 1) * (Order::SLICE + std::max(lot, .05)); }
+};
+
+const Scenario crowds{"Whose turn it is", [] {
+    given("an answer under way, and a prompt of ten batches", [&] {
+        Crowd c{4, 1.7}; c.come(0, 5, 1000); c.step(); c.step(); c.come(1, 1000, 3); std::vector<usize> by; for (int i = 0; i < 40; ++i) { c.step(); by.push_back(c.last); }
+        then("a batch is read, then some words are written", [&] { bool apart = std::ranges::count(by, usize{1}) >= 5; for (usize i = 1; i < by.size(); ++i) apart &= by[i] == 0 || by[i - 1] == 0; expect(apart, "never two batches in a row"); });
+        then("a short request goes first, up to its first word", [&] { c.come(2, 60, 2); c.step(); const usize one = c.last; c.step(); expect(one == 2 && c.last == 2, "at once"); c.step(); expect(c.last != 2, "then the others"); });
+    });
+    given("two long prompts that come together", [&] {
+        Crowd c{3, 1.7}; c.come(0, 500, 2); c.come(1, 500, 2); std::vector<usize> by; while (!c.live.empty()) { c.step(); by.push_back(c.last); }
+        then("the first one has its first word before the other begins", [&] { expect(std::ranges::find(by, usize{1}) - by.begin() >= 6 && c.single, "five batches and a word"); });
+    });
+    given("seven clients whose short requests never stop", [&] {
+        then("an answer goes on, and so does the reading of a long prompt", [&] {
+            for (const bool reads : {false, true}) for (const usize words : {1, 2, 3}) for (const double lot : {.02, 1.7}) {
+                Crowd c{8, lot}; c.come(0, reads ? 9000 : 5, reads ? 1 : 300); for (usize i = 1; i < 8; ++i) c.come(i, 6, words); bool over = false; for (int i = 0; i < 20000 && !over; ++i) if (c.step()) { over = c.last == 0; if (!over) c.come(c.last, 6, words); }
+                expect(over && c.longest() <= c.bound(), std::format("answers of {} words, batches of {} s: {:.1f} s without a step", words, lot, c.longest()));
+            }
+        });
+    });
+    given("ten thousand crowds drawn at random", [&] {
+        then("nobody waits for ever, and long prompts are read one at a time", [&] {
+            struct Client { u32 kind = 0; double back = 0; bool in = false; }; double most = 0; bool single = true; for (u32 seed = 0; seed < 10000; ++seed) {
+                std::mt19937 r(seed); const usize places = 2 + r() % 4; const std::array<double, 3> lots{.02, .3, 1.7}; Crowd c{places, lots[r() % 3]}; std::array<Client, 5> all; for (auto& x : all) x.kind = r() % 4;
+                for (int i = 0; i < 200; ++i) {
+                    for (usize k = 0; k < places; ++k) if (auto& x = all[k]; !x.in && (x.back <= c.now || c.live.empty())) { const u32 a = r(), b = r(); x.in = true; c.come(k, x.kind == 0 ? 1 + a % 100 : x.kind == 1 ? 101 + a % 2000 : x.kind == 2 ? 100u : 1 + a % 500, x.kind == 0 ? 1 + b % 3 : x.kind == 1 ? 1 + b % 50 : x.kind == 2 ? 1u : 1 + b % 200); }
+                    if (c.step()) { auto& x = all[c.last]; x.in = false; x.back = c.now + (x.kind == 2 ? 0. : .3 * (r() % 3)); }
+                }
+                single &= c.single; most = std::max(most, c.longest() / c.bound());
+            }
+            expect(most <= 1, std::format("{:.2f} times the longest wait allowed", most)); expect(single, "one at a time");
+        });
+    });
+}};
+
+const Scenario sharedTurns{"Conversations that take turns", [] {
+    given("steps in any order", [&] {
+        struct Agent { std::vector<u32> text, said; usize max = 0, owed = 0; u64 seen = ~u64{0}; std::unique_ptr<Session::Turn> turn; }; bool same = true, foretold = true;
+        for (u32 seed = 0; seed < 200; ++seed) {
+            std::mt19937 r(seed); Rooms m(4); Session s(m, 2); const auto common = words(seed + 1000, 100); std::array<Agent, 4> all; usize left = 12;
+            while (left > 0 || std::ranges::any_of(all, [](const Agent& a) { return a.turn != nullptr; })) {
+                auto& a = all[r() % 4]; if (!a.turn && left == 0) continue;
+                if (!a.turn) { --left; if (a.text.empty() || a.text.size() > 380) a.text = common; const u32 more = r(); a.text = joined(a.text, words(more, 1 + more % 60)); a.said.clear(); a.max = 1 + r() % 12; a.seen = ~u64{0}; a.turn = s.begin(a.text, a.max, {}, 0, nullptr, [&a](u32 w) { a.said.push_back(w); return true; }, {}, 100); }
+                else { const bool fresh = !a.turn->begun; const usize owed = s.owes(*a.turn); const bool on = s.go(*a.turn); if (fresh) foretold &= owed == a.text.size() - a.turn->stats.reused; if (!on) { same &= a.said == alone(a.text, a.max); a.text = joined(a.text, a.said); a.turn.reset(); } }
+                for (auto& x : all) if (x.turn && !x.turn->begun) { const usize owed = s.owes(*x.turn); foretold &= x.seen != s.moves() || owed == x.owed; x.owed = owed; x.seen = s.moves(); }
+            }
+            same &= m.sound;
+        }
+        then("each one is answered as if it were alone", [&] { expect(same, "the same words"); }); then("what it has to read is known before it begins", [&] { expect(foretold, "as many tokens as it then read, and no change unsaid"); });
+    });
+    given("three agents of the same kind that come while an answer is written", [&] {
+        struct One : Order::Line { usize who = 0; std::unique_ptr<Session::Turn> turn; }; const auto common = words(5, 120); std::array<std::vector<u32>, 4> prompts{words(8, 40)}, said; for (u32 i = 1; i < 4; ++i) prompts[i] = joined(common, words(50 + i, 40));
+        Rooms m(4); Session s(m, 2); Order order(m.batch(), m.seats()); std::vector<One> live; std::array<usize, 4> reused{}; std::vector<usize> by; double now = 0;
+        const auto come = [&](usize i, usize n) { One x; x.who = i; x.turn = s.begin(prompts[i], n, {}, 0, nullptr, [&said, i](u32 w) { said[i].push_back(w); return true; }, {}, i > 0 ? 120 : 0); live.push_back(std::move(x)); };
+        const auto step = [&] { for (auto& x : live) { x.begun = x.turn->begun; x.waits = x.turn->stats.gen == 0; x.owes = s.owes(*x.turn); } const auto x = order.pick(live, now); by.push_back(x->who); now += x->waits ? .3 : .05; if (!s.go(*x->turn)) { reused[x->who] = x->turn->stats.reused; live.erase(x); } };
+        come(0, 60); while (said[0].size() < 3) step(); for (usize i = 1; i < 4; ++i) come(i, 10); by.clear(); while (!live.empty()) step(); const auto first = static_cast<usize>(std::ranges::find(by, usize{1}) - by.begin());
+        then("their instructions are read once, though the answer goes on meanwhile", [&] { expect(reused == std::array<usize, 4>{0, 0, 120, 120}, std::format("{}, {}, {} reused", reused[1], reused[2], reused[3])); expect(first + 1 < by.size() && by[first + 1] == 0, "words between the first two batches"); });
+        then("each one is answered as if it were alone", [&] { bool same = m.sound; for (usize i = 0; i < 4; ++i) same &= said[i] == alone(prompts[i], i > 0 ? 10 : 60); expect(same, "the same words"); });
+    });
+    given("short requests that come while a server writes an answer: one breaks, one is given up", [&] {
+        std::array<std::vector<u32>, 5> prompts{words(8, 60), words(9, 15), words(10, 30), words(11, 25), words(10, 30)}, told; std::array<std::string, 5> how; std::array<usize, 5> after{}; std::atomic<usize> over = 0; std::shared_ptr<std::atomic<bool>> off; std::function<void(Model&)> spy; std::function<void(usize, usize)> ask;
+        Host host([] { return std::make_unique<Rooms>(4); }, 0); host.ready(); spy = [&](Model& e) { if (e.pos == 20) *off = true; else host.soon(spy); };
+        ask = [&](usize i, usize n) {
+            Job j; j.prompt = prompts[i]; j.max = n; if (i == 2) { j.start = 20; off = j.cancelled; j.started = [&] { host.soon(spy); }; } j.done = [&, i](const Stats& st, const std::string& e) { how[i] = e.empty() ? std::string(st.stop) : e; ++over; };
+            j.token = [&, i](u32 t) { if (told[i].empty()) after[i] = told[0].size(); told[i].push_back(t); if (i == 1) throw std::runtime_error("broken"); if (i == 0 && told[0].size() == 5) for (usize k = 1; k < 4; ++k) ask(k, 4); return true; }; host.submit(std::move(j));
+        };
+        ask(0, 200); const bool ended = soon([&] { return over == 4; }); if (ended) ask(4, 10); const bool again = ended && soon([&] { return over == 5; });
+        then("they do not wait for its end", [&] { expect(ended && after[1] == 5 && after[3] == 5, std::format("first words after {} and {} of the answer", after[1], after[3])); });
+        then("each one ends as it should, and the answer is the same", [&] { expect(ended && how[1] == "broken" && how[2] == "abort" && told[2].empty(), how[1] + ", " + how[2]); expect(ended && told[0] == alone(prompts[0], 200) && told[3] == alone(prompts[3], 4), "the same words"); });
+        then("their places are clean for the next one", [&] { expect(again && told[4] == alone(prompts[4], 10) && host.waiting() == 0, "the same words"); });
+    });
+}};
+
+struct BatchedRooms final : Model {
+    struct Room { std::vector<u32> cache = std::vector<u32>(512); u64 state = 1; usize pos = 0; std::array<u64, SNAPS> kept{}; };
+    Plan p; std::vector<Room> rooms; usize at = 0, read = 0, batchCalls = 0, maxBatch = 0; bool sound = true; std::vector<std::array<float, 64>> ys;
+    explicit BatchedRooms(usize n) : rooms(n), ys(std::max<usize>(n, 1)) { p.words = 64; p.blocks = 1; }
+    static u64 mix(u64 s, u32 t) { return (s ^ t) * 0x100000001B3ull + 7; }
+    u64 told(usize k) const { u64 s = 1; for (usize i = 0; i < rooms[k].pos; ++i) s = mix(s, rooms[k].cache[i]); return s; }
+    void fill(std::array<float, 64>& out, u64 s) const { out.fill(0); out[1 + (s >> 7) % 63] = 9; }
+    const Plan& plan() const override { return p; } usize context() const override { return 512; } usize batch() const override { return 32; }
+    usize seats() const override { return rooms.size(); }
+    usize batchSeats() const override { return rooms.size(); }
+    void seat(usize k) override { rooms[at].pos = pos; at = k; pos = rooms[k].pos; }
+    void reset() override { pos = 0; rooms[at].pos = 0; rooms[at].state = 1; }
+    void snapshot(usize k, std::optional<usize> back) override { auto& r = rooms[at]; if (back) { pos = *back; r.pos = *back; r.state = r.kept[k]; } else r.kept[k] = r.state; }
+    void adopt(usize from, usize k, usize n) override { std::copy_n(rooms[from].cache.begin(), n, rooms[at].cache.begin()); rooms[at].kept[k] = rooms[from].kept[k]; }
+    std::span<const float> step(std::span<const u32> t, usize, Profile*) override {
+        auto& r = rooms[at]; for (const u32 x : t) { r.cache[pos++] = x; r.state = mix(r.state, x); } r.pos = pos;
+        read += t.size(); sound &= told(at) == r.state; return again();
+    }
+    void stepSeats(std::span<const usize> s, std::span<const u32> t, Profile*) override {
+        ensure(!s.empty() && s.size() == t.size() && s.size() <= batchSeats(), "bad batch");
+        rooms[at].pos = pos; ++batchCalls; maxBatch = std::max(maxBatch, s.size());
+        for (usize i = 0; i < s.size(); ++i) {
+            for (usize j = 0; j < i; ++j) ensure(s[j] != s[i], "duplicate seat");
+            auto& r = rooms[s[i]]; r.cache[r.pos++] = t[i]; r.state = mix(r.state, t[i]); ++read; sound &= told(s[i]) == r.state; fill(ys[i], r.state);
+        }
+        at = s.back(); pos = rooms[at].pos;
+    }
+    std::span<const float> again() override { fill(ys[0], rooms[at].state); return ys[0]; }
+    std::span<const float> logitsOf(usize i) const override { return ys[i]; }
+    void look(const ProbeLevels&) override {} bool frame(Frame&) override { return false; } std::string device() const override { return "none"; } std::vector<float> wordVector(u32) const override { return {}; }
+    u64 steerId_ = 0; void steer(usize, std::span<const float>, float) override { ++steerId_; } void straight() override { ++steerId_; } u64 steering() const override { return steerId_; }
+};
+std::pair<std::vector<u32>, Stats> aloneWith(const std::vector<u32>& prompt, usize n, const Sampling& sp, u32 eos, const Thought& th = {}) {
+    Rooms m(1); Session s(m, 0); std::vector<u32> o; const auto st = s.run(prompt, n, sp, eos, nullptr, [&](u32 t) { o.push_back(t); return true; }, th); return {o, st};
+}
+
+const Scenario batchedRooms{"Batched conversations side by side", [] {
+    given("four heterogeneous turns stepped through Session::goBatch", [&] {
+        BatchedRooms m(4); Session s(m, 0);
+        const std::array<std::vector<u32>, 4> prompts{words(101, 20), words(102, 35), words(103, 18), words(104, 28)};
+        std::array<Sampling, 4> samps{};
+        samps[1] = {.temp = 0.8f, .topP = 0.9f, .seed = 42, .repeat = 1.1f, .presence = 0.3f, .frequency = 0.1f};
+        Thought th2; th2.open = 60; th2.close = 61; th2.budget = 2; th2.begun = true;
+        const auto ref0 = aloneWith(prompts[0], 10, samps[0], 0).first;
+        usize eosAt = 1; while (eosAt < ref0.size() && std::find(ref0.begin(), ref0.begin() + static_cast<std::ptrdiff_t>(eosAt), ref0[eosAt]) != ref0.begin() + static_cast<std::ptrdiff_t>(eosAt)) ++eosAt;
+        const u32 eos0 = eosAt < ref0.size() ? ref0[eosAt] : 0;
+        const auto ref1 = aloneWith(prompts[1], 10, samps[1], 0).first;
+        const auto ref2 = aloneWith(prompts[2], 8, samps[2], 0, th2).first;
+        const auto ref3 = aloneWith(prompts[3], 14, samps[3], 0).first;
+        std::array<std::vector<u32>, 4> said;
+        std::vector<std::unique_ptr<Session::Turn>> turns;
+        turns.push_back(s.begin(prompts[0], 10, samps[0], eos0, nullptr, [&](u32 w) { said[0].push_back(w); return true; }));
+        turns.push_back(s.begin(prompts[1], 10, samps[1], 0, nullptr, [&](u32 w) { said[1].push_back(w); return true; }));
+        turns.push_back(s.begin(prompts[2], 8, samps[2], 0, nullptr, [&](u32 w) { said[2].push_back(w); return said[2].size() < 5; }, th2));
+        turns.push_back(s.begin(prompts[3], 14, samps[3], 0, nullptr, [&](u32 w) { said[3].push_back(w); return true; }));
+        for (auto& t : turns) while (!t->writing) s.go(*t);
+        std::vector<Session::Turn*> live; for (auto& t : turns) live.push_back(t.get());
+        usize callsWhenOne = 0; bool sawOne = false;
+        while (!live.empty()) {
+            if (live.size() == 1 && !sawOne) { callsWhenOne = m.batchCalls; sawOne = true; }
+            const auto alive = s.goBatch(live);
+            std::vector<Session::Turn*> next;
+            for (usize i = 0; i < live.size(); ++i) if (alive[i]) next.push_back(live[i]);
+            live = std::move(next);
+        }
+        then("each turn matches its solo reference, stops properly, and single survivor uses solo step", [&] {
+            expect(m.sound && m.batchCalls > 0 && m.maxBatch == 4, "batched and sound");
+            expect(sawOne && m.batchCalls == callsWhenOne, "single survivor does not call stepSeats");
+            expect(eosAt < ref0.size() && turns[0]->stats.stop == "stop" && said[0] == std::vector<u32>(ref0.begin(), ref0.begin() + static_cast<std::ptrdiff_t>(eosAt)), "eos stop");
+            expect(turns[1]->stats.stop == "length" && said[1] == ref1, "sampling and penalties");
+            expect(turns[2]->stats.stop == "abort" && said[2] == std::vector<u32>(ref2.begin(), ref2.begin() + 5), "thought budget and abort");
+            expect(turns[3]->stats.stop == "length" && said[3] == ref3, "survivor matches solo without double emit");
+        });
+    });
+    given("four simultaneous requests on Host with BatchedRooms(4)", [&] {
+        BatchedRooms* m = nullptr; Host host([&m] { auto r = std::make_unique<BatchedRooms>(4); m = r.get(); return r; }, 0); host.ready();
+        std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0;
+        host.soon([&](Model&) { while (host.waiting() < 4) std::this_thread::yield(); });
+        for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = words(200 + i, 20 + i * 3); j.max = 18; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 4; });
+        then("all four share steps of width four and match alone()", [&] {
+            bool same = ended && m->sound; for (u32 i = 0; i < 4; ++i) same &= told[i] == alone(words(200 + i, 20 + i * 3), 18);
+            expect(same, "same words"); expect(m->batchCalls > 0 && m->maxBatch == 4, std::format("calls={}, max={}", m->batchCalls, m->maxBatch));
+        });
+    });
+    given("four simultaneous requests sharing a prefix of 120 tokens", [&] {
+        BatchedRooms* m = nullptr; Host host([&m] { auto r = std::make_unique<BatchedRooms>(4); m = r.get(); return r; }, 0); host.ready();
+        const auto common = words(5, 120); std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0, reused = 0;
+        host.soon([&](Model&) { while (host.waiting() < 4) std::this_thread::yield(); });
+        for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = joined(common, words(300 + i, 20)); j.start = 120; j.max = 10; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats& st, const std::string& e) { if (e.empty()) { reused += st.reused; ++over; } }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 4; });
+        then("the prefix is reused three times and decoding is batched", [&] {
+            bool same = ended && m->sound; for (u32 i = 0; i < 4; ++i) same &= told[i] == alone(joined(common, words(300 + i, 20)), 10);
+            expect(same, "same words"); expect(reused == 360, std::format("{} reused", reused.load())); expect(m->batchCalls > 0, "batched");
+        });
+    });
+    given("Host with BatchedRooms(2) and four requests", [&] {
+        BatchedRooms* m = nullptr; Host host([&m] { auto r = std::make_unique<BatchedRooms>(2); m = r.get(); return r; }, 0); host.ready();
+        std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0;
+        for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = words(400 + i, 60); j.max = 20; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 4; });
+        then("all four finish queued with batches of at most two", [&] {
+            bool same = ended && m->sound; for (u32 i = 0; i < 4; ++i) same &= told[i] == alone(words(400 + i, 60), 20);
+            expect(same, "same words"); expect(m->maxBatch <= 2 && host.waiting() == 0, "bounded and drained");
+        });
+    });
+    given("probes or steering active on Host", [&] {
+        BatchedRooms* mp = nullptr; Host probeHost([&mp] { auto r = std::make_unique<BatchedRooms>(4); mp = r.get(); return r; }, 0); probeHost.ready();
+        probeHost.look(levelsOf("timings")); std::array<std::vector<u32>, 2> toldP; std::atomic<usize> overP = 0;
+        probeHost.soon([&](Model&) { while (probeHost.waiting() < 2) std::this_thread::yield(); });
+        for (u32 i = 0; i < 2; ++i) { Job j; j.prompt = words(500 + i, 40); j.max = 12; j.token = [&toldP, i](u32 t) { toldP[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++overP; }; probeHost.submit(std::move(j)); }
+        const bool endP = soon([&] { return overP == 2; });
+        BatchedRooms* ms = nullptr; Host steerHost([&ms] { auto r = std::make_unique<BatchedRooms>(4); ms = r.get(); return r; }, 0); steerHost.ready();
+        steerHost.steer(0, {1.f}); std::array<std::vector<u32>, 2> toldS; std::atomic<usize> overS = 0;
+        for (u32 i = 0; i < 2; ++i) { Job j; j.prompt = words(510 + i, 40); j.max = 12; j.fromPage = true; j.token = [&toldS, i](u32 t) { toldS[i].push_back(t); return true; }; j.done = [&](const Stats&, const std::string& e) { if (e.empty()) ++overS; }; steerHost.submit(std::move(j)); }
+        const bool endS = soon([&] { return overS == 2; });
+        then("both fall back to solo decoding", [&] {
+            bool same = endP && endS && mp->sound && ms->sound;
+            for (u32 i = 0; i < 2; ++i) { same &= toldP[i] == alone(words(500 + i, 40), 12); same &= toldS[i] == alone(words(510 + i, 40), 12); }
+            expect(same, "same words"); expect(mp->batchCalls == 0, "probes disable batching"); expect(ms->batchCalls == 0, "steering disables batching");
+        });
+    });
+}};
+
+struct DraftingRooms final : Model {
+    struct Room { std::vector<u32> cache = std::vector<u32>(512); u64 state = 1; usize pos = 0; std::vector<u64> after; std::array<u64, SNAPS> kept{}; }; struct Row { usize room, from, n; };
+    Plan p; std::vector<Room> rooms; usize at = 0, shared = 0, widest = 0, asked = 0, plain = 0; bool sound = true; std::vector<std::array<float, 64>> ys{25}; std::vector<Row> rows;
+    explicit DraftingRooms(usize n) : rooms(n) { p.words = 64; p.blocks = 1; }
+    static u64 mix(u64 s, u32 t) { return (s ^ t) * 0x100000001B3ull + 7; } static u32 word(u64 s) { return 1 + static_cast<u32>((s >> 7) % 63); }
+    void check(const Room& r) { u64 s = 1; for (usize i = 0; i < r.pos; ++i) s = mix(s, r.cache[i]); sound &= s == r.state; }
+    void take(Room& r, u32 t, usize row) { r.cache.at(r.pos++) = t; r.state = mix(r.state, t); r.after.push_back(r.state); ys.at(row).fill(0); ys[row][word(r.state)] = 9; ys[row][1 + word(r.state) % 63] = 8.5f; }
+    std::vector<u32> draft(const Room& r, u32 next, usize most) const { std::vector<u32> d; u64 s = mix(r.state, next); for (usize i = 0; i < most && (s >> 40) % 8 != 0; ++i) { const u32 w = word(s); d.push_back((s >> 20) % 4 != 0 ? w : w % 63 + 1); s = mix(s, d.back()); } return d; }
+    std::vector<u32> read(usize room, u32 next, usize most, usize row) { auto& r = rooms[room]; auto d = draft(r, next, most); r.after.clear(); take(r, next, row); for (usize i = 0; i < d.size(); ++i) take(r, d[i], row + 1 + i); return d; }
+    void keep(Room& r, usize a) { r.pos -= r.after.size() - 1 - a; r.state = r.after.at(a); check(r); }
+    const Plan& plan() const override { return p; } usize context() const override { return 512; } usize batch() const override { return 32; } usize seats() const override { return rooms.size(); } usize batchSeats() const override { return rooms.size(); } usize drafts() const override { return 4; } bool paced() const override { return true; } bool sharedDrafts() const override { return true; }
+    void seat(usize k) override { rooms[at].pos = pos; at = k; pos = rooms[k].pos; } void reset() override { pos = rooms[at].pos = 0; rooms[at].state = 1; }
+    void snapshot(usize k, std::optional<usize> back) override { auto& r = rooms[at]; if (back) { pos = r.pos = *back; r.state = r.kept[k]; } else r.kept[k] = r.state; }
+    void adopt(usize from, usize k, usize n) override { std::copy_n(rooms[from].cache.begin(), n, rooms[at].cache.begin()); rooms[at].kept[k] = rooms[from].kept[k]; }
+    std::span<const float> step(std::span<const u32> t, usize, Profile*) override { auto& r = rooms[at]; r.pos = pos; for (const u32 x : t) take(r, x, 0); r.after.clear(); pos = r.pos; check(r); return ys[0]; }
+    std::vector<u32> spec(u32 next, usize nd, Profile*) override { rooms[at].pos = pos; return read(at, next, nd, 0); } void accept(std::span<const u32>, usize a) override { keep(rooms[at], a); pos = rooms[at].pos; }
+    std::vector<std::vector<u32>> specSeats(std::span<const usize> s, std::span<const u32> next, std::span<const usize> most, Profile*) override {
+        rooms[at].pos = pos; ++shared; widest = std::max(widest, s.size()); rows.clear(); std::vector<std::vector<u32>> d; usize from = 0; for (usize j = 0; j < s.size(); ++j) { for (const auto& x : rows) ensure(x.room != s[j], "duplicate seat"); asked = std::max(asked, most[j]); plain += most[j] == 0; d.push_back(read(s[j], next[j], most[j], from)); rows.push_back({s[j], from, d[j].size() + 1}); from += d[j].size() + 1; } return d;
+    }
+    void acceptSeats(std::span<const usize> kept) override { ensure(kept.size() == rows.size(), "as many answers as conversations"); for (usize j = 0; j < kept.size(); ++j) keep(rooms[rows[j].room], kept[j]); rows.clear(); pos = rooms[at].pos; }
+    std::span<const float> again() override { ys[0].fill(0); ys[0][word(rooms[at].state)] = 9; ys[0][1 + word(rooms[at].state) % 63] = 8.5f; return ys[0]; } std::span<const float> logitsOf(usize i) const override { return ys[i]; }
+    void look(const ProbeLevels&) override {} bool frame(Frame&) override { return false; } std::string device() const override { return "none"; } std::vector<float> wordVector(u32) const override { return {}; }
+};
+const Scenario draftedRooms{"Batched conversations that write drafts", [] {
+    struct Asked { std::vector<u32> prompt; usize max; Sampling sampling; u32 eos; Thought thought; };
+    const auto draws = [](u32 seed) { std::mt19937 r(seed); Asked a{words(seed, 5 + r() % 60), 1 + r() % 40, {}, static_cast<u32>(r() % 2 ? 1 + r() % 63 : 0), {}}; if (r() % 2) a.sampling = {.temp = 0.8f, .topP = 0.9f, .seed = seed}; if (r() % 4 == 0) { a.sampling.repeat = 1.1f; a.sampling.presence = 0.3f; } if (r() % 4 == 0) { a.thought.open = 60; a.thought.close = 61; a.thought.budget = 3; a.thought.begun = true; } return a; };
+    const auto solo = [](const Asked& a) { DraftingRooms m(1); Session s(m, 0); std::vector<u32> o; const auto st = s.run(a.prompt, a.max, a.sampling, a.eos, nullptr, [&](u32 t) { o.push_back(t); return true; }, a.thought); return std::pair{o, std::string(st.stop)}; };
+    given("answers that join and leave shared steps in any order", [&] {
+        bool same = true, sound = true; usize accepted = 0, drafted = 0, shared = 0, lone = 0, count = 0;
+        for (u32 seed = 0; seed < 150; ++seed) {
+            struct One { Asked asked; std::vector<u32> said; std::unique_ptr<Session::Turn> turn; }; std::mt19937 r(seed); DraftingRooms m(4); Session s(m, 4); std::vector<std::unique_ptr<One>> live; u32 left = 8;
+            while (left > 0 || !live.empty()) {
+                if (left > 0 && live.size() < 4 && r() % 3 == 0) { auto x = std::make_unique<One>(); x->asked = draws(seed * 100 + left--); const auto& a = x->asked; x->turn = s.begin(a.prompt, a.max, a.sampling, a.eos, nullptr, [o = x.get()](u32 t) { o->said.push_back(t); return true; }, a.thought); x->turn->plain = r() % 5 == 0; live.push_back(std::move(x)); }
+                std::vector<Session::Turn*> group; for (const auto& x : live) if (x->turn->writing) group.push_back(x->turn.get()); std::ranges::shuffle(group, r); if (group.size() > 1 && r() % 4 == 0) group.resize(1 + r() % group.size());
+                if (!group.empty() && r() % 4 != 0) { const auto on = s.goBatch(group); for (usize i = 0; i < group.size(); ++i) same &= on[i] == !group[i]->over; } else if (!live.empty()) { s.go(*live[r() % live.size()]->turn); ++lone; }
+                std::erase_if(live, [&](const auto& x) { if (!x->turn->over) return false; const auto good = solo(x->asked); same &= x->said == good.first && x->turn->stats.stop == good.second && x->turn->stats.gen == x->said.size(); accepted += x->turn->stats.accepted; drafted += x->turn->stats.drafted; ++count; return true; });
+            }
+            sound &= m.sound; shared += m.shared;
+        }
+        then("each one is what it would be alone, word by word and without drafts", [&] { expect(same && sound && count == 1200, std::format("{} answers", count)); });
+        then("drafts were kept and refused, alone and together", [&] { expect(accepted > 500 && drafted > accepted + 100 && shared > 1000 && lone > 1000, std::format("{} of {} drafts, {} shared steps, {} others", accepted, drafted, shared, lone)); });
+    });
+    given("four requests on a server, one of them without drafts", [&] {
+        DraftingRooms* m = nullptr; Host host([&m] { auto r = std::make_unique<DraftingRooms>(4); m = r.get(); return r; }, 3); host.ready(); std::array<std::vector<u32>, 4> told; std::atomic<usize> over = 0, kept = 0, bare = 0; host.soon([&](Model&) { while (host.waiting() < 4) std::this_thread::yield(); });
+        for (u32 i = 0; i < 4; ++i) { Job j; j.prompt = words(700 + i, 20 + i); j.max = 60; j.plain = i == 2; j.token = [&told, i](u32 t) { told[i].push_back(t); return true; }; j.done = [&, i](const Stats& st, const std::string& e) { if (i == 2) bare = st.drafted; else kept += st.accepted; if (e.empty()) ++over; }; host.submit(std::move(j)); }
+        const bool ended = soon([&] { return over == 4; });
+        then("they share steps, and the words are the same", [&] { bool same = ended && m->sound; for (u32 i = 0; i < 4; ++i) same &= told[i] == solo({words(700 + i, 20 + i), 60, {}, ~0u, {}}).first; expect(same, "the same words"); expect(m->widest == 4 && m->asked == 3 && m->plain > 0 && kept > 0 && bare == 0, std::format("{} together, {} drafts asked, {} kept, {} without", m->widest, m->asked, kept.load(), bare.load())); });
+    });
+    given("two answers that reach the end of the context", [&] {
+        DraftingRooms m(2); Session s(m, 4); std::array<std::vector<u32>, 2> said; std::vector<std::unique_ptr<Session::Turn>> t; for (usize i = 0; i < 2; ++i) { t.push_back(s.begin(words(800 + static_cast<u32>(i), 480 - 20 * i), 400, {}, ~0u, nullptr, [&said, i](u32 w) { said[i].push_back(w); return true; })); while (!t[i]->writing) s.go(*t[i]); }
+        std::vector<Session::Turn*> live{t[0].get(), t[1].get()}; while (!live.empty()) { const auto on = s.goBatch(live); std::vector<Session::Turn*> next; for (usize i = 0; i < live.size(); ++i) if (on[i]) next.push_back(live[i]); live = std::move(next); }
+        then("they stop there, without a word too many", [&] { expect(m.sound && t[0]->stats.stop == "length" && t[1]->stats.stop == "length" && m.rooms[t[0]->seat].pos <= 512 && m.rooms[t[1]->seat].pos <= 512, "length"); const auto good = solo({words(800, 480), 400, {}, ~0u, {}}).first; expect(said[0].size() >= 26 && said[0].size() <= good.size() && std::equal(said[0].begin(), said[0].end(), good.begin()), std::format("{} words, {} alone", said[0].size(), good.size())); });
     });
 }};
 

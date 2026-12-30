@@ -184,11 +184,14 @@ public:
     std::vector<double> run(std::span<const Phase> phases, bool prof, const std::function<void()>& ready = {}) {
         VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO}; bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT; check(vkBeginCommandBuffer(cb_, &bi), "vkBeginCommandBuffer");
         prof = prof && phases.size() < NQ; if (prof) { vkResetQueryPool(dev_, queries_, 0, NQ); vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, queries_, 0); }
-        VkMemoryBarrier2 bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2}; bar.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; bar.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT; bar.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT;
-        bar.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT; VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO}; dep.memoryBarrierCount = 1; dep.pMemoryBarriers = &bar;
+        VkMemoryBarrier2 bar{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2}; bar.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; bar.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT;
+        VkMemoryBarrier2 barInd = bar;
+        bar.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; bar.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT;
+        barInd.dstStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT; barInd.dstAccessMask = VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT;
+        VkDependencyInfo dep{VK_STRUCTURE_TYPE_DEPENDENCY_INFO}; dep.memoryBarrierCount = 1;
         VkPipeline last = VK_NULL_HANDLE; u32 i = 0;
-        for (const auto& ph : phases) {
-            for (const auto& c : ph) {
+        for (usize k = 0; k < phases.size(); ++k) {
+            for (const auto& c : phases[k]) {
                 if (c.pipe != last) { vkCmdBindPipeline(cb_, VK_PIPELINE_BIND_POINT_COMPUTE, c.pipe); last = c.pipe; }
                 vkCmdPushConstants(cb_, layout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, c.pc.n, c.pc.b);
                 if (c.indirect) {
@@ -198,6 +201,8 @@ public:
                     vkCmdDispatchIndirect(cb_, sb->buf, it->second.off + c.offset);
                 } else vkCmdDispatch(cb_, c.x, c.y, 1);
             }
+            const bool nextIndirect = k + 1 >= phases.size() || std::ranges::any_of(phases[k + 1], [](const Cmd& c) { return c.indirect != VK_NULL_HANDLE; });
+            dep.pMemoryBarriers = nextIndirect ? &barInd : &bar;
             vkCmdPipelineBarrier2(cb_, &dep); if (prof) vkCmdWriteTimestamp2(cb_, VK_PIPELINE_STAGE_2_TOP_OF_PIPE_BIT, queries_, ++i);
         }
         VkMemoryBarrier2 hb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2}; hb.srcStageMask = VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT; hb.srcAccessMask = VK_ACCESS_2_SHADER_WRITE_BIT; hb.dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT; hb.dstAccessMask = VK_ACCESS_2_HOST_READ_BIT;

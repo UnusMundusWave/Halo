@@ -1,0 +1,8 @@
+#version 460
+// Author: UnusMundusWave
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { W2 q; W2 kc; F o; uint first, n, rows, wide; } p;
+void main() {
+    const uint h = gl_WorkGroupID.x, i = gl_WorkGroupID.y * 64 + LANE; if (i >= p.n) return; const uint k = (h / 16 * p.rows + p.first + i) * 32; float d = 0;
+    for (uint c = 0; c < 32; c++) { const uvec2 a = p.q.v[h * 32 + c], b = p.kc.v[k + c]; d += dot(vec4(unpackHalf2x16(a.x), unpackHalf2x16(a.y)), vec4(unpackHalf2x16(b.x), unpackHalf2x16(b.y))); } p.o.v[h * p.wide + i] = d * 0.08838834764831845;
+}

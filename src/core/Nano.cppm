@@ -19,6 +19,7 @@ module;
 #include <cstring>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -44,7 +45,7 @@ export namespace halo {
 
 enum class Mode { Exact, Q8 };
 /// `first`: first block loaded (tests of one block).
-struct Opts { usize first = 0, ctx = 32768, ub = 2048; Mode mode = Mode::Q8; usize layers = ~usize{0}; bool head = true, mtp = true; std::string eyes = {}; usize squares = 0; }; // eyes: the file that sees images, if any, and the squares it may cut one in, 0 for what the model is made for
+struct Opts { usize first = 0, ctx = 32768, ub = 2048; Mode mode = Mode::Q8; usize layers = ~usize{0}; bool head = true, mtp = true; std::string eyes = {}; usize squares = 0, seats = 1; };
 struct Mat { Buf w, s; usize rows = 0, cols = 0; Fmt fmt = Fmt::I8; bool byColumn = false, e2 = false; };
 
 } // namespace halo
@@ -65,6 +66,8 @@ struct Layer { Vec3 read{}, write{}, keep{}; Buf norm; Mat qkv, small, wo; std::
 struct Mtp { Mat eh; Buf ne, nh, norm; Mat qkv, small, wo; Mqa mix; Buf fnorm; Mat up, down; Moe moe; Buf onorm; std::optional<Mat> head; Buf emb; };
 struct Sieve { Mat m; Buf err; float nmax = 0; Buf app, list, val; };
 struct Sign { Buf bits, scale, places, list, val; static constexpr u32 FOUND = 2048; };
+struct Lane { usize seat = 0, pos = 0, slot = 0, from = 0, size = 0; };
+struct Intake { u64 ids = 0, h = 0; Lane lane; };
 struct Tmp { Buf pa, pm, emb, st, xa, xm, xf, y, sm, conv, o, on, ua, h, us, ur, g, lat, ids, w, tiles, sorted, ind, eh, ed, lo, qin, iq, score, sel, logits, hid, hsnap, tok, ctok, e2, cat, mx, mr, mh, dl; };
 
 struct Pipes {
@@ -75,14 +78,11 @@ struct Pipes {
 
 Cmd go(VkPipeline p, Pc&& pc, usize x, usize y) { return {p, std::move(pc), static_cast<u32>(x), static_cast<u32>(y)}; }
 u32 u(usize x) { return static_cast<u32>(x); }
-u32 width(usize t) { return t <= 4 ? u(t) : 8; }
 bool ahead(Fmt f, u32 n) { switch (f) { case Fmt::I8: case Fmt::Fp8: case Fmt::I4: return n <= 4; case Fmt::Mxfp4: return n <= 2; default: return false; } }
 std::vector<std::pair<usize, usize>> packets(usize t) {
     std::vector<std::pair<usize, usize>> v; for (usize o = 0; o < t; o += PACKET) v.emplace_back(o, std::min(PACKET, t - o));
     if (const usize k = v.size(); k > 1 && v[k - 1].second <= 4) { v[k - 2].second -= 16; v[k - 1].first -= 16; v[k - 1].second += 16; } return v;
 }
-usize partsOf(Fmt f, usize t) { return t > 4 ? 1 : f == Fmt::Mxfp4 ? 4 : 8; }
-bool batched(const Mat& m, usize t) { return t > 4 && m.fmt == Fmt::I8 && !m.byColumn; }
 
 } // namespace halo
 
@@ -94,6 +94,7 @@ public:
     Gpu gpu; Opts o; Gguf g;
     /// Test of one block: keeps the streams already placed by `place` instead of starting from the embeddings.
     bool raw = false;
+    bool forgetful = false;
     /// What the interface looks at. Without a level switched on, a step is exactly the one of an engine without probes.
     std::unique_ptr<Probe> probe;
 
@@ -101,7 +102,7 @@ public:
         ensure(g.text("general.architecture") == "nemochonk", "this engine only reads NemoChonk-Nano-95B (nemochonk architecture)");
         ensure(g.num("nemochonk.embedding_length") == D && g.num("nemochonk.expert_count") == 512 && g.num("nemochonk.expert_used_count") == 10 && g.num("nemochonk.ssm.group_count") == 24, "dimensions other than those of NemoChonk-Nano-95B");
         const usize blocks = g.num("nemochonk.block_count") - g.maybe("nemochonk.nextn_predict_layers").value_or(0); ensure(g.has(std::format("blk.{}.hc_attn_mix.weight", blocks - 1)) && !g.has(std::format("blk.{}.hc_attn_mix.weight", blocks)), "the file announces {} blocks, but holds another number", blocks);
-        const usize count = std::min<usize>(blocks - o.first, o.layers);
+        const usize count = std::min<usize>(blocks - o.first, o.layers); ensure(o.seats >= 1 && o.seats <= 8, "--seats {}: 1 to 8 expected", o.seats); kept_.resize(o.seats); if (o.seats > 1 && !hasEnv("HALO_RAM")) room(blocks, count);
         for (usize i = 0; i < count; ++i) { progress(i, count); layers_.push_back(loadLayer(i + o.first)); }
         if (o.head) head_ = loadMat({"output.weight"}, o.mode);
         onorm_ = vec("output_norm.weight"); oread_ = three("hc_head_read.weight");
@@ -109,7 +110,7 @@ public:
         if (head_ && head_->fmt == Fmt::I8) loadSieve();
         if (o.mtp) loadMtp();
         if (!o.eyes.empty()) { eyes_.emplace(gpu, o.eyes, D, o.squares, 10); shown_ = gpu.alloc(o.ub * D * 4, Kind::Vram); }
-        progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE");
+        progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE"); if (o.seats > 1) for (usize k = o.seats; k-- > 0;) { seat(k); reset(); }
         plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10, .memory = "GDP", .probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"};
         for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory, 2 * i}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense, 2 * i + 1}); plan_.units.push_back(!l.ffn ? 0 : u(l.ffn->up.rows)); }
     }
@@ -120,7 +121,7 @@ public:
 
     Album* album() override { return eyes_ ? &eyes_->album : nullptr; }
     void expect(std::span<const u32> tokens) override { if (eyes_) eyes_->look(tokens, true); }
-    void reset() override { pos = 0; slot_ = 0; row_ = 0; owed_.clear(); for (const auto& l : layers_) if (l.gdp) std::memset(l.gdp->state.map, 0, STATE); }
+    void reset() override { pos = 0; slot_ = 0; row_ = 0; owed_.clear(); for (const auto& l : layers_) if (l.gdp) std::memset(l.gdp->state.map + here(l.gdp->state), 0, STATE); }
     std::span<const float> again() override { ensure(row_ == 0 && pos > 0, "nothing read yet"); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, 1); gpu.run(v, false); return filtered() ? std::span<const float>{} : tmp_.logits.floats(VOCAB); }
     /// After a batch of t <= 4 tokens, keeps only the first `keep`.
     void rollback(usize t, usize keep) { ensure(t <= 4 && keep >= 1 && keep <= t, "rollback"); pos -= t - keep; slot_ = (slot_ + 5 - (t - keep)) % 5; }
@@ -157,8 +158,34 @@ public:
     void snapshot(usize k, std::optional<usize> restore) override {
         ensure(k < SNAPS, "snapshot {}", k); if (restore) { pos = *restore; slot_ = 0; row_ = 0; owed_.clear(); } else ensure(row_ == 0, "snapshot during a speculation");
         Phase v; const auto c = [&](u64 a, u64 b, usize n) { v.push_back(restore ? copy(b, a, n) : copy(a, b, n)); };
-        for (const auto& l : layers_) if (l.gdp) { c(l.gdp->state.addr + slot_ * STATE, l.gdp->state.addr + (5 + k) * STATE, STATE / 4); c(l.gdp->ring.addr, l.gdp->ring.addr + (1 + k) * CH * 32, CH * 8); }
-        c(tmp_.hid.addr, tmp_.hsnap.addr + k * D * 4, D); gpu.run({{v}}, false);
+        for (const auto& l : layers_) if (l.gdp) { c(own(l.gdp->state) + slot_ * STATE, own(l.gdp->state) + (5 + k) * STATE, STATE / 4); c(own(l.gdp->ring), own(l.gdp->ring) + (1 + k) * CH * 32, CH * 8); }
+        c(tmp_.hid.addr, own(tmp_.hsnap) + k * D * 4, D); gpu.run({{v}}, false);
+    }
+
+    usize seats() const override { return o.seats; }
+    void seat(usize k) override {
+        if (k == seat_) return; ensure(k < o.seats, "conversation {}", k); ensure(!probing_, "a change of conversation between drafts and their acceptance"); Phases v; const auto keep = [&](bool back) { if (pos > 0 && !forgetful) v.push_back({back ? copy(own(hold_), tmp_.hid.addr, ROWS * D) : copy(tmp_.hid.addr, own(hold_), ROWS * D)}); };
+        const auto change = [&](Place& p) { std::swap(pos, p.pos); std::swap(slot_, p.slot); std::swap(row_, p.row); std::swap(owed_, p.owed); }; keep(false); change(kept_[seat_]); seat_ = k; change(kept_[k]); keep(true); if (!v.empty()) gpu.run(v, false);
+    }
+    usize batchSeats() const override { return o.seats > 1 ? std::min<usize>(o.seats, 4) : 0; }
+    void stepSeats(std::span<const usize> seats, std::span<const u32> tokens, Profile* prof = nullptr) override { together(seats, tokens, std::vector<usize>(seats.size(), 1), prof); shared_.clear(); }
+    bool sharedDrafts() const override { return mtp_ && batchSeats() > 1; }
+    std::vector<std::vector<u32>> specSeats(std::span<const usize> seats, std::span<const u32> tokens, std::span<const usize> most, Profile* prof = nullptr) override {
+        const usize n = seats.size(); ensure(mtp_ && n >= 1 && n <= batchSeats() && most.size() == n, "batch of {} conversations", n); std::vector<usize> sizes(n, 1);
+        for (usize j = 0; j < n; ++j) { ensure(seats[j] < o.seats, "conversation {}", seats[j]); const usize at = seats[j] == seat_ ? pos : kept_[seats[j]].pos; sizes[j] += most[j] > 0 && at > 0 && at + 2 <= o.ctx; }
+        together(seats, tokens, sizes, prof); std::vector<std::vector<u32>> d; for (const auto& l : shared_) d.push_back(drafted(l)); return d;
+    }
+    void acceptSeats(std::span<const usize> kept) override {
+        ensure(kept.size() == shared_.size(), "{} conversations accepted out of {}", kept.size(), shared_.size()); kept_[seat_] = {pos, slot_, row_, owed_};
+        for (usize j = 0; j < kept.size(); ++j) if (const auto& l = shared_[j]; l.size > 1) { ensure(kept[j] < l.size, "{} drafts accepted out of {}", kept[j], l.size - 1); auto& p = kept_[l.seat]; const usize back = l.size - 1 - kept[j]; p.pos -= back; p.slot = (p.slot + 5 - back) % 5; p.row = 1; p.owed = drafted(l); p.owed.resize(kept[j]); }
+        shared_.clear(); const auto& p = kept_[seat_]; pos = p.pos; slot_ = p.slot; row_ = p.row; owed_ = p.owed;
+    }
+    void adopt(usize from, usize k, usize n) override {
+        ensure(from < o.seats && from != seat_ && k < SNAPS && n <= o.ctx, "snapshot {} of conversation {}", k, from); constexpr usize LOT = usize{4} << 20; Phase v;
+        const auto c = [&](const Buf& b, usize off, usize size) { const usize part = b.size / o.seats; for (usize i = off; i < off + size; i += LOT) v.push_back(copy(b.addr + from * part + i, b.addr + seat_ * part + i, std::min(LOT, off + size - i) / 4)); };
+        const auto cache = [&](const Mqa& m) { c(m.kc, 0, n * 512); c(m.vc, 0, n * 512); c(m.ic, 0, n * 256); c(m.vt, 0, std::min(roundUp(n, 16), WAVE) * 512); };
+        for (const auto& l : layers_) if (l.gdp) { c(l.gdp->state, (5 + k) * STATE, STATE); c(l.gdp->ring, (1 + k) * CH * 32, CH * 32); } else cache(*l.mqa);
+        if (mtp_) cache(mtp_->mix); c(tmp_.hsnap, k * D * 4, D * 4); gpu.run({{v}}, false);
     }
 
     bool filtered() const override { return margin && sieve_; }
@@ -210,7 +237,7 @@ public:
         for (usize r = 0; r < D; ++r) { const float d = direction[r] * k; const float* x = &w[r * 4096]; for (usize c = 0; c < 4096; ++c) out[c] += d * x[c]; } return out;
     }
     /// A recurrent state that has read nothing, in a slot. The caches of the attention are left alone.
-    void blank(usize k) { ensure(k < SNAPS, "snapshot {}", k); for (const auto& l : layers_) if (l.gdp) { std::memset(l.gdp->state.map + (5 + k) * STATE, 0, STATE); std::memset(l.gdp->ring.map + (1 + k) * CH * 32, 0, CH * 32); } }
+    void blank(usize k) { ensure(k < SNAPS, "snapshot {}", k); for (const auto& l : layers_) if (l.gdp) { std::memset(l.gdp->state.map + here(l.gdp->state) + (5 + k) * STATE, 0, STATE); std::memset(l.gdp->ring.map + here(l.gdp->ring) + (1 + k) * CH * 32, 0, CH * 32); } }
     /// Experts the router may no longer call, by layer with experts and number; it takes the next ones instead. None: every expert again. Between two steps.
     void silence(std::span<const std::pair<usize, u32>> who) {
         usize k = 0; for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; if (!l.ffn || !l.ffn->moe) continue; const bool on = std::ranges::contains(who, k, &std::pair<usize, u32>::first); if (on || quiet_.contains(k)) { auto b = g.all(std::format("blk.{}.exp_probs_b.bias", i + o.first)); for (const auto& [layer, x] : who) if (layer == k) b.at(x) = -1e20f; l.ffn->moe->bias.write(0, bytesOf(b)); if (on) quiet_.insert(k); else quiet_.erase(k); } ++k; }
@@ -237,8 +264,23 @@ public:
 
 private:
     Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; std::optional<Eyes> eyes_; Buf shown_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_; std::set<usize> quiet_; Buf ear_;
+    static constexpr usize WORDS = 8; usize few_ = 4; std::vector<Lane> shared_;
+    bool wide(usize t) const { return t > few_; }
+    static u32 width(usize t) { return t <= 4 ? u(t) : 8; }
+    usize partsOf(Fmt f, usize t) const { return wide(t) ? 1 : f == Fmt::Mxfp4 ? 4 : 8; }
+    bool batched(const Mat& m, usize t) const { return wide(t) && m.fmt == Fmt::I8 && !m.byColumn; }
+    struct Place { usize pos = 0, slot = 0, row = 0; std::vector<u32> owed; }; static constexpr usize ROWS = 5; std::vector<Place> kept_; usize seat_ = 0; Buf hold_;
 
     // --- loading ---------------------------------------------------------------------------------------------------------
+    Buf each(usize bytes) { return gpu.alloc(o.seats * roundUp(bytes, 256), Kind::Vram); }
+    usize here(const Buf& b) const { return b.size / o.seats * seat_; }
+    u64 of(const Buf& b, usize seat) const { return b.addr + b.size / o.seats * seat; }
+    u64 own(const Buf& b) const { return of(b, seat_); }
+    void room(usize blocks, usize count) const {
+        const usize cache = o.ctx * 1792; usize file = 0, part = (o.mtp ? cache : 0) + (SNAPS + ROWS) * D * 4; for (usize i = o.first; i < o.first + count; ++i) part += g.has(std::format("blk.{}.ssm_a.weight", i)) ? STATE * (5 + SNAPS) + CH * 32 * (1 + SNAPS) : cache;
+        for (const auto& [k, t] : g.tensors) if (const usize i = k.starts_with("blk.") ? std::stoul(k.substr(4)) : o.first; i < blocks ? i >= o.first && i < o.first + count : o.mtp) file += t.rowBytes() * t.rows();
+        const usize need = file + part * o.seats, left = gpu.freeVram(); ensure(need < left, "{} conversations of {} tokens need about {:.1f} GB, {:.1f} GB are free on the GPU: lower --seats or --ctx, or close what else uses it", o.seats, o.ctx, static_cast<double>(need) / 1e9, static_cast<double>(left) / 1e9);
+    }
     Buf vec(const std::string& n) { const auto d = g.all(n); const auto b = gpu.alloc(d.size() * 4, Kind::Vram); b.write(0, bytesOf(d)); return b; }
     Vec3 three(const std::string& n) const { const auto d = g.all(n); ensure(d.size() == 3, "{}", n); return {d[0], d[1], d[2]}; }
     Vec3 diagonal(const std::string& n) const { const auto d = g.all(n); ensure(d.size() == 9 && d[1] == 0 && d[2] == 0 && d[3] == 0 && d[5] == 0 && d[6] == 0 && d[7] == 0, "{} is not diagonal", n); return {d[0], d[4], d[8]}; }
@@ -287,7 +329,7 @@ private:
     }
     Mqa loadMqa(const std::function<std::string(const char*)>& n) {
         Mqa m; m.qn = vec(n("indexer.q_norm.weight")); m.qnb = vec(n("indexer.q_norm.bias")); m.kn = vec(n("indexer.k_norm.weight")); m.knb = vec(n("indexer.k_norm.bias")); m.qb = loadMat({n("indexer.attn_q_b.weight")}, o.mode);
-        m.kc = gpu.alloc(o.ctx * 512, Kind::Vram); m.vc = gpu.alloc(o.ctx * 512, Kind::Vram); m.ic = gpu.alloc(o.ctx * 256, Kind::Vram); m.vt = gpu.alloc(roundUp(o.ctx, 64) * 512, Kind::Vram); return m;
+        m.kc = each(o.ctx * 512); m.vc = each(o.ctx * 512); m.ic = each(o.ctx * 256); m.vt = each(roundUp(o.ctx, 64) * 512); return m;
     }
     Moe loadMoe(const std::function<std::string(const char*)>& n, bool read) {
         Moe m; if (read) m.read = three(n("hc_moe_read.weight")); m.norm = vec(n("ffn_pre_exp_norm.weight")); m.gate = loadMat({n("ffn_gate_inp.weight")}, o.mode); m.bias = vec(n("exp_probs_b.bias")); m.down = loadMat({n("ffn_latent_down.weight")}, o.mode); m.up = loadMat({n("ffn_latent_up.weight")}, o.mode);
@@ -295,7 +337,7 @@ private:
     }
     Layer loadLayer(usize i) {
         const std::function<std::string(const char*)> n = [i](const char* s) { return std::format("blk.{}.{}", i, s); }; Layer l;
-        if (g.has(n("ssm_a.weight"))) { Gdp m; m.state = gpu.alloc(STATE * (5 + SNAPS), Kind::Vram); m.ring = gpu.alloc(CH * 32 * (1 + SNAPS), Kind::Vram); m.a = vec(n("ssm_a.weight")); m.dt = vec(n("ssm_dt.bias")); m.onorm = vec(n("ssm_norm.weight")); m.conv = vec(n("ssm_conv1d.weight")); l.gdp = m; }
+        if (g.has(n("ssm_a.weight"))) { Gdp m; m.state = each(STATE * (5 + SNAPS)); m.ring = each(CH * 32 * (1 + SNAPS)); m.a = vec(n("ssm_a.weight")); m.dt = vec(n("ssm_dt.bias")); m.onorm = vec(n("ssm_norm.weight")); m.conv = vec(n("ssm_conv1d.weight")); l.gdp = m; }
         else l.mqa = loadMqa(n);
         if (g.has(n("ffn_norm.weight"))) {
             Ffn f; if (g.has(n("ffn_gate_inp.weight"))) f.moe = loadMoe(n, true); const auto up = n(f.moe ? "ffn_up_shexp.weight" : "ffn_up.weight"), down = n(f.moe ? "ffn_down_shexp.weight" : "ffn_down.weight");
@@ -325,7 +367,7 @@ private:
         std::stable_sort(places.begin(), places.end(), [&](u32 a, u32 b) { return energy[a].load() > energy[b].load(); });
         sign_.places = gpu.alloc(K * 4, Kind::Vram); sign_.places.write(0, bytesOf(std::span<const u32>(places.data(), K))); // explicit element type: CTAD here breaks MSVC's module attachment
         sign_.bits = gpu.alloc(KW * VOCAB * 4, Kind::Vram); sign_.scale = gpu.alloc(VOCAB * 4, Kind::Vram);
-        sign_.list = gpu.alloc((8 + Sign::FOUND) * 4, Kind::Vram); sign_.list.write(0, bytesOf(std::span<const u32>(&Sign::FOUND, 1))); sign_.val = gpu.alloc(Sign::FOUND * 4, Kind::Vram);
+        const usize many = o.seats > 1 ? 4 : 1; sign_.list = gpu.alloc(many * (8 + Sign::FOUND) * 4, Kind::Vram); for (usize i = 0; i < many; ++i) sign_.list.write(i * (8 + Sign::FOUND) * 4, bytesOf(std::span<const u32>(&Sign::FOUND, 1))); sign_.val = gpu.alloc(many * Sign::FOUND * 4, Kind::Vram);
         parallelFor(VOCAB / 64, [&](usize i) {
             const auto rows = g.rows(t, i * 64, 64); std::vector<u32> word(KW * 64); std::vector<float> sc(64);
             for (usize r = 0; r < 64; ++r) {
@@ -348,9 +390,9 @@ private:
     }
     void allocate() {
         const usize n = o.ub; ensure(n % 16 == 0 && n >= 32, "--ub must be a multiple of 16, 32 or more"); const auto fh = [&](usize k) { return gpu.alloc(n * k * 6, Kind::Vram); }; const auto f = [&](usize k) { return gpu.alloc(n * k * 4, Kind::Vram); }; auto& t = tmp_;
-        t.pa = gpu.alloc(4 * 32 * 16 * 1024, Kind::Vram); t.pm = gpu.alloc(4 * 32 * 16 * 8, Kind::Vram); t.emb = gpu.alloc(n * D * 4, Kind::Host); t.st = f(3 * D); t.xa = fh(D); t.xm = fh(D); t.xf = fh(D); t.y = f(21504); t.sm = f(256); t.conv = f(CH); t.o = f(1536); t.on = fh(4096); t.ua = f(D); t.h = fh(12288); t.us = f(D); t.ur = f(D); t.g = f(512); t.lat = fh(768); t.ids = f(10); t.w = f(10);
+        const usize most = o.seats > 1 ? WORDS : 4; t.pa = gpu.alloc(most * 32 * 16 * 1024, Kind::Vram); t.pm = gpu.alloc(most * 32 * 16 * 8, Kind::Vram); t.emb = gpu.alloc(n * D * 4, Kind::Host); t.st = f(3 * D); t.xa = fh(D); t.xm = fh(D); t.xf = fh(D); t.y = f(21504); t.sm = f(256); t.conv = f(CH); t.o = f(1536); t.on = fh(4096); t.ua = f(D); t.h = fh(12288); t.us = f(D); t.ur = f(D); t.g = f(512); t.lat = fh(768); t.ids = f(10); t.w = f(10);
         t.tiles = f(40); t.sorted = f(20); t.ind = gpu.alloc(256, Kind::Vram); t.eh = gpu.alloc(std::max<usize>(4 * 40960 * 4, (n * 10 + 7680) * 4096 * 2), Kind::Vram); t.ed = gpu.alloc((n * 10 + 7680) * 768 * 4, Kind::Vram); t.lo = fh(768); t.qin = f(D); t.iq = f(512); t.score = gpu.alloc(std::min(n, PACKET) * roundUp(o.ctx, 64) * 4, Kind::Vram); t.sel = f(TOPK);
-        t.logits = gpu.alloc(4 * VOCAB * 4, Kind::Host); t.hid = gpu.alloc((n + 1) * D * 4, Kind::Vram); t.hsnap = gpu.alloc(SNAPS * D * 4, Kind::Vram); t.tok = gpu.alloc(n * 4 + 64, Kind::Host); t.ctok = gpu.alloc(256, Kind::Host); t.e2 = f(D); t.cat = fh(2 * D); t.mx = f(D); t.mr = f(D); t.mh = f(D); t.dl = gpu.alloc(VOCAB * 4, Kind::Vram);
+        t.logits = gpu.alloc(most * VOCAB * 4, Kind::Host); t.hid = gpu.alloc((n + 1) * D * 4, Kind::Vram); t.hsnap = each(SNAPS * D * 4); t.tok = gpu.alloc(n * 4 + 64, Kind::Host); t.ctok = gpu.alloc(256, Kind::Host); t.e2 = f(D); t.cat = fh(2 * D); t.mx = f(D); t.mr = f(D); t.mh = f(D); t.dl = gpu.alloc(VOCAB * 4, Kind::Vram); if (o.seats > 1) hold_ = each(ROWS * D * 4);
     }
     void pipelines() {
         auto& s = pipes_; const auto pipe = [&](const char* n, std::initializer_list<u32> spec, u32 sg = 64) { const std::string_view v = n; gpu.flat = v == "gdp_batch" || v == "expert_sum"; const auto r = gpu.pipe(haloSpirv(n), spec, sg); gpu.flat = false; return r; };
@@ -358,7 +400,7 @@ private:
         s.mqaBatch = pipe("mqa_batch", {}, 32); s.moeUp[0] = pipe("moe_up_reg", {0}, 32); s.moeUp[1] = pipe("moe_up_reg", {1}, 32); s.moeDown = pipe("moe_down_reg", {}, 32);
         for (const u32 n : {1u, 2u, 3u, 4u, 8u}) {
             for (const Fmt f : {Fmt::Bf16, Fmt::Fp8, Fmt::I8, Fmt::Mxfp4, Fmt::I4}) for (const bool a : {false, true}) s.mm[{f, n, a}] = pipe("matmul", {static_cast<u32>(f), n, a, ahead(f, n)});
-            const u32 pe = u(partsOf(Fmt::Mxfp4, n)), pi = u(partsOf(Fmt::I8, n)); for (const bool e2 : {false, true}) s.eu[{n, e2}] = pipe("expert", {3, n, 1, n <= 4 ? 1u : ahead(Fmt::Mxfp4, n), u(e2)}); s.ed[n] = pipe("expert_col", {3, n, pe}); s.col[{n, pi}] = pipe("colmul", {2, n, pi}); s.score[n] = pipe("idx_score", {0, n}); s.tiles[n] = pipe("tiles", {0, n});
+            const u32 pe = u(partsOf(Fmt::Mxfp4, n)), pi = u(partsOf(Fmt::I8, n)); if (n == 8) s.col[{n, 8}] = pipe("colmul", {2, n, 8}); for (const bool e2 : {false, true}) s.eu[{n, e2}] = pipe("expert", {3, n, 1, n <= 4 ? 1u : ahead(Fmt::Mxfp4, n), u(e2)}); s.ed[n] = pipe("expert_col", {3, n, pe}); s.col[{n, pi}] = pipe("colmul", {2, n, pi}); s.score[n] = pipe("idx_score", {0, n}); s.tiles[n] = pipe("tiles", {0, n});
         }
         for (const auto& [k, file, a, b] : {std::tuple{"stream", "stream", 1u, 8u}, {"mix", "mix", 1u, 8u}, {"sum", "expert_sum", 1u, 4u}}) for (const u32 v : {a, b}) s.sp[{k, v}] = pipe(file, {v});
         s.p["real"] = pipe("gemm_real", {0}, 32); s.p["gdp"] = pipe("gdp_batch", {}, 32); s.p["ring"] = pipe("gdp_ring", {}); s.p["wave"] = pipe("mqa_wave", {}, 32); s.p["embed"] = pipe("embed", {0, g.t("token_embd.weight").ty == Ty::Q8_0}); s.p["rows"] = pipe("rows", {2, 1, 0, 1}); s.p["moetiles"] = pipe("moetiles", {16});
@@ -371,6 +413,22 @@ private:
         if (prof) for (usize i = 0; i < us.size(); ++i) (*prof)[labels_[i]] += us[i];
         if (probing_) { steps_.clear(); if (!us.empty()) for (usize i = 0; i < us.size(); ++i) steps_.add(labels_[i], us[i]); }
     }
+    std::vector<u32> drafted(const Lane& l) const { const auto w = tmp_.tok.uints(l.from + l.size).subspan(l.from + 1); return {w.begin(), w.end()}; }
+    void together(std::span<const usize> seats, std::span<const u32> tokens, std::span<const usize> sizes, Profile* prof) {
+        ensure(!seats.empty() && seats.size() <= batchSeats() && tokens.size() == seats.size(), "batch of {} conversations", seats.size()); ensure(!probe && steering() == 0 && !raw, "conversations that move together are neither watched nor steered"); kept_[seat_] = {pos, slot_, row_, owed_}; shared_.clear(); usize t = 0;
+        for (usize j = 0; j < seats.size(); ++j) { const usize k = seats[j]; ensure(k < o.seats && !std::ranges::contains(seats.first(j), k), "conversation {}, out of range or given twice", k); const auto& p = kept_[k]; ensure(p.pos + sizes[j] <= o.ctx, "context full ({} tokens)", o.ctx); ensure(tokens[j] < VOCAB, "token outside the vocabulary"); shared_.push_back({k, p.pos, p.slot, t, sizes[j]}); t += sizes[j]; }
+        ensure(t <= WORDS && (t <= 4 || !filtered()), "step of {} words", t); const auto home = [&](usize k) { return k == seat_ ? tmp_.hid.addr : of(hold_, k); }; const auto row = [](usize i) { return i * D * 4; }; struct Back { usize& few; ~Back() { few = 4; } } back{few_}; few_ = WORDS; Phases ph; labels_.clear(); usize used = 0;
+        const bool aside = row_ != 0 && !std::ranges::contains(seats, seat_); if (aside) ph.push_back({copy(tmp_.hid.addr, of(hold_, seat_), ROWS * D)});
+        for (usize j = 0; j < seats.size(); ++j) { const u32 w = tokens[j]; const usize to = shared_[j].from; if (mtp_) tmp_.tok.write(to * 4, bytesOf(std::span(&w, 1))); else tmp_.emb.write(row(to), bytesOf(g.rows(g.t("token_embd.weight"), w, 1))); }
+        if (mtp_) {
+            for (const auto& l : shared_) if (auto& p = kept_[l.seat]; l.size == 1 && p.row != 0) { const usize a = p.owed.size(); if (a > 0) { const Intake f{tmp_.ctok.addr + used * 4, home(l.seat) + row(p.row), {l.seat, p.pos - 1 - a, 0, 0, a}}; tmp_.ctok.write(used * 4, bytesOf(p.owed)); used += a; mtpKeys(ph, a, {&f, 1}); } ph.push_back({copy(home(l.seat) + row(p.row + a), home(l.seat), D)}); p.row = 0; p.owed.clear(); }
+            draftAll(ph, used, home); labels_.assign(ph.size(), "draft");
+        }
+        record(ph, t, t, shared_); std::vector<Intake> late; if (mtp_) for (const auto& l : shared_) if (l.size == 1 && l.pos > 0) late.push_back({tmp_.tok.addr + l.from * 4, home(l.seat), {l.seat, l.pos - 1, 0, late.size(), 1}}); if (!late.empty()) mtpKeys(ph, late.size(), late);
+        Phase out, in; if (aside) in.push_back(copy(of(hold_, seat_), tmp_.hid.addr, ROWS * D)); for (const auto& l : shared_) { const usize to = l.size > 1; out.push_back(copy(tmp_.hid.addr + row(1 + l.from), of(hold_, l.seat) + row(to), l.size * D)); if (l.seat == seat_) in.push_back(copy(of(hold_, l.seat) + row(to), tmp_.hid.addr + row(to), l.size * D)); }
+        if (!forgetful) { ph.push_back(std::move(out)); if (!in.empty()) ph.push_back(std::move(in)); } labels_.resize(ph.size(), "mtp"); submit(ph, prof);
+        for (const auto& l : shared_) { auto& p = kept_[l.seat]; p.pos += l.size; p.slot = (p.slot + l.size) % 5; } const auto& p = kept_[seat_]; pos = p.pos; slot_ = p.slot; row_ = p.row; owed_ = p.owed;
+    }
     void note(usize nlog) { for (usize i = 0; i < nlog; ++i) steps_.kept[i] = kept(i); probe->finish(steps_); }
     void beginProbe(usize t, bool speculative) { probing_ = probe && probe->begin(t, pos, speculative); }
 
@@ -382,7 +440,7 @@ private:
         for (usize b = 0; b < t; b += PACKET) { const usize n = std::min(PACKET, t - b); v.push_back(go(pipes_.gemm.at(act), Pc().p(m.w.addr).p(m.s.addr).p(xh + b * m.cols * 2).p(y + b * ys * (act ? 2 : 4)).u(u(m.cols)).u(u(m.rows)).u(u(n)).u(u(m.cols)).u(u(ys)).u(0x44444444u), ceilDiv(n, 128), ceilDiv(m.rows, 128))); } return v;
     }
     Phase real(const Mat& m, u64 x, u64 xh, u64 y, usize t, usize ys) const {
-        if (batched(m, t)) return gemm(m, xh, y, t, ys, false); /* a file whose router is not BF16 */ if (t <= 4 || m.fmt != Fmt::Bf16 || m.byColumn) return {mul(m, x, y, t, ys, false)}; Phase v;
+        if (batched(m, t)) return gemm(m, xh, y, t, ys, false); /* a file whose router is not BF16 */ if (!wide(t) || m.fmt != Fmt::Bf16 || m.byColumn) return {mul(m, x, y, t, ys, false)}; Phase v;
         for (usize b = 0; b < t; b += PACKET) { const usize n = std::min(PACKET, t - b); v.push_back(go(pipes_["real"], Pc().p(m.w.addr).p(m.s.addr).p(xh + b * m.cols * 2).p(y + b * ys * 4).u(u(m.cols)).u(u(m.rows)).u(u(n)).u(u(m.cols)).u(u(ys)).u(0x44444444u), ceilDiv(n, 128), ceilDiv(m.rows, 64))); } return v;
     }
     /// y[t] = W x[t]
@@ -397,21 +455,25 @@ private:
         const u32 flags = (w ? 1 : 0) | (w && w->b ? 2 : 0) | (a ? 4 : 0) | (b ? 8 : 0) | (a && a->half ? 16 : 0) | (b && b->half ? 32 : 0) | (a && a->half == 2 ? 64 : 0) | (b && b->half == 2 ? 128 : 0); const Vec3 z{}; const Write w0 = w.value_or(Write{0, {}, z, z}); const Read ra = a.value_or(Read{0, 0, z}), rb = b.value_or(Read{0, 0, z});
         return go(pipes_.sp.at({"stream", u(sp)}), Pc().p(tmp_.st.addr + from * 3 * D * 4).p(w0.a).p(w0.b.value_or(0)).p(ra.norm).p(ra.to).p(rb.norm).p(rb.to).f(w0.keep).f(w0.write).f(ra.weights).f(rb.weights).u(flags).u(u(o.ub)), t, 1);
     }
+    Cmd cache(const Mqa& m, const Lane& l) const { const auto& b = tmp_; return go(pipes_["kv"], Pc().p(b.y.addr + l.from * 21504 * 4 + 4096 * 4).p(b.sm.addr + l.from * 256 * 4).p(m.kn.addr).p(m.knb.addr).p(of(m.kc, l.seat)).p(of(m.vc, l.seat)).p(of(m.ic, l.seat)).p(of(m.vt, l.seat)).u(u(l.pos)).u(21504).u(256), l.size, 1); }
     /// Embedding + hidden state -> input of the MTP block -> K, V and indexer key for `t` positions.
     void mtpKeys(Phases& ph, usize t, u64 ids, u64 h, usize mpos) const {
         if (t > PACKET) { for (const auto& [b, n] : packets(t)) mtpKeys(ph, n, ids + b * 4, h + b * D * 4, mpos + b); return; }
+        const Intake one{ids, h, {seat_, mpos, 0, 0, t}}; mtpKeys(ph, t, {&one, 1});
+    }
+    void mtpKeys(Phases& ph, usize t, std::span<const Intake> who) const {
         const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto add = [&](Phase&& pre, Phase&& c) { if (!pre.empty()) ph.push_back(std::move(pre)); ph.push_back(std::move(c)); };
-        ph.push_back({go(pipes_["embed"], Pc().p(ids).p(m.emb.addr).p(b.e2.addr).p(shown_.addr), t, 1)}); ph.push_back({go(pipes_["cat"], Pc().p(b.e2.addr).p(h).p(m.ne.addr).p(m.nh.addr).p(b.cat.addr), t, 1)});
+        Phase in, cat, kv, first; for (const auto& [ids, h, l] : who) in.push_back(go(pipes_["embed"], Pc().p(ids).p(m.emb.addr).p(b.e2.addr + l.from * D * 4).p(shown_.addr), l.size, 1)); ph.push_back(std::move(in)); for (const auto& [ids, h, l] : who) cat.push_back(go(pipes_["cat"], Pc().p(b.e2.addr + l.from * D * 4).p(h).p(m.ne.addr).p(m.nh.addr).p(b.cat.addr + l.from * 2 * D * 4), l.size, 1)); ph.push_back(std::move(cat));
         { Phase pre; auto c = prod(pre, m.eh, b.cat.addr, 0, b.mx.addr, t, D); add(std::move(pre), std::move(c)); }
         ph.push_back({go(pipes_.sp.at({"mix", 1}), Pc().p(b.mx.addr).p(0).p(0).p(0).p(m.norm.addr).p(b.xa.addr).p(m.moe.norm.addr).p(b.xm.addr).u(8), t, 1)});
         { Phase pre; auto c = prod(pre, m.qkv, b.xa.addr, 0, b.y.addr, t, 21504); c.push_back(mul(m.small, b.xa.addr, b.sm.addr, t, 256, false)); add(std::move(pre), std::move(c)); }
-        ph.push_back({go(pipes_["kv"], Pc().p(b.y.addr + 4096 * 4).p(b.sm.addr).p(x.kn.addr).p(x.knb.addr).p(x.kc.addr).p(x.vc.addr).p(x.ic.addr).p(x.vt.addr).u(u(mpos)).u(21504).u(256), t, 1)});
+        for (usize i = 0; i < who.size(); ++i) (std::ranges::any_of(who.first(i), [&](const Intake& f) { return f.lane.seat == who[i].lane.seat; }) ? first : kv).push_back(cache(x, who[i].lane)); if (!first.empty()) ph.push_back(std::move(first)); ph.push_back(std::move(kv));
     }
     /// One draft token: `t` rows to catch up, of which only the last goes to the head; writes the argmax to `dst`.
     void draft(Phases& ph, usize t, u64 ids, u64 h, usize mpos, u64 dst) const {
         mtpKeys(ph, t, ids, h, mpos); const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto at = [&](const Buf& k, usize s) { return k.addr + (t - 1) * 4 * s; }; const usize last = mpos + t - 1;
-        Phases a(1); if (last + 1 > TOPK) { a[0].push_back(go(pipes_["ln"], Pc().p(at(b.xa, D)).p(x.qn.addr).p(x.qnb.addr).p(b.qin.addr), 1, 1)); a.push_back({mul(x.qb, b.qin.addr, b.iq.addr, 1, 512, false)}); for (auto& c : index(x.ic, at(b.sm, 256), last, 1)) a.push_back(std::move(c)); a.emplace_back(); }
-        { auto v = attention(at(b.y, 21504), x, last, 1); a.back().insert(a.back().end(), v[0].begin(), v[0].end()); for (usize i = 1; i < v.size(); ++i) a.push_back(std::move(v[i])); }
+        Phases a(1); if (last + 1 > TOPK) { a[0].push_back(go(pipes_["ln"], Pc().p(at(b.xa, D)).p(x.qn.addr).p(x.qnb.addr).p(b.qin.addr), 1, 1)); a.push_back({mul(x.qb, b.qin.addr, b.iq.addr, 1, 512, false)}); for (auto& c : index(x.ic, at(b.sm, 256), {seat_, last, 0, 0, 1})) a.push_back(std::move(c)); a.emplace_back(); }
+        { auto v = attention(at(b.y, 21504), x, {seat_, last, 0, 0, 1}); a.back().insert(a.back().end(), v[0].begin(), v[0].end()); for (usize i = 1; i < v.size(); ++i) a.push_back(std::move(v[i])); }
         a.push_back({mul(m.wo, b.on.addr, b.ua.addr, 1, D, false)}); a.push_back({go(pipes_.sp.at({"mix", 1}), Pc().p(at(b.mx, D)).p(b.ua.addr).p(0).p(b.mr.addr).p(m.fnorm.addr).p(b.xf.addr).p(0).p(0).u(5), 1, 1)});
         a.push_back({mul(m.up, b.xf.addr, b.h.addr, 1, 4096, true)}); a.push_back({mul(m.down, b.h.addr, b.us.addr, 1, D, false)});
         auto r = experts(m.moe, at(b.xm, D), 1);
@@ -430,24 +492,52 @@ private:
             ph.push_back({std::move(exact)}); ph.push_back({go(pipes_["sign best"], Pc().p(sign_.val.addr).p(sign_.list.addr).p(dst), 1, 1)});
         } else { ph.push_back({mul(m.head ? *m.head : sieve_->m, b.mh.addr, b.dl.addr, 1, VOCAB, false)}); ph.push_back({go(pipes_["argmax"], Pc().p(b.dl.addr).p(dst).u(u(VOCAB)), 1, 1)}); }
     }
-    /// Scores of the indexer then choice of the 2048 best keys, for `t` tokens from `at`.
-    std::array<Phase, 2> index(const Buf& ic, u64 sm, usize at, usize t) const {
-        const auto& b = tmp_; const u32 n = width(t), cap = u(roundUp(o.ctx, 64));
-        return {Phase{go(pipes_.score.at(n), Pc().p(b.iq.addr).p(sm).p(ic.addr).p(b.score.addr).u(u(at)).u(u(t)).u(512).u(256).u(128).u(cap), ceilDiv(at + t, 256), ceilDiv(t, n))}, Phase{go(pipes_["topk"], Pc().p(b.score.addr).p(b.sel.addr).u(u(at)).u(cap), t, 1)}};
+    void draftAll(Phases& ph, usize used, const std::function<u64(usize)>& home) const {
+        const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto row = [](usize i) { return i * D * 4; }; std::vector<const Lane*> was;
+        for (usize r = 0;; ++r) {
+            std::vector<const Lane*> on; for (const auto& l : shared_) if (l.size > r + 1) on.push_back(&l); if (on.empty()) return; const usize n = on.size(); usize t = n; std::vector<Intake> who; std::vector<Lane> last;
+            for (usize i = 0; i < n; ++i) {
+                const auto& l = *on[i]; const auto& p = kept_[l.seat]; const usize a = r ? 0 : p.owed.size(); last.push_back({l.seat, l.pos - 1 + r, 0, i, 1}); who.push_back({b.tok.addr + (l.from + r) * 4, r ? b.mh.addr + row(static_cast<usize>(std::ranges::find(was, on[i]) - was.begin())) : home(l.seat) + row(p.row + a), last.back()}); if (a == 0) continue;
+                b.ctok.write(used * 4, bytesOf(p.owed)); Intake f{b.ctok.addr + used * 4, home(l.seat) + row(p.row), {l.seat, l.pos - 1 - a, 0, t, a}}; used += a; if (t + a <= WORDS) { who.push_back(f); t += a; } else { f.lane.from = 0; mtpKeys(ph, a, {&f, 1}); }
+            }
+            mtpKeys(ph, t, who); was = on; Phases a(1); auto [chosen, heads] = attend(x, last);
+            if (std::ranges::any_of(last, beyond)) { a[0].push_back(go(pipes_["ln"], Pc().p(b.xa.addr).p(x.qn.addr).p(x.qnb.addr).p(b.qin.addr), n, 1)); a.push_back({mul(x.qb, b.qin.addr, b.iq.addr, n, 512, false)}); for (auto& c : chosen) a.push_back(std::move(c)); a.emplace_back(); }
+            a.back().insert(a.back().end(), heads[0].begin(), heads[0].end()); for (usize i = 1; i < heads.size(); ++i) a.push_back(std::move(heads[i]));
+            a.push_back({mul(m.wo, b.on.addr, b.ua.addr, n, D, false)}); a.push_back({go(pipes_.sp.at({"mix", 1}), Pc().p(b.mx.addr).p(b.ua.addr).p(0).p(b.mr.addr).p(m.fnorm.addr).p(b.xf.addr).p(0).p(0).u(5), n, 1)}); a.push_back({mul(m.up, b.xf.addr, b.h.addr, n, 4096, true)}); a.push_back({mul(m.down, b.h.addr, b.us.addr, n, D, false)});
+            auto e = experts(m.moe, b.xm.addr, n); const usize hold = n > 1 ? 3 : 2, shift = a.size() > e.size() ? a.size() - e.size() : 0; for (usize i = 0; i < e.size(); ++i) { const usize j = i < hold ? i : i + shift; if (j < a.size()) a[j].insert(a[j].end(), e[i].begin(), e[i].end()); else a.push_back(std::move(e[i])); } for (auto& c : a) ph.push_back(std::move(c));
+            ph.push_back({go(pipes_.sp.at({"mix", m.down.byColumn ? u(partsOf(m.down.fmt, n)) : 1}), Pc().p(b.mr.addr).p(b.us.addr).p(b.ur.addr).p(0).p(m.onorm.addr).p(b.mh.addr).p(0).p(0).u(3), n, 1)}); Phase find, exact, best;
+            for (usize i = 0; i < n; ++i) {
+                const u64 h = b.mh.addr + row(i), to = b.tok.addr + (on[i]->from + r + 1) * 4, list = sign_.list.addr + i * (8 + Sign::FOUND) * 4, val = sign_.val.addr + i * Sign::FOUND * 4;
+                if (!signs_) { ph.push_back({mul(m.head ? *m.head : sieve_->m, h, b.dl.addr, 1, VOCAB, false)}); ph.push_back({go(pipes_["argmax"], Pc().p(b.dl.addr).p(to).u(u(VOCAB)), 1, 1)}); continue; }
+                find.push_back(go(pipes_["sign head"], Pc().p(sign_.bits.addr).p(sign_.scale.addr).p(sign_.places.addr).p(h).p(list), 80, 1)); exact.push_back(go(pipes_["rows"], Pc().p(head_->w.addr).p(head_->s.addr).p(h).p(val).p(list).u(u(D)).u(u(VOCAB)).u(1).u(u(D)).u(u(VOCAB)), Sign::FOUND / 64, 1)); best.push_back(go(pipes_["sign best"], Pc().p(val).p(list).p(to), 1, 1));
+            }
+            if (signs_) { ph.push_back(std::move(find)); ph.push_back(std::move(exact)); ph.push_back(std::move(best)); }
+        }
     }
-    /// Attention.
-    Phases attention(u64 q, const Mqa& m, usize at, usize t) const {
-        const auto& b = tmp_; const auto &kc = m.kc, &vc = m.vc;
-        if (t > 4 && at + t <= WAVE) return {{go(pipes_["wave"], Pc().p(q).p(kc.addr).p(m.vt.addr).p(b.sel.addr).p(b.on.addr).u(u(at)).u(21504).u(u(t)), t, 1)}};
-        if (t > 4) return {{go(pipes_.mqaBatch, Pc().p(q).p(kc.addr).p(vc.addr).p(kc.addr).p(vc.addr).p(b.sel.addr).p(b.on.addr).u(u(at)).u(21504).u(u(t)), t, 1)}};
-        return {{go(pipes_["part"], Pc().p(q).p(kc.addr).p(vc.addr).p(b.sel.addr).p(b.pa.addr).p(b.pm.addr).u(u(at)).u(21504), ceilDiv(std::min(at + t, TOPK), 64), t)}, {go(pipes_["comb"], Pc().p(b.pa.addr).p(b.pm.addr).p(b.on.addr).u(u(at)), 16, t)}};
+    std::array<Phase, 2> index(const Buf& ic, u64 sm, const Lane& l) const {
+        const auto& b = tmp_; const u32 n = width(l.size), cap = u(roundUp(o.ctx, 64)); const u64 score = b.score.addr + l.from * cap * 4;
+        return {Phase{go(pipes_.score.at(n), Pc().p(b.iq.addr + l.from * 512 * 4).p(sm).p(of(ic, l.seat)).p(score).u(u(l.pos)).u(u(l.size)).u(512).u(256).u(128).u(cap), ceilDiv(l.pos + l.size, 256), ceilDiv(l.size, n))}, Phase{go(pipes_["topk"], Pc().p(score).p(b.sel.addr + l.from * TOPK * 4).u(u(l.pos)).u(cap), l.size, 1)}};
+    }
+    Phases attention(u64 q, const Mqa& m, const Lane& l) const {
+        const auto& b = tmp_; const u64 kc = of(m.kc, l.seat), vc = of(m.vc, l.seat); const usize at = l.pos, t = l.size;
+        if (t > 4 && at + t <= WAVE) return {{go(pipes_["wave"], Pc().p(q).p(kc).p(of(m.vt, l.seat)).p(b.sel.addr).p(b.on.addr).u(u(at)).u(21504).u(u(t)), t, 1)}};
+        const u64 pa = b.pa.addr + l.from * 32 * 16 * 1024, pm = b.pm.addr + l.from * 32 * 16 * 8;
+        if (t > 4) return {{go(pipes_.mqaBatch, Pc().p(q).p(kc).p(vc).p(kc).p(vc).p(b.sel.addr).p(b.on.addr).u(u(at)).u(21504).u(u(t)), t, 1)}};
+        return {{go(pipes_["part"], Pc().p(q).p(kc).p(vc).p(b.sel.addr + l.from * TOPK * 4).p(pa).p(pm).u(u(at)).u(21504), ceilDiv(std::min(at + t, TOPK), 64), t)}, {go(pipes_["comb"], Pc().p(pa).p(pm).p(b.on.addr + l.from * 4096 * 4).u(u(at)), 16, t)}};
+    }
+    static bool beyond(const Lane& l) { return l.pos + l.size > TOPK; }
+    std::pair<std::array<Phase, 2>, Phases> attend(const Mqa& m, std::span<const Lane> who) const {
+        std::pair<std::array<Phase, 2>, Phases> r; auto& [chosen, heads] = r; for (const auto& x : who) {
+            if (beyond(x)) { auto c = index(m.ic, tmp_.sm.addr + x.from * 256 * 4, x); for (usize k = 0; k < 2; ++k) std::ranges::move(c[k], std::back_inserter(chosen[k])); }
+            auto c = attention(tmp_.y.addr + x.from * 21504 * 4, m, x); heads.resize(c.size()); for (usize k = 0; k < c.size(); ++k) std::ranges::move(c[k], std::back_inserter(heads[k]));
+        } return r;
     }
     /// Chain of the routed experts, from the routing to the way back up to the width of the model.
     Phases experts(const Moe& e, u64 xm, usize t, bool ready = false) const {
-        const auto& b = tmp_; const u32 n = width(t); Phases m; Phase pre; auto dn = prod(pre, e.down, xm, 0, b.lat.addr, t, 768, ready); if (!pre.empty()) m.push_back(std::move(pre)); for (auto& x : real(e.gate, xm, hx(xm, D), b.g.addr, t, 512)) dn.push_back(std::move(x)); m.push_back(std::move(dn));
+        const auto& b = tmp_; const u32 n = wide(t) ? 8 : std::min(u(t), 4u); Phases m; Phase pre; auto dn = prod(pre, e.down, xm, 0, b.lat.addr, t, 768, ready); if (!pre.empty()) m.push_back(std::move(pre)); for (auto& x : real(e.gate, xm, hx(xm, D), b.g.addr, t, 512)) dn.push_back(std::move(x)); m.push_back(std::move(dn));
         const u64 inv = b.sorted.addr + o.ub * 40; m.push_back({go(pipes_["route"], Pc().p(b.g.addr).p(e.bias.addr).p(b.ids.addr).p(b.w.addr).p(b.tiles.addr).p(b.sorted.addr).p(b.ind.addr).u(u(t)), t, 1)});
         const auto indirect = [&](VkPipeline p, Pc&& pc, u64 off) { Cmd c{p, std::move(pc)}; c.indirect = b.ind.buf; c.offset = off; return c; }; const auto base = [&](const Mat& k, u64 x, u64 y) { return Pc().p(k.w.addr).p(k.s.addr).p(x).p(y).p(b.tiles.addr).p(b.sorted.addr).u(u(k.cols)).u(u(k.rows)); };
-        if (t > 4) {
+        if (wide(t)) {
             m.push_back({go(pipes_["moetiles"], Pc().p(b.ids.addr).p(b.tiles.addr).p(b.sorted.addr).p(inv).p(b.ind.addr).u(u(t * 10)), 1, 1), half(b.lat.addr, 768, 0, t)});
             m.push_back({indirect(pipes_.moeUp[e.eu.e2], base(e.eu, hx(b.lat.addr, 768), b.eh.addr), 0)}); m.push_back({indirect(pipes_.moeDown, base(e.ed, b.eh.addr, b.ed.addr), 12)});
         } else {
@@ -460,14 +550,13 @@ private:
     }
     /// Output head for `n` states at `x`.
     void headCommands(Phases& out, u64 x, usize n) const {
-        if (!head_) return; const auto& h = *head_; if (!filtered()) { out.push_back({mul(h, x, tmp_.logits.addr, n, VOCAB, false)}); return; } const auto& c = *sieve_; const float f[2] = {*margin, c.nmax};
+        if (!head_) return; const auto& h = *head_; if (!filtered() || n > 4) { out.push_back({mul(h, x, tmp_.logits.addr, n, VOCAB, false)}); return; } const auto& c = *sieve_; const float f[2] = {*margin, c.nmax};
         out.push_back({mul(c.m, x, c.app.addr, n, VOCAB, false)}); out.push_back({go(pipes_["level"], Pc().p(c.app.addr).p(x).p(h.w.addr).p(h.s.addr).p(c.list.addr).u(u(VOCAB)).u(u(D)).u(u(STEP)).f(f), n, 1)});
         out.push_back({go(pipes_["sort"], Pc().p(c.app.addr).p(c.err.addr).p(c.list.addr).u(u(VOCAB)).u(u(STEP)).u(u(CAP)), VOCAB / 1024, n)}); Phase exact;
         for (usize i = 0; i < n; ++i) { const u64 l = i * STEP * 4; Cmd k{pipes_["rows"], Pc().p(h.w.addr).p(h.s.addr).p(x + i * D * 4).p(c.val.addr + i * CAP * 4).p(c.list.addr + l).u(u(D)).u(u(VOCAB)).u(1).u(u(D)).u(u(VOCAB))}; k.indirect = c.list.buf; k.offset = l + 4; exact.push_back(std::move(k)); } out.push_back(std::move(exact));
     }
 
-    /// Records the pass of `t` tokens over every block, then the head for the last `nlog`.
-    void record(Phases& out, usize t, usize nlog) {
+    void record(Phases& out, usize t, usize nlog, std::span<const Lane> lanes = {}) {
         const auto& b = tmp_; auto lab = labels_; lab.resize(out.size(), "mtp"); const auto push = [&](std::string_view n, Phase&& c) { out.push_back(std::move(c)); lab.push_back(n); };
         if (mtp_) push("streams", {go(pipes_["embed"], Pc().p(b.tok.addr).p(mtp_->emb.addr).p(b.emb.addr).p(shown_.addr), t, 1)});
         std::optional<Write> pending = Write{b.emb.addr, {}, Vec3{}, Vec3{1, 1, 1}}; usize sp = 1; Probe* look = probing_ ? probe.get() : nullptr; usize ear = 0;
@@ -476,30 +565,34 @@ private:
         for (usize il = 0; il < layers_.size(); ++il) {
             const auto& l = layers_[il]; const Moe* moe = l.ffn && l.ffn->moe ? &*l.ffn->moe : nullptr; if (raw && il == 0) pending.reset();
             if (il > 0 && steering() != 0 && *steered_ == il - 1) { push("streams", {stream(t, sp, pending, {}, {})}); push("steering", {go(pipes_["steer"], Pc().p(b.st.addr).p(push_.addr).f(std::array{strength_}), t, 1)}); pending.reset(); sp = 1; }
-            const auto coop = [&](const Mat& k) { return t > 4 && !k.byColumn && (k.fmt == Fmt::I8 || k.fmt == Fmt::Bf16); }; const int ha = batched(l.qkv, t) ? (!look && coop(l.small) && (l.gdp || pos + t <= TOPK) ? 2 : 1) : coop(l.small), hm = !moe ? 0 : batched(moe->down, t) ? (!look && coop(moe->gate) ? 2 : 1) : coop(moe->gate);
+            const auto coop = [&](const Mat& k) { return wide(t) && !k.byColumn && (k.fmt == Fmt::I8 || k.fmt == Fmt::Bf16); }; const int ha = batched(l.qkv, t) ? (!look && coop(l.small) && (l.gdp || pos + t <= TOPK) ? 2 : 1) : coop(l.small), hm = !moe ? 0 : batched(moe->down, t) ? (!look && coop(moe->gate) ? 2 : 1) : coop(moe->gate);
             push("streams", {stream(t, sp, pending, Read{l.norm.addr, b.xa.addr, l.read, ha}, moe ? std::optional(Read{moe->norm.addr, b.xm.addr, moe->read, hm}) : std::nullopt)});
             std::vector<std::pair<std::string_view, Phase>> a; const auto add = [&](std::string_view n, Phase&& c) { a.emplace_back(n, std::move(c)); }; const auto addPre = [&](Phase&& c) { if (!c.empty()) add("f16 conversion", std::move(c)); };
             const auto split = packets(t);
             for (usize i = 0; i < split.size(); ++i) {
-                const auto [from, n] = split[i]; const u64 xo = from * D * 4; const usize at = pos + from, slot = (slot_ + i) % 5;
+                const auto [from, n] = split[i]; const u64 xo = from * D * 4; const usize at = pos + from, slot = (slot_ + i) % 5; const Lane self{seat_, at, slot, 0, n}; const auto who = lanes.empty() ? std::span(&self, 1) : lanes;
                 Phase pre; auto c = prod(pre, l.qkv, b.xa.addr, from, b.y.addr, n, 21504, batched(l.qkv, t)); addPre(std::move(pre)); auto sm = real(l.small, b.xa.addr + xo, hx(b.xa.addr, D) + from * D * 2, b.sm.addr, n, 256); c.push_back(std::move(sm[0]));
                 if (l.gdp) {
                     const auto& m = *l.gdp; add("projections", std::move(c));
-                    if (n > 4) {
-                        add("gdp", {go(pipes_["gdp"], Pc().p(b.y.addr).p(m.conv.addr).p(m.ring.addr).p(b.sm.addr).p(m.a.addr).p(m.dt.addr).p(m.state.addr).p(b.o.addr).u(u(n)).u(u(at)).u(u(slot)).u(21504).u(256), 4, 24)});
-                        add("gdp", {go(pipes_["ring"], Pc().p(b.y.addr).p(m.ring.addr).u(u(n)).u(u(at)).u(21504), 66, 8)});
+                    if (wide(n)) {
+                        add("gdp", {go(pipes_["gdp"], Pc().p(b.y.addr).p(m.conv.addr).p(own(m.ring)).p(b.sm.addr).p(m.a.addr).p(m.dt.addr).p(own(m.state)).p(b.o.addr).u(u(n)).u(u(at)).u(u(slot)).u(21504).u(256), 4, 24)});
+                        add("gdp", {go(pipes_["ring"], Pc().p(b.y.addr).p(own(m.ring)).u(u(n)).u(u(at)).u(21504), 66, 8)});
                     } else {
-                        add("gdp conv", {go(pipes_["conv"], Pc().p(b.y.addr).p(m.conv.addr).p(m.ring.addr).p(b.conv.addr).u(u(n)).u(u(at)).u(21504), 168, 1)});
-                        add("gdp delta", {go(pipes_["delta"], Pc().p(b.conv.addr).p(b.sm.addr).p(m.a.addr).p(m.dt.addr).p(m.state.addr).p(b.o.addr).u(u(n)).u(u(slot)).u(256), 384, 1)});
+                        Phase conv, delta; for (const auto& x : who) {
+                            conv.push_back(go(pipes_["conv"], Pc().p(b.y.addr + x.from * 21504 * 4).p(m.conv.addr).p(of(m.ring, x.seat)).p(b.conv.addr + x.from * CH * 4).u(u(x.size)).u(u(x.pos)).u(21504), 168, 1));
+                            delta.push_back(go(pipes_["delta"], Pc().p(b.conv.addr + x.from * CH * 4).p(b.sm.addr + x.from * 256 * 4).p(m.a.addr).p(m.dt.addr).p(of(m.state, x.seat)).p(b.o.addr + x.from * 1536 * 4).u(u(x.size)).u(u(x.slot)).u(256), 384, 1));
+                        }
+                        add("gdp conv", std::move(conv)); add("gdp delta", std::move(delta));
                     }
                     add("gdp output", {go(pipes_["out"], Pc().p(b.o.addr).p(b.y.addr + CH * 4).p(m.onorm.addr).p(b.on.addr).u(21504), 24, n)});
-                    if (look && i + 1 == split.size()) look->gdpState(a.back().second, il, m.state.addr, slot, n);
+                    if (look && i + 1 == split.size()) look->gdpState(a.back().second, il, own(m.state), slot, n);
                 } else {
-                    const auto& m = *l.mqa; const bool distant = at + n > TOPK; const bool qh = batched(m.qb, n); if (distant) c.push_back(go(pipes_[qh ? "ln_h" : "ln"], Pc().p(b.xa.addr + xo).p(m.qn.addr).p(m.qnb.addr).p(b.qin.addr), n, 1)); add("projections", std::move(c));
-                    Phase v{go(pipes_["kv"], Pc().p(b.y.addr + 4096 * 4).p(b.sm.addr).p(m.kn.addr).p(m.knb.addr).p(m.kc.addr).p(m.vc.addr).p(m.ic.addr).p(m.vt.addr).u(u(at)).u(21504).u(256), n, 1)}; if (distant) for (auto& x : qh ? gemm(m.qb, b.qin.addr, b.iq.addr, n, 512, false) : Phase{mul(m.qb, b.qin.addr, b.iq.addr, n, 512, false)}) v.push_back(std::move(x)); add("cache kv", std::move(v));
-                    if (distant) for (auto& x : index(m.ic, b.sm.addr, at, n)) add("indexer", std::move(x)); for (auto& x : attention(b.y.addr, m, at, n)) add("attention", std::move(x));
+                    const auto& m = *l.mqa; const bool distant = std::ranges::any_of(who, beyond); const bool qh = batched(m.qb, n); if (distant) c.push_back(go(pipes_[qh ? "ln_h" : "ln"], Pc().p(b.xa.addr + xo).p(m.qn.addr).p(m.qnb.addr).p(b.qin.addr), n, 1)); add("projections", std::move(c));
+                    Phase v; for (const auto& x : who) v.push_back(cache(m, x)); if (distant) for (auto& x : qh ? gemm(m.qb, b.qin.addr, b.iq.addr, n, 512, false) : Phase{mul(m.qb, b.qin.addr, b.iq.addr, n, 512, false)}) v.push_back(std::move(x)); add("cache kv", std::move(v));
+                    auto [chosen, heads] = attend(m, who);
+                    if (distant) for (auto& x : chosen) add("indexer", std::move(x)); for (auto& x : heads) add("attention", std::move(x));
                     if (look && distant && i + 1 == split.size()) look->selection(a.back().second, il, b.sel.addr, n);
-                    if (look && i + 1 == split.size()) { const usize k = t <= 4 ? look->lensToken() : n - 1; look->threads(a.back().second, il, b.y.addr + k * 21504 * 4, m.kc.addr, m.vc.addr, b.sel.addr + k * TOPK * 4, at + k + 1); }
+                    if (look && i + 1 == split.size()) { const usize k = t <= 4 ? look->lensToken() : n - 1; look->threads(a.back().second, il, b.y.addr + k * 21504 * 4, own(m.kc), own(m.vc), b.sel.addr + k * TOPK * 4, at + k + 1); }
                 }
                 Phase pre2; auto w = prod(pre2, l.wo, b.on.addr, 0, b.ua.addr + xo, n, D); addPre(std::move(pre2)); add("projections", std::move(w));
             }
@@ -515,9 +608,9 @@ private:
             } else { sp = 1; pending = Write{b.ua.addr, {}, l.keep, l.write}; }
             if (serial_) { // one label per stage
                 static constexpr std::string_view big[] = {"f16 conversion", "moe router+latent", "moe choice", "moe sort", "moe up", "moe down", "moe sum", "f16 conversion", "moe latent output"}, small[] = {"moe router+latent", "moe choice", "moe sort", "moe up", "moe down", "moe sum", "moe latent output"};
-                const auto names = t > 4 ? std::span<const std::string_view>(big) : std::span<const std::string_view>(small); const usize k = m.size(); for (usize i = 0; i < k; ++i) { const usize j = k >= 7 || i < 2 ? i : i + 1; add(j < names.size() ? names[j] : "moe", std::move(m[i])); } m.clear();
+                const auto names = wide(t) ? std::span<const std::string_view>(big) : std::span<const std::string_view>(small); const usize k = m.size(); for (usize i = 0; i < k; ++i) { const usize j = k >= 7 || i < 2 ? i : i + 1; add(j < names.size() ? names[j] : "moe", std::move(m[i])); } m.clear();
             }
-            if (t <= 4 && !m.empty() && a.size() > m.size()) {
+            if (!wide(t) && !m.empty() && a.size() > m.size()) {
                 const usize sh = a.size() - m.size(), hk = t > 1 ? 3 : 2;
                 for (usize i = 0; i < m.size(); ++i) { const usize j = i < hk ? i : i + sh; a[j].second.insert(a[j].second.end(), m[i].begin(), m[i].end()); }
                 for (auto& [nm, cs] : a) push(nm, std::move(cs));

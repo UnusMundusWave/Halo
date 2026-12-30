@@ -12,7 +12,7 @@ The engine turned out to be very fast: on the machine it was written for, it rea
 
 Halo runs [NemoChonk-Nano-95B-A7B-Preview](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), the open-weight mixture-of-experts model by Mistral AI and NVIDIA, on the integrated GPU of an AMD Strix Halo chip. While the model answers, nineteen live views show what it computes: which experts wake up, which words compete, how the meaning moves through the layers.
 
-Halo also computes GPT-2 and Qwen3.8 Flash Next, with a probe after every write in the state: [how a model enters](docs/MODELS.md).
+Halo also computes GPT-2, Qwen3.8 Flash Next and Muse Glimmer 1.5, with a probe after every write in the state: [how a model enters](docs/MODELS.md).
 
 Every point, line and colour comes from values the model computed, for that answer or for the lists of words and texts it reads once.
 
@@ -131,7 +131,7 @@ Radeon 8060S, 28 December 2026, full model, median of 5 passes. Details, minimum
 | Writing, 2 drafts | 60.2 | 25.4 |
 | Writing, up to 3 drafts | 62.1 | not tried |
 
-Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs three: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 4 % faster than Gufo 0.44.0 without drafts, Gufo reads 2 to 13 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
+Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs four: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 4 % faster than Gufo 0.44.0 without drafts, Gufo reads 2 to 13 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
 
 ### Qwen3.8 Flash Next
 
@@ -148,6 +148,18 @@ Radeon 8060S, 28 December 2026, the abliterated IQ3_S build and its draft layer,
 
 Same files, same machine, same questions. Against [Strata](https://github.com/Niko1221/Strata), Halo reads short prompts faster and long ones 15 % slower. It writes the list faster; on the three other texts the gap is 3 % at most, too small to mean anything. Minimums, maximums and method: [docs/RESULTS.md](docs/RESULTS.md#against-strata).
 
+### Several agents at once
+
+`halo-mistral serve --seats 4` computes up to 4 conversations together, on NemoChonk Nano and Qwen3.8. Agents that each read about 12,000 tokens of code, then ask two more questions, 30 December 2026. Tokens written per second, all agents together, the time spent reading included.
+
+| Agents | NemoChonk Nano: Halo | Gufo 0.44.0 | Qwen3.8 Flash Next: Halo | Strata 0.1.94 |
+|---|---|---|---|---|
+| 1 | 42.7 | 40.4 | 29.9 | 33.6 |
+| 2 | 59.6 | 47.6 | not measured | not measured |
+| 4 | 78.8 | 58.8 | 48.0 | 48.1 |
+
+On Nano, Halo is ahead of [Gufo](https://github.com/gufo-org/gufo) in every case. On Qwen3.8, Halo and [Strata](https://github.com/Niko1221/Strata) are level: the gap is smaller than the one between two passes. Details: [docs/RESULTS.md](docs/RESULTS.md#several-agents-at-once).
+
 On NemoChonk Nano, the probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. On Qwen3.8 Flash Next, these two cost 51 % and 7 %, and each of the others 3 % at most. They only run when a view that needs them is open.
 
 ## Is it right?
@@ -160,8 +172,8 @@ Issues and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Limits
 
-- Three architectures, one machine, Windows only. Some views only exist for NemoChonk Nano.
-- It writes text only. Qwen3.8 and Nano also read images, through the API. One generation at a time.
+- Four architectures, one machine, Windows only. Some views only exist for NemoChonk Nano.
+- It writes text only. Qwen3.8, Nano and Muse Glimmer also read images, through the API.
 - Projections lose most of the information. Each view says how much it keeps.
 - The lists of words and texts behind the axes, the styles and the kinds of text are short, and were written for this project.
 
