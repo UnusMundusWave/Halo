@@ -96,32 +96,17 @@ Of the 20 answers written with the same question by both versions, 19 are the sa
 
 ## Several agents at once
 
-30 December 2026, same machine, nothing else on the GPU. Each agent sends three requests in a row: a file of about 12,000 tokens with a question, then two more questions. The requests are the same for both engines, character for character, and go through their servers with 4 seats. The engines take turns (A, B, B, A) and are loaded again each time: two passes, mean, with the gap between the two passes. Tokens written per second, all agents together, the time spent reading included. Temperature 0.7, 500 tokens per answer with thinking, 350 without.
+30 December 2026, same machine, nothing else on the GPU. Each agent sends three requests in a row: a file of about 12,000 tokens with a question, then two more questions. The requests are the same for both engines, character for character, and go through their servers with 4 seats. The engines take turns (A, B, B, A) and are loaded again each time: two passes, mean, with the gap between the two passes. Tokens written per second, all agents together, the time spent reading included.
 
-NemoChonk Nano, the build of the comparison with Gufo above, Gufo 0.44.0:
-
-| Agents | Thinking | Halo | Gufo | Halo against Gufo |
+| Agents | NemoChonk Nano: Halo | Gufo 0.44.0 | Qwen3.8 Flash Next: Halo | Strata 0.1.94 |
 |---|---|---|---|---|
-| 1 | low | 42.7 (3 %) | 40.4 (3 %) | +6 % |
-| 2 | low | 59.6 (0 %) | 47.6 (1 %) | +25 % |
-| 4 | low | 78.8 (2 %) | 58.8 (0 %) | +34 % |
-| 4, nothing kept between requests | low | 50.3 (1 %) | 40.0 (0 %) | +26 % |
-| 1 | high | 44.3 (4 %) | 41.6 (4 %) | +6 % |
-| 4 | high | 80.0 (1 %) | 59.0 (1 %) | +36 % |
+| 1 | 42.7 (3 %) | 40.4 (3 %) | 29.9 (16 %) | 33.6 (10 %) |
+| 2 | 59.6 (0 %) | 47.6 (1 %) | not measured | not measured |
+| 4 | 78.8 (2 %) | 58.8 (0 %) | 48.0 (1 %) | 48.1 (3 %) |
 
-Qwen3.8 Flash Next, the smaller file, Strata 0.1.94:
-
-| Agents | Thinking | Halo | Strata | Halo against Strata |
-|---|---|---|---|---|
-| 1 | none | 26.1 (3 %) | 23.8 (16 %) | no clear gap |
-| 2 | none | 30.1 (6 %) | 27.0 (18 %) | no clear gap |
-| 4 | none | 28.9 (1 %) | 27.3 (12 %) | no clear gap |
-| 4, nothing kept between requests | none | 18.9 (23 %) | 18.4 (9 %) | no clear gap |
-| 1 | yes | 29.9 (16 %) | 33.6 (10 %) | no clear gap |
-| 4 | yes | 48.0 (1 %) | 48.1 (3 %) | level |
-
-- On Qwen3.8 without thinking, the two engines often stop early and do not write the same number of tokens, which moves these figures. With thinking, every answer has 500 tokens, but not the same content: Strata ends the thinking at about 250 tokens to leave room for the answer, Halo does not.
-- On the first request of 4 agents with thinking, the first word comes after 24 s with Halo and 18 s with Strata, which reads long texts faster. On the next ones, after 0.7 s and 1.0 s.
+- On NemoChonk Nano, Halo is 6 % ahead of Gufo with one agent, 25 % with two and 34 % with four. On Qwen3.8 Flash Next, there is no clear gap with Strata.
+- NemoChonk Nano is the build of the comparison with Gufo above, Qwen3.8 the smaller file. Every answer has 500 tokens, reasoning included; temperature 0.7.
+- On the first request of 4 agents, Qwen3.8 gives its first word after 24 s with Halo and 18 s with Strata, which reads long texts faster. On the next ones, after 0.7 s and 1.0 s.
 - These speeds do not say whether an answer is good.
 
 Computed together, are the words the same as alone? Four conversations written together with drafts, each compared with itself alone:

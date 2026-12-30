@@ -150,12 +150,12 @@ Same files, same machine, same questions. Against [Strata](https://github.com/Ni
 
 ### Several agents at once
 
-`halo-mistral serve --seats 4` computes up to 4 conversations together, on NemoChonk Nano and Qwen3.8. Agents that each read about 12,000 tokens of code, then ask two more questions, with thinking, 30 December 2026. Tokens written per second, all agents together, the time spent reading included.
+`halo-mistral serve --seats 4` computes up to 4 conversations together, on NemoChonk Nano and Qwen3.8. Agents that each read about 12,000 tokens of code, then ask two more questions, 30 December 2026. Tokens written per second, all agents together, the time spent reading included.
 
 | Agents | NemoChonk Nano: Halo | Gufo 0.44.0 | Qwen3.8 Flash Next: Halo | Strata 0.1.94 |
 |---|---|---|---|---|
 | 1 | 42.7 | 40.4 | 29.9 | 33.6 |
-| 2 | 59.6 | 47.6 | | |
+| 2 | 59.6 | 47.6 | not measured | not measured |
 | 4 | 78.8 | 58.8 | 48.0 | 48.1 |
 
 On Nano, Halo is ahead of [Gufo](https://github.com/gufo-org/gufo) in every case. On Qwen3.8, Halo and [Strata](https://github.com/Niko1221/Strata) are level: the gap is smaller than the one between two passes. Details: [docs/RESULTS.md](docs/RESULTS.md#several-agents-at-once).
