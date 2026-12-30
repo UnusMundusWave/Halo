@@ -524,7 +524,7 @@ struct DraftingRooms final : Model {
 };
 const Scenario draftedRooms{"Batched conversations that write drafts", [] {
     struct Asked { std::vector<u32> prompt; usize max; Sampling sampling; u32 eos; Thought thought; };
-    const auto draws = [](u32 seed) { std::mt19937 r(seed); Asked a{words(seed, 5 + r() % 60), 1 + r() % 40, {}, r() % 2 ? 1 + r() % 63 : 0, {}}; if (r() % 2) a.sampling = {.temp = 0.8f, .topP = 0.9f, .seed = seed}; if (r() % 4 == 0) { a.sampling.repeat = 1.1f; a.sampling.presence = 0.3f; } if (r() % 4 == 0) { a.thought.open = 60; a.thought.close = 61; a.thought.budget = 3; a.thought.begun = true; } return a; };
+    const auto draws = [](u32 seed) { std::mt19937 r(seed); Asked a{words(seed, 5 + r() % 60), 1 + r() % 40, {}, static_cast<u32>(r() % 2 ? 1 + r() % 63 : 0), {}}; if (r() % 2) a.sampling = {.temp = 0.8f, .topP = 0.9f, .seed = seed}; if (r() % 4 == 0) { a.sampling.repeat = 1.1f; a.sampling.presence = 0.3f; } if (r() % 4 == 0) { a.thought.open = 60; a.thought.close = 61; a.thought.budget = 3; a.thought.begun = true; } return a; };
     const auto solo = [](const Asked& a) { DraftingRooms m(1); Session s(m, 0); std::vector<u32> o; const auto st = s.run(a.prompt, a.max, a.sampling, a.eos, nullptr, [&](u32 t) { o.push_back(t); return true; }, a.thought); return std::pair{o, std::string(st.stop)}; };
     given("answers that join and leave shared steps in any order", [&] {
         bool same = true, sound = true; usize accepted = 0, drafted = 0, shared = 0, lone = 0, count = 0;
