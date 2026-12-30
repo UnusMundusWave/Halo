@@ -1,0 +1,44 @@
+#version 460
+// Author: UnusMundusWave
+// Attention between patches, without order: one head, sixteen patches that look at all of them. x: patches, y: head.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#define LX 128
+#include "c.glsl"
+#ifndef HEAD
+#define HEAD 72
+#endif
+layout(buffer_reference, scalar, buffer_reference_align = 2) buffer H { float16_t v[]; };
+layout(push_constant, scalar) uniform P { H heads; H o; uint n, N; } p;
+const uint NSG = LX / 32, WIDE = (HEAD + 15) / 16 * 16, PER = WIDE / 16;
+shared float sc[NSG * 256], all_[LX], top[NSG * 16]; // [subgroup][patch that looks][patch looked at]
+shared float16_t ps[NSG * 256];
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+#define SYNC subgroupMemoryBarrierShared(); subgroupBarrier()
+void main() {
+    const uint l = LANE, sg = gl_SubgroupID, base = sg * 256, row = l % 16, part = l / 16 * 8, so = base + row * 16 + part, first = gl_WorkGroupID.x * 16, h = gl_WorkGroupID.y, NB = p.N / 16, one = p.N * WIDE, qs = (h * p.N + first) * WIDE, ks = (16 + h) * one, vs = (32 + h) * one;
+    const float scale = inversesqrt(float(HEAD)); MA q[PER]; [[unroll]] for (uint c = 0; c < PER; c++) coopMatLoad(q[c], p.heads.v, qs + c * 16, WIDE, gl_CooperativeMatrixLayoutRowMajor);
+#define SCORES(b) { ACC s = ACC(0.0); [[unroll]] for (uint c = 0; c < PER; c++) { MB k; coopMatLoad(k, p.heads.v, ks + (b) * 16 * WIDE + c * 16, WIDE, gl_CooperativeMatrixLayoutColumnMajor); s = coopMatMulAdd(q[c], k, s); } coopMatStore(s, sc, base, 16, gl_CooperativeMatrixLayoutRowMajor); SYNC; }
+    float high = -1e30, sum = 0;
+    for (uint b = sg; b < NB; b += NSG) { SCORES(b) [[unroll]] for (uint i = 0; i < 8; i++) if (b * 16 + part + i < p.n) high = max(high, sc[so + i] * scale); SYNC; }
+    high = max(high, subgroupShuffleXor(high, 16)); if (l < 16) top[sg * 16 + l] = high; barrier(); [[unroll]] for (uint s = 0; s < NSG; s++) high = max(high, top[s * 16 + row]);
+    ACC a[PER]; [[unroll]] for (uint c = 0; c < PER; c++) a[c] = ACC(0.0);
+    for (uint b = sg; b < NB; b += NSG) {
+        SCORES(b) [[unroll]] for (uint i = 0; i < 8; i++) { const float w = b * 16 + part + i < p.n ? exp(sc[so + i] * scale - high) : 0; sum += w; ps[so + i] = float16_t(w); } SYNC;
+        MA w; coopMatLoad(w, ps, base, 16, gl_CooperativeMatrixLayoutRowMajor); [[unroll]] for (uint c = 0; c < PER; c++) { MB v; coopMatLoad(v, p.heads.v, vs + b * 16 * WIDE + c * 16, WIDE, gl_CooperativeMatrixLayoutRowMajor); a[c] = coopMatMulAdd(w, v, a[c]); } SYNC;
+    }
+    all_[sg * 32 + l] = sum; barrier();
+    [[unroll]] for (uint c = 0; c < PER; c++) {
+        coopMatStore(a[c], sc, base, 16, gl_CooperativeMatrixLayoutRowMajor); barrier();
+        [[unroll]] for (uint k = 0; k < 2; k++) {
+            const uint e = k * LX + sg * 32 + l, r = e / 16, ch = c * 16 + e % 16; if (ch >= HEAD) continue; float v = 0, z = 0; [[unroll]] for (uint s = 0; s < NSG; s++) v += sc[s * 256 + e]; [[unroll]] for (uint i = 0; i < LX / 16; i++) z += all_[i * 16 + r];
+            p.o.v[(first + r) * 16 * HEAD + h * HEAD + ch] = float16_t(v / z);
+        }
+        barrier();
+    }
+}

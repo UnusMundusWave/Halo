@@ -11,6 +11,7 @@
 #include <format>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <random>
@@ -35,6 +36,8 @@ import halo.chat;
 import halo.session;
 import halo.host;
 import halo.ask;
+import halo.picture;
+import halo.sight;
 import halo.server;
 import halo.source;
 import halo.sense;
@@ -142,12 +145,52 @@ const Scenario requests{"Requests to the API", [] {
         then("a value out of reason is refused, and so is a request without a message", [&] { expect(throws([&] { openai(R"(,"top_p":2)"); }) && throws([&] { openai(R"(,"repeat_penalty":0)"); }) && throws([&] { openai(R"(,"stop":[1])"); }), "values"); expect(throws([] { askOpenAi(parseJson("{}"), {}); }) && throws([] { askAnthropic(parseJson(R"({"messages":[]})"), {}); }), "messages"); });
     });
     given("an Anthropic conversation with a tool", [&] {
-        const auto j = Json(fromAnthropic(parseJson(R"({"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"weather","description":"d","input_schema":{"type":"object"}}],
-            "messages":[{"role":"user","content":"Paris?"},{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":""},{"type":"text","text":"I look."},{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"12 C"}]},{"type":"text","text":"So?"}]}]})")));
+        std::vector<std::shared_ptr<Picture>> none; const auto j = Json(fromAnthropic(parseJson(R"({"system":[{"type":"text","text":"Be brief.","cache_control":{"type":"ephemeral"}}],"tools":[{"name":"weather","description":"d","input_schema":{"type":"object"}}],
+            "messages":[{"role":"user","content":"Paris?"},{"role":"assistant","content":[{"type":"thinking","thinking":"hm","signature":""},{"type":"text","text":"I look."},{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"text","text":"12 C"}]},{"type":"text","text":"So?"}]}]})"), nullptr, none));
         then("the template receives the same one, with the old reasoning on its own", [&] {
             const auto& m = *j["messages"].array(); expect(m.size() == 5, "five messages"); expect(*m[0]["role"].str() == "system" && *m[0]["content"].str() == "Be brief.", "system"); expect(*m[2]["content"].str() == "I look." && *(*m[2]["tool_calls"].array())[0]["function"]["arguments"].str() == R"({"city":"Paris"})", "the call"); expect(*m[2]["reasoning_content"].str() == "hm" && !m[0]["reasoning_content"].str(), "the reasoning");
             expect(*m[3]["role"].str() == "tool" && *m[3]["tool_call_id"].str() == "t1" && *m[3]["content"].str() == "12 C", "its result"); expect(*m[4]["role"].str() == "user" && *m[4]["content"].str() == "So?", "the question"); expect(*(*j["tools"].array())[0]["function"]["name"].str() == "weather", "the tool");
         });
+    });
+}};
+
+/// Four pixels by two, some of them transparent; and a photo, red then blue, taken with the camera on its side.
+const std::string DRAWING = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAYAAAB/qH1jAAAAIElEQVR42gXBoQEAIBAAITR+t7qrk58gkijYizfnKsIHvbcJuauve3YAAAAASUVORK5CYII=", PHOTO = "/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAA0JCgsKCA0LCgsODg0PEyAVExISEyccHhcgLikxMC4pLSwzOko+MzZGNywtQFdBRkxOUlNSMj5aYVpQYEpRUk//2wBDAQ4ODhMREyYVFSZPNS01T09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT09PT0//wgARCAAIABADAREAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABUBAQEAAAAAAAAAAAAAAAAAAAYE/9oADAMBAAIQAxAAAAEMaIK4v//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAQUCP//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8BP//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8BP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEABj8CP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8hP//aAAwDAQACAAMAAAAQb//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQMBAT8QP//EABQRAQAAAAAAAAAAAAAAAAAAABD/2gAIAQIBAT8QP//EABQQAQAAAAAAAAAAAAAAAAAAABD/2gAIAQEAAT8QP//Z";
+const Scenario images{"Images in a request", [] {
+#ifdef _WIN32
+    given("a drawing with transparent parts, and a photo held on its side", [&] {
+        const auto d = decodeImage(fromBase64(DRAWING)), p = decodeImage(fromBase64(PHOTO)); const auto at = [](const Image& a, usize x, usize y) { const u8* c = &a.rgb[(y * a.wide + x) * 3]; return std::array<int, 3>{c[0], c[1], c[2]}; };
+        then("the drawing lies on white", [&] { expect(d.wide == 4 && d.high == 2 && at(d, 0, 0) == std::array{255, 0, 0} && at(d, 3, 0) == std::array{255, 255, 255} && at(d, 0, 1) == std::array{127, 127, 127} && at(d, 1, 1) == std::array{10, 20, 30} && at(d, 3, 1) == std::array{255, 255, 255}, "pixels"); });
+        then("the photo stands upright", [&] { expect(p.wide == 8 && p.high == 16 && at(p, 4, 2)[0] > 200 && at(p, 4, 2)[2] < 60 && at(p, 4, 13)[2] > 200 && at(p, 4, 13)[0] < 60, "red above blue"); });
+        then("anything else is refused", [&] { expect(throws([] { decodeImage(fromBase64("R0lGODlhAQABAAAAACw=")); }) && throws([] { auto b = fromBase64(PHOTO); b.resize(40); decodeImage(b); }) && throws([] { fromBase64("not base64!"); }), "a GIF, a cut file, a text"); });
+    });
+    given("a model that sees", [&] {
+        Album album({7, [](usize w, usize h) { const auto [a, b] = qwenSize(w, h, 1024); return std::pair{b / 32, a / 32}; }}), rows({7, [](usize, usize) { return std::pair<usize, usize>{2, 3}; }, 8, 9}); const auto drawing = album.open(fromBase64(DRAWING)), photo = album.open(fromBase64(PHOTO)); const auto data = [](const char* kind, const std::string& b) { return std::format("data:image/{};base64,{}", kind, b); };
+        then("the same file gives the same tokens, another one shares none", [&] { expect(album.open(fromBase64(DRAWING))->tokens == drawing->tokens && drawing->tokens.front() != photo->tokens.front() && isPicture(drawing->tokens.front()) && drawing->tokens.size() == drawing->rows * drawing->cols && album.shape(photo->tokens.back()) == std::pair{photo->rows, photo->cols}, "tokens"); });
+        then("a model that wants a token after each row gets it", [&] { const auto v = rows.open(fromBase64(DRAWING))->tokens; expect(v.size() == 8 && v[3] == 8 && v[7] == 9 && isPicture(v[2]) && isPicture(v[4]) && v[4] == v[2] + 1, "two rows of three"); });
+        then("both formats put the images where they were", [&] {
+            const auto a = askOpenAi(parseJson(std::format(R"({{"messages":[{{"role":"user","content":[{{"type":"text","text":"What is it?"}},{{"type":"image_url","image_url":{{"url":"{}"}}}},{{"type":"image_url","image_url":{{"url":"{}"}}}}]}}]}})", data("png", DRAWING), data("jpeg", PHOTO))), {}, &album);
+            const auto& c = *(*a.chat["messages"].array())[0]["content"].array(); expect(a.pictures.size() == 2 && a.pictures[0] == drawing && a.pictures[1] == photo && c.size() == 3 && *c[0]["text"].str() == "What is it?" && *c[1]["type"].str() == "image" && !c[1]["image_url"].object(), "OpenAI");
+            const auto b = askAnthropic(parseJson(std::format(R"({{"messages":[{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"t","content":[{{"type":"text","text":"the file"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"{}"}}}}]}}]}}]}})", DRAWING)), {}, &album);
+            const auto& m = *b.chat["messages"].array(); expect(m.size() == 1 && *m[0]["role"].str() == "tool" && b.pictures.size() == 1 && m[0]["content"].array()->size() == 2 && *(*m[0]["content"].array())[1]["type"].str() == "image", "Anthropic, in the result of a tool");
+        });
+        then("each mark becomes its image, and a text cannot make one up", [&] {
+            const auto v = withPictures({1, 7, 2, 7, 3}, 7, {drawing, photo}); expect(v.size() == 3 + drawing->tokens.size() + photo->tokens.size() && v[1] == drawing->tokens[0] && v[2 + drawing->tokens.size()] == photo->tokens[0], "in order"); expect(throws([&] { withPictures({1, 7, 7}, 7, {drawing}); }) && throws([&] { withPictures({1}, 7, {drawing}); }), "as many marks as images");
+            const auto j = without(parseJson(R"({"messages":[{"content":"a <mark> b","n":[{"text":"<mark><mark>"}]}]})"), "<mark>"); expect(!dump(j).contains("<mark>") && *(*j["messages"].array())[0]["content"].str() == "a (image) b", "the text of a user");
+        });
+        then("an address on the network and a file that is not an image are refused", [&] { for (const auto& u : {std::string("https://example.com/a.png"), data("png", "AAAA")}) expect(throws([&] { askOpenAi(parseJson(std::format(R"({{"messages":[{{"role":"user","content":[{{"type":"image_url","image_url":{{"url":"{}"}}}}]}}]}})", u)), {}, &album); }), u); });
+    });
+#endif
+    given("a model that only reads text", [&] {
+        const std::string m = R"("messages":[{"role":"user","content":[{"type":"text","text":"Look"},)";
+        then("the OpenAI format refuses the image, the Anthropic one tells the model", [&] {
+            expect(throws([&] { askOpenAi(parseJson("{" + m + R"({"type":"image_url","image_url":{"url":"data:image/png;base64,AAAA"}}]}]})"), {}); }), "refused"); const auto a = askAnthropic(parseJson("{" + m + R"({"type":"image","source":{"type":"base64","data":"AAAA"}}]}]})"), {});
+            expect(a.pictures.empty() && *(*a.chat["messages"].array())[0]["content"].str() == "Look\n[an image, which this engine does not read]", "a note");
+        });
+    });
+    given("sizes of images", [&] {
+        then("the sides are multiples of 32 and the shape is kept", [&] { expect(qwenSize(960, 1280, 2048) == std::pair<usize, usize>{960, 1280} && qwenSize(1920, 1080, 2048) == std::pair<usize, usize>{1920, 1088} && qwenSize(4000, 3000, 2048) == std::pair<usize, usize>{1664, 1248} && qwenSize(100, 50, 2048) == std::pair<usize, usize>{384, 192} && throws([] { qwenSize(3000, 10, 2048); }), "sizes"); });
+        then("an even image stays even", [&] { Image a{50, 70, std::vector<u8>(50 * 70 * 3, 200)}; for (const auto& [w, h] : {std::pair<usize, usize>{96, 128}, {32, 32}}) { const auto b = qwenResized(a, w, h); expect(b.wide == w && b.high == h && std::ranges::all_of(b.rgb, [](u8 x) { return x == 200; }), "the same grey"); } });
     });
 }};
 

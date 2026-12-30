@@ -14,6 +14,7 @@ module;
 export module halo.model;
 export import halo.probe;
 import halo.util;
+import halo.picture;
 
 export namespace halo {
 
@@ -58,6 +59,8 @@ public:
     virtual std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) = 0;
     /// All that the next steps will read.
     virtual void expect(std::span<const u32>) {}
+    /// For a model that sees: what turns an image into tokens. The tokens read must come from it, and the images stay held until they are read. Null: it reads text only.
+    virtual Album* album() { return nullptr; }
     /// The logits of the last token read, once more.
     virtual std::span<const float> again() = 0;
     /// Whole logits of position `i` of the last call.

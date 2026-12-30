@@ -1,0 +1,34 @@
+#version 460
+// Author: UnusMundusWave
+// Queries, keys and values of 16 heads: for each, the patches one after the other, HEAD values and zeros up to a multiple of 16. Queries and keys are turned by the row and the column of their patch. x: patch, y: head of the queries, of the keys, then of the values.
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#include "c.glsl"
+#ifndef HEAD
+#define HEAD 72
+#endif
+#ifdef PAIRS // the two values that turn together follow each other; otherwise they are half a head apart
+#define ANGLE(i) ((i) / 2)
+#define PEER(i) ((i) ^ 1)
+#define FIRST(i) ((i) % 2 == 0)
+#else
+#define ANGLE(i) ((i) % (HEAD / 2))
+#define PEER(i) ((i) < HEAD / 2 ? (i) + HEAD / 2 : (i) - HEAD / 2)
+#define FIRST(i) ((i) < HEAD / 2)
+#endif
+const uint WIDE = (HEAD + 15) / 16 * 16;
+layout(constant_id = 0) const uint OFFSET = 1;
+layout(buffer_reference, scalar, buffer_reference_align = 2) writeonly buffer H { float16_t v[]; };
+layout(push_constant, scalar) uniform P { F y; F off; F turn; H o; uint n, N, from; } p; // y: from the patch `from` on
+float value(uint t, uint k) { const float v = p.y.v[t * 48 * HEAD + k]; return OFFSET == 1 ? v + p.off.v[k] : v; }
+void main() {
+    const uint x = gl_WorkGroupID.x, t = p.from + x, g = gl_WorkGroupID.y, at = (g * p.N + t) * WIDE;
+    for (uint i = LANE; i < WIDE; i += 64) {
+        float v = 0;
+        if (t < p.n && i < HEAD) {
+            v = value(x, g * HEAD + i);
+            if (g < 32) { const float c = p.turn.v[t * HEAD + ANGLE(i)], s = p.turn.v[t * HEAD + HEAD / 2 + ANGLE(i)], w = value(x, g * HEAD + PEER(i)); v = FIRST(i) ? v * c - w * s : v * c + w * s; }
+        }
+        p.o.v[at + i] = float16_t(v);
+    }
+}

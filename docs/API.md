@@ -36,14 +36,16 @@ Any model name is accepted. Fields that are not listed here are ignored.
 - **Penalties.** They look at what the answer has said, reasoning included, and not at the prompt: `repeat_penalty` at the last 64 tokens, the two others at all of them.
 - **Reasoning.** The OpenAI format gives it in `reasoning_content`. The Anthropic format gives it in `thinking` blocks, with an empty `signature`, when the request has `thinking.type` at `enabled` or `adaptive`. Otherwise it is not sent, but it still counts in `max_tokens`.
 - **Tools.** The arguments of a call come in one piece, at the end of the stream. `tool_choice` is only read in the Anthropic format, and only `none` has an effect.
-- **Images** are not read.
+- **Images.** Qwen3.8 and Nano read PNG and JPEG images when the server is started with `--mmproj images.gguf`, the file of its image part. They come in the request itself, in base64: `image_url` with a `data:` address in the OpenAI format, `image` blocks in the Anthropic one, results of tools included. An address on the network is refused. With Qwen3.8 an image takes a token per square of 32 by 32 pixels, 2,048 at most; with Nano, one per square of 28 by 28 and one per row, for 1,540 pixels at most along its longest side. A larger image is made smaller, and `--image-tokens` sets another limit. What cannot be read, or an image sent to a server that does not read them, is refused with the code 400 in the OpenAI format; in the Anthropic format a note takes its place, so that the conversation can go on.
+- **While the model loads**, the API of the window answers with the code 503; `serve` opens its port once the model is loaded.
+- **A client that leaves** stops its answer, streamed or not.
 
 ## The state of the server
 
 `GET /props` gives:
 
 - `state`: `loading`, `idle`, `busy` or `error`; `waiting`: requests that wait their turn;
-- `model`, `context` and `defaults`;
+- `model`, `context` and `defaults`; `images`: whether the model reads them;
 - `request`: the generation under way, or `null`: `prompt_tokens`, `generated_tokens`, `seconds`;
 - `last`: the last generation, with `cached_tokens` and the speeds `prompt_per_second` and `generated_per_second`;
 - `total`: `requests`, `failures`, `prompt_tokens`, `cached_tokens` and `generated_tokens` since the start.

@@ -161,7 +161,7 @@ Issues and pull requests are welcome: [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Limits
 
 - Three architectures, one machine, Windows only. Some views only exist for NemoChonk Nano.
-- Text only, one generation at a time.
+- It writes text only. Qwen3.8 and Nano also read images, through the API. One generation at a time.
 - Projections lose most of the information. Each view says how much it keeps.
 - The lists of words and texts behind the axes, the styles and the kinds of text are short, and were written for this project.
 

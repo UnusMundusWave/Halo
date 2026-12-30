@@ -35,6 +35,8 @@ import halo.util;
 import halo.gguf;
 import halo.quant;
 import halo.vk;
+import halo.picture;
+import halo.sight;
 
 extern "C++" std::span<const std::uint32_t> haloSpirv(std::string_view name); // cmake/Shaders.cmake
 
@@ -42,7 +44,7 @@ export namespace halo {
 
 enum class Mode { Exact, Q8 };
 /// `first`: first block loaded (tests of one block).
-struct Opts { usize first = 0, ctx = 32768, ub = 2048; Mode mode = Mode::Q8; usize layers = ~usize{0}; bool head = true, mtp = true; };
+struct Opts { usize first = 0, ctx = 32768, ub = 2048; Mode mode = Mode::Q8; usize layers = ~usize{0}; bool head = true, mtp = true; std::string eyes = {}; usize squares = 0; }; // eyes: the file that sees images, if any, and the squares it may cut one in, 0 for what the model is made for
 struct Mat { Buf w, s; usize rows = 0, cols = 0; Fmt fmt = Fmt::I8; bool byColumn = false, e2 = false; };
 
 } // namespace halo
@@ -106,6 +108,7 @@ public:
         signs_ = o.mtp && head_ && head_->fmt == Fmt::I8;
         if (head_ && head_->fmt == Fmt::I8) loadSieve();
         if (o.mtp) loadMtp();
+        if (!o.eyes.empty()) { eyes_.emplace(gpu, o.eyes, D, o.squares, 10); shown_ = gpu.alloc(o.ub * D * 4, Kind::Vram); }
         progress(count, count); allocate(); pipelines(); serial_ = hasEnv("HALO_SERIE");
         plan_ = {.architecture = "nemochonk", .title = g.text("general.name"), .width = D, .words = VOCAB, .blocks = layers_.size(), .context = o.ctx, .heads = Frame::HEADS, .streams = 3, .experts = 512, .chosen = 10, .memory = "GDP", .probes = "routes,norms,timings,words,choices,units,state,indexer,latent,path,attention,streams"};
         for (usize i = 0; i < layers_.size(); ++i) { const auto& l = layers_[i]; plan_.writes.push_back({i, l.mqa ? Part::Attention : Part::Memory, 2 * i}); if (l.ffn) plan_.writes.push_back({i, l.ffn->moe ? Part::Experts : Part::Dense, 2 * i + 1}); plan_.units.push_back(!l.ffn ? 0 : u(l.ffn->up.rows)); }
@@ -115,6 +118,8 @@ public:
     usize batch() const override { return o.ub; }
     usize drafts() const override { return mtp_ ? 3 : 0; }
 
+    Album* album() override { return eyes_ ? &eyes_->album : nullptr; }
+    void expect(std::span<const u32> tokens) override { if (eyes_) eyes_->look(tokens, true); }
     void reset() override { pos = 0; slot_ = 0; row_ = 0; owed_.clear(); for (const auto& l : layers_) if (l.gdp) std::memset(l.gdp->state.map, 0, STATE); }
     std::span<const float> again() override { ensure(row_ == 0 && pos > 0, "nothing read yet"); view_ = 0; Phases v; headCommands(v, tmp_.hid.addr, 1); gpu.run(v, false); return filtered() ? std::span<const float>{} : tmp_.logits.floats(VOCAB); }
     /// After a batch of t <= 4 tokens, keeps only the first `keep`.
@@ -123,15 +128,15 @@ public:
     /// Advances by `tokens` (<= ub). Gives the logits of the last `nlog` tokens (0 to 4); empty when the filter is on.
     std::span<const float> step(std::span<const u32> tokens, usize nlog, Profile* prof = nullptr) override {
         const usize t = tokens.size(); ensure(t >= 1 && t <= o.ub && nlog <= std::min<usize>(t, 4), "batch of {} tokens", t); ensure(pos + t <= o.ctx, "context full ({} tokens)", o.ctx);
-        ensure(std::ranges::all_of(tokens, [](u32 k) { return k < VOCAB; }), "token outside the vocabulary"); Phases ph; labels_.clear();
+        ensure(std::ranges::all_of(tokens, [&](u32 k) { return k < VOCAB || (eyes_ && isPicture(k)); }), "token outside the vocabulary"); Phases ph; labels_.clear(); if (eyes_) eyes_->look(tokens, false);
         if (mtp_) {
-            tmp_.tok.write(0, bytesOf(tokens));
+            tmp_.tok.write(0, bytesOf(tokens)); if (eyes_) for (usize i = 0; i < t; ++i) if (isPicture(tokens[i])) { eyes_->put(tokens[i], shown_.map + i * D * 4); const u32 row = PICTURE | u(i); tmp_.tok.write(i * 4, bytesOf(std::span(&row, 1))); } // read in `shown_`
             if (row_ != 0) { // settle the speculation: MTP keys of the accepted drafts, then the hidden state back in row 0
                 const usize a = owed_.size(); if (a > 0) { tmp_.ctok.write(0, bytesOf(owed_)); mtpKeys(ph, a, tmp_.ctok.addr, tmp_.hid.addr + row_ * D * 4, pos - 1 - a); }
                 ph.push_back({copy(tmp_.hid.addr + (row_ + a) * D * 4, tmp_.hid.addr, D)}); row_ = 0; owed_.clear();
             }
-        } else { const auto& te = g.t("token_embd.weight"); const auto one = [&](usize i) { tmp_.emb.write(i * D * 4, bytesOf(g.rows(te, tokens[i], 1))); }; if (t > 4) parallelFor(t, one); else for (usize i = 0; i < t; ++i) one(i); }
-        beginProbe(t, false); if (probing_) probe->tokens(tokens); record(ph, t, nlog);
+        } else { const auto& te = g.t("token_embd.weight"); const auto one = [&](usize i) { if (isPicture(tokens[i])) eyes_->put(tokens[i], tmp_.emb.map + i * D * 4); else tmp_.emb.write(i * D * 4, bytesOf(g.rows(te, tokens[i], 1))); }; if (t > 4) parallelFor(t, one); else for (usize i = 0; i < t; ++i) one(i); }
+        beginProbe(t, false); if (probing_) { std::vector<u32> plain(tokens.begin(), tokens.end()); if (eyes_) for (u32& k : plain) k = eyes_->known(k); probe->tokens(plain); } record(ph, t, nlog);
         if (mtp_) {
             const usize skip = pos == 0; if (t > skip) mtpKeys(ph, t - skip, tmp_.tok.addr + 4 * skip, tmp_.hid.addr + skip * D * 4, pos + skip - 1);
         }
@@ -231,7 +236,7 @@ public:
     u64 lostFrames() override { const std::scoped_lock l(reading_); return probe ? probe->lost() : 0; }
 
 private:
-    Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_; std::set<usize> quiet_; Buf ear_;
+    Plan plan_; std::vector<Layer> layers_; std::optional<Mat> head_; Buf onorm_; Vec3 oread_{}; Tmp tmp_; Pipes pipes_; Sign sign_; bool signs_ = false; usize slot_ = 0; std::vector<std::string_view> labels_; std::optional<Mtp> mtp_; std::optional<Eyes> eyes_; Buf shown_; usize row_ = 0; std::vector<u32> owed_; std::optional<Sieve> sieve_; usize view_ = 0; bool serial_ = false, probing_ = false; StepInfo steps_; u64 published_ = 0; std::mutex reading_; Buf push_; std::optional<usize> steered_; float strength_ = 0; u64 signature_ = 0; std::vector<float> aims_; std::set<usize> quiet_; Buf ear_;
 
     // --- loading ---------------------------------------------------------------------------------------------------------
     Buf vec(const std::string& n) { const auto d = g.all(n); const auto b = gpu.alloc(d.size() * 4, Kind::Vram); b.write(0, bytesOf(d)); return b; }
@@ -396,7 +401,7 @@ private:
     void mtpKeys(Phases& ph, usize t, u64 ids, u64 h, usize mpos) const {
         if (t > PACKET) { for (const auto& [b, n] : packets(t)) mtpKeys(ph, n, ids + b * 4, h + b * D * 4, mpos + b); return; }
         const auto& b = tmp_; const auto& m = *mtp_; const auto& x = m.mix; const auto add = [&](Phase&& pre, Phase&& c) { if (!pre.empty()) ph.push_back(std::move(pre)); ph.push_back(std::move(c)); };
-        ph.push_back({go(pipes_["embed"], Pc().p(ids).p(m.emb.addr).p(b.e2.addr), t, 1)}); ph.push_back({go(pipes_["cat"], Pc().p(b.e2.addr).p(h).p(m.ne.addr).p(m.nh.addr).p(b.cat.addr), t, 1)});
+        ph.push_back({go(pipes_["embed"], Pc().p(ids).p(m.emb.addr).p(b.e2.addr).p(shown_.addr), t, 1)}); ph.push_back({go(pipes_["cat"], Pc().p(b.e2.addr).p(h).p(m.ne.addr).p(m.nh.addr).p(b.cat.addr), t, 1)});
         { Phase pre; auto c = prod(pre, m.eh, b.cat.addr, 0, b.mx.addr, t, D); add(std::move(pre), std::move(c)); }
         ph.push_back({go(pipes_.sp.at({"mix", 1}), Pc().p(b.mx.addr).p(0).p(0).p(0).p(m.norm.addr).p(b.xa.addr).p(m.moe.norm.addr).p(b.xm.addr).u(8), t, 1)});
         { Phase pre; auto c = prod(pre, m.qkv, b.xa.addr, 0, b.y.addr, t, 21504); c.push_back(mul(m.small, b.xa.addr, b.sm.addr, t, 256, false)); add(std::move(pre), std::move(c)); }
@@ -464,7 +469,7 @@ private:
     /// Records the pass of `t` tokens over every block, then the head for the last `nlog`.
     void record(Phases& out, usize t, usize nlog) {
         const auto& b = tmp_; auto lab = labels_; lab.resize(out.size(), "mtp"); const auto push = [&](std::string_view n, Phase&& c) { out.push_back(std::move(c)); lab.push_back(n); };
-        if (mtp_) push("streams", {go(pipes_["embed"], Pc().p(b.tok.addr).p(mtp_->emb.addr).p(b.emb.addr), t, 1)});
+        if (mtp_) push("streams", {go(pipes_["embed"], Pc().p(b.tok.addr).p(mtp_->emb.addr).p(b.emb.addr).p(shown_.addr), t, 1)});
         std::optional<Write> pending = Write{b.emb.addr, {}, Vec3{}, Vec3{1, 1, 1}}; usize sp = 1; Probe* look = probing_ ? probe.get() : nullptr; usize ear = 0;
         // the state after block i is in `st` from the stream command of the next block until its second one: the probes read it in between
         const auto after = [&](Phase& to, usize i) { if (look) { look->state(to, i, b.st.addr); if (const auto x = look->hidden(i)) to.push_back(stream(t, 1, {}, Read{onorm_.addr, *x, oread_}, {})); if (const auto x = look->lensRow(i)) to.push_back(stream(1, 1, {}, Read{onorm_.addr, *x, oread_}, {}, look->lensToken())); if (const auto x = look->pathRow(i, 1)) to.push_back(stream(1, 1, {}, Read{onorm_.addr, *x, oread_}, {}, look->lensToken())); look->flows(to, i, b.st.addr); if (i + 1 == layers_.size()) for (usize k = 0; k < look->choiceRows(); ++k) to.push_back(stream(1, 1, {}, Read{onorm_.addr, look->choiceRow(k), oread_}, {}, look->choiceToken(k))); } };

@@ -20,6 +20,7 @@ module;
 export module halo.host;
 import halo.util;
 import halo.model;
+import halo.picture;
 import halo.session;
 
 export namespace halo {
@@ -29,6 +30,7 @@ struct Job {
     std::function<void()> started; std::function<bool(u32)> token; std::function<void(const Stats&, const std::string& error)> done; // on the engine thread: they must return at once
     usize start = 0; ///< tokens at the beginning of the prompt that other conversations may share
     std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false); bool fromPage = false;
+    std::vector<std::shared_ptr<Picture>> pictures; ///< the images of the prompt, held until the answer is over
     bool plain = false; // written word by word, without drafts: every word is then measured
     std::function<void(Model&)> task; // instead of a generation: something else to do with the engine alone; the conversation is forgotten
 };

@@ -1,0 +1,8 @@
+#version 460
+// Author: UnusMundusWave
+// What a part writes, and its offset if there is one, join the state.
+#include "c.glsl"
+layout(constant_id = 0) const uint W = 1152;
+layout(constant_id = 1) const uint OFFSET = 1;
+layout(push_constant, scalar) uniform P { V4 y; V4 off; VW x; } p;
+void main() { const uint t = gl_WorkGroupID.x * (W / 4); for (uint i = LANE; i < W / 4; i += 64) { p.x.v[t + i] += p.y.v[t + i]; if (OFFSET == 1) p.x.v[t + i] += p.off.v[i]; } }

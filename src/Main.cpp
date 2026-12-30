@@ -33,6 +33,9 @@ import halo.tokenizer;
 import halo.chat;
 import halo.nano;
 import halo.models;
+import halo.picture;
+import halo.sight;
+import halo.vk;
 import halo.match;
 import halo.session;
 import halo.reference;
@@ -74,7 +77,7 @@ usize few(const Args& a) { return std::min<usize>(a.n("mtp", a.s("draft").empty(
 struct Loader {
     const Args& a; std::string model; Mode mode; bool head, mtp;
     std::unique_ptr<Nano> operator()(usize ctx, usize ub, usize layers) const {
-        const auto t = Clock::now(); Opts o; o.ctx = ctx; o.ub = ub; o.mode = mode; o.layers = layers; o.head = head; o.mtp = mtp; auto e = std::make_unique<Nano>(Gguf::open(model), o, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); });
+        const auto t = Clock::now(); Opts o; o.ctx = ctx; o.ub = ub; o.mode = mode; o.layers = layers; o.head = head; o.mtp = mtp; o.eyes = a.s("mmproj"); o.squares = a.n("image_tokens", 0); auto e = std::make_unique<Nano>(Gguf::open(model), o, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); });
         std::println(stderr, "\r{}: {:.1f} GiB in {:.1f} s; dense: {}", e->gpu.name, static_cast<double>(e->gpu.used) / (1ull << 30), since(t), e->formats()); return e;
     }
 };
@@ -147,7 +150,7 @@ void referenceOnly(const Args& a, const Gguf& g) {
 /// Any model, with its progress on the error output. The first engine tells more about itself.
 std::unique_ptr<Model> open(const Args& a, const Loader& load, usize ctx = 8192) {
     auto g = Gguf::open(load.model); if (g.text("general.architecture") == "nemochonk") return load(a.n("ctx", ctx), a.n("ub", 2048), a.n("layers", ALL)); const auto t = Clock::now();
-    auto m = openModel(std::move(g), {.context = a.n("ctx", ctx), .batch = a.n("ub", 2048), .layers = a.n("layers", ALL), .exact = load.mode == Mode::Exact, .drafts = a.n("mtp", 2) > 0, .draft = a.s("draft"), .seats = a.n("seats", 1)}, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); }); std::println(stderr, "\r{}: {}, {:.1f} GiB in {:.1f} s", m->plan().title, m->device(), m->gib(), since(t)); return m;
+    auto m = openModel(std::move(g), {.context = a.n("ctx", ctx), .batch = a.n("ub", 2048), .layers = a.n("layers", ALL), .exact = load.mode == Mode::Exact, .drafts = a.n("mtp", 2) > 0, .draft = a.s("draft"), .seats = a.n("seats", 1), .eyes = a.s("mmproj"), .squares = a.n("image_tokens", 0)}, [](usize i, usize n) { std::print(stderr, "\rloading {}/{}   ", i, n); }); std::println(stderr, "\r{}: {}, {:.1f} GiB in {:.1f} s", m->plan().title, m->device(), m->gib(), since(t)); return m;
 }
 
 void generate(const Args& a, const Gguf& g, const Loader& load) {
@@ -206,14 +209,20 @@ void suite(const Args& a, const Gguf& g, const Loader& load) {
 /// Levels given as "routes,norms,timings,words,units=8,state=0,indexer=3,latent=20".
 int run(int argc, char** argv) {
     const Args a(argc, argv); const auto& c = a.cmd; if (c == "experts") return bench::experts(), 0; if (c == "gemm") return bench::gemm(a.n("rows", 21504), a.n("cols", 3072)), 0; if (c == "micro") return bench::dense(a.n("rows", 21504), a.n("cols", 3072)), 0;
-    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|memories|pillars|lab|head|parity|plan|match|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..4] [--draft layer.gguf] [--prof 1] [--reading 1] [--temp x] [--min-p x] [--seed n]\n             serve: [--seats 1..8]\n             serve and ui: [--port 8090] [--temp x] [--top-p x] [--top-k n] [--min-p x] [--seed n] [--think on|off]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "plan", "match", "probes", "meaning", "galaxy", "districts", "memories", "pillars", "lab", "head", "cycles"};
+    const std::string usage = "halo-mistral <ui|serve|gen|bench|suite|chat|tokens|check|ref|truth|probes|meaning|galaxy|districts|memories|pillars|lab|head|parity|plan|match|...> [--model f.gguf] [--mode exact|q8] [--ctx n] [--ub n] [--layers n]\n             [--text ...] [--prompt n] [--n n] [--mtp 0..4] [--draft layer.gguf] [--prof 1] [--reading 1] [--temp x] [--min-p x] [--seed n]\n             serve: [--seats 1..8]\n             serve and ui, with Qwen3.8 or Nano: [--mmproj images.gguf] [--image-tokens 256..4096]\n             image: --mmproj images.gguf --file image.png [--out seen.f32] [--pixels read.rgb]\n             serve and ui: [--port 8090] [--temp x] [--top-p x] [--top-k n] [--min-p x] [--seed n] [--think on|off]"; const std::string known[] = {"check", "ref", "gen", "bench", "serve", "suite", "chat", "sieve", "filter", "tokens", "ui", "digests", "texts", "template", "streams", "parity", "truth", "plan", "match", "probes", "meaning", "galaxy", "districts", "memories", "pillars", "lab", "head", "cycles", "image"};
     if (!std::ranges::contains(known, c)) { std::println("{}", usage); return 0; }
     const Loader load{a, a.s("model", usualModel()), a.s("mode", "q8") == "exact" ? Mode::Exact : Mode::Q8, c != "check" || a.n("head", 1) == 1, a.n("mtp", c != "check") > 0};
+    if (c == "image") {
+        const usize most = a.n("image_tokens", 0); Gpu gpu; const auto t0 = Clock::now(); const auto sight = openSight(gpu, a.s("mmproj"), Gguf::open(a.s("mmproj")).num("clip.vision.projection_dim"), most); Album album(sight->reading(0)); std::println(stderr, "{}: {:.2f} GiB in {:.1f} s", gpu.name, static_cast<double>(gpu.used) / (1ull << 30), since(t0));
+        const auto file = readFile(a.s("file")); const auto b = bytesOf(std::span<const char>(file)); const auto p = album.open(b); double best = 1e9; for (usize i = 0; i < std::max<usize>(a.n("passes", 1), 1); ++i) { const auto t = Clock::now(); sight->look(*p); best = std::min(best, since(t)); }
+        const auto save = [](const std::string& f, std::span<const u8> x) { if (!f.empty()) std::ofstream(f, std::ios::binary).write(reinterpret_cast<const char*>(x.data()), static_cast<std::streamsize>(x.size())); }; save(a.s("out"), bytesOf(p->seen)); save(a.s("pixels"), sight->pixels(b));
+        std::println("{} rows of {} squares, {} tokens, seen in {:.3f} s", p->rows, p->cols, p->tokens.size(), best); return 0;
+    }
     const auto demo = a.s("demo") == "0" ? std::string() : a.s("demo"); // 1, or the architecture it copies
     ensure(!load.model.empty() || (c == "ui" && !demo.empty()), "no model: give --model file.gguf, or set HALO_MODEL");
     const auto think = a.s("think", "on"); ensure(think == "on" || think == "off", "--think {}: on or off expected", think); // what a request to the API gets when it does not say
     const Defaults d{.sampling = {a.f("temp", 0.7f), a.f("top_p", 0.95f), a.f("min_p", 0), 0, a.n("top_k", 0)}, .seed = a.s("seed").empty() ? std::nullopt : std::optional<u64>(a.n("seed", 0)), .think = think == "on", .model = std::filesystem::path(load.model).filename().string()};
-    if (c == "ui") return app::run({.model = load.model, .exact = load.mode == Mode::Exact, .ctx = a.n("ctx", 32768), .ub = a.n("ub", 2048), .layers = a.n("layers", ALL), .drafts = few(a), .draft = a.s("draft"), .port = static_cast<unsigned short>(a.n("port", 8090)), .uiPort = static_cast<unsigned short>(a.n("ui_port", 0)), .window = a.n("window", 1) == 1, .demo = !demo.empty(), .shape = demo == "1" ? "" : demo, .root = a.s("pages"), .temp = d.sampling.temp, .topP = d.sampling.topP, .minP = d.sampling.minP, .topK = d.sampling.topK, .seed = d.seed, .think = d.think});
+    if (c == "ui") return app::run({.model = load.model, .exact = load.mode == Mode::Exact, .ctx = a.n("ctx", 32768), .ub = a.n("ub", 2048), .layers = a.n("layers", ALL), .drafts = few(a), .draft = a.s("draft"), .eyes = a.s("mmproj"), .squares = a.n("image_tokens", 0), .port = static_cast<unsigned short>(a.n("port", 8090)), .uiPort = static_cast<unsigned short>(a.n("ui_port", 0)), .window = a.n("window", 1) == 1, .demo = !demo.empty(), .shape = demo == "1" ? "" : demo, .root = a.s("pages"), .temp = d.sampling.temp, .topP = d.sampling.topP, .minP = d.sampling.minP, .topK = d.sampling.topK, .seed = d.seed, .think = d.think});
     const auto g = Gguf::open(load.model); const auto tokenizer = [&] { return Tokenizer(g); };
     if (c == "tokens") { const auto t = tokenizer(); const auto v = t.encode(a.s("text", "L'été 2026 : 1234567 €, naïve façade !\n\n  fn main() {}"), true); std::println("{}\n{}", listOf(v), quoted(t.text(v))); }
     else if (c == "check") { if (a.n("each", 0) == 1) checkEach(a, g, load); else check(a, g, load); } else if (c == "filter") sieveCheck(a, load); else if (c == "sieve") bench::sieveStudy(g, a.s("states")); else if (c == "ref") { if (a.n("gpu", 0) == 1) engineScores(a, load); else referenceOnly(a, g); } else if (c == "suite") suite(a, g, load); else if (c == "gen" || c == "bench") generate(a, g, load); else if (c == "cycles") cycles(a, g, load);

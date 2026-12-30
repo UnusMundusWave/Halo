@@ -39,7 +39,7 @@ using namespace halo;
 class Live : public Source {
 public:
     Live(const app::Options& o, std::function<void(const Job&, u64)> begins) : options_(o), file_(Gguf::open(o.model)), size_(sizeOf(file_)), tok(file_), chat(file_, tok), begins_(std::move(begins)),
-        host([this] { return openModel(Gguf::open(options_.model), {.context = options_.ctx, .batch = options_.ub, .layers = options_.layers, .exact = options_.exact, .drafts = options_.drafts > 0, .draft = options_.draft}, [this](usize i, usize n) { done_ = i; total_ = n; }); }, options_.drafts,
+        host([this] { return openModel(Gguf::open(options_.model), {.context = options_.ctx, .batch = options_.ub, .layers = options_.layers, .exact = options_.exact, .drafts = options_.drafts > 0, .draft = options_.draft, .eyes = options_.eyes, .squares = options_.squares}, [this](usize i, usize n) { done_ = i; total_ = n; }); }, options_.drafts,
              [this](const Job& j) { begins_(j, host.engine()->published()); }) {}
     Description describe() override {
         Description d{.model = std::filesystem::path(options_.model).stem().string(), .ctx = options_.ctx, .drafts = options_.drafts, .done = done_, .total = total_, .width = size_.width, .words = size_.words, .signs = tok.signs, .meaning = file_.text("general.architecture") == "nemochonk" || file_.text("general.architecture") == "qwen4exp", .chats = chat.answers()}; d.error = host.failure();
@@ -98,7 +98,7 @@ int app::run(const Options& o) {
     if (o.demo) {
         Demo d(o.pace, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }, o.shape); Feed f(d, [&](u32 i) { return std::pair{d.word(i), i < 2}; }, folder); feed = &f; return show(f.calls(), w, [&](const Pages& p) { f.open(p); }, [&] { f.close(); });
     }
-    Live live(o, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }); Feed f(live, [&](u32 i) { return std::pair{std::string(live.tok.piece(i)), static_cast<bool>(live.tok.control[i])}; }, folder); feed = &f;
+    Live live(o, [&](const Job& j, u64 n) { if (feed) feed->begins(j, n); }); Feed f(live, [&](u32 i) { return i < live.tok.size() ? std::pair{std::string(live.tok.piece(i)), static_cast<bool>(live.tok.control[i])} : std::pair{std::string(), true}; }, folder); feed = &f;
     const Defaults d{.sampling = {o.temp, o.topP, o.minP, 0, o.topK}, .seed = o.seed, .think = o.think, .model = std::filesystem::path(o.model).filename().string(), .id = live.id()};
     std::unique_ptr<Server> api; try { api = std::make_unique<Server>(live.host, live.tok, live.chat, o.port, d); std::println(stderr, "API on http://127.0.0.1:{}/v1", api->port()); } catch (const std::exception& e) { std::println(stderr, "no API: {}", e.what()); }
     const int code = show(f.calls(), w, [&](const Pages& p) { f.open(p); }, [&] { f.close(); }); api.reset(); return code;
