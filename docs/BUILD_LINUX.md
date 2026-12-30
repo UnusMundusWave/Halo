@@ -1,5 +1,9 @@
 # Build on Linux
 
+`main` is only checked on Windows, so this build may stop working there. The work
+on Linux takes place on [`vulkan-generic`](https://github.com/UnusMundusWave/Halo/tree/vulkan-generic),
+through pull requests. In a fork, the "Linux" workflow runs this build on demand.
+
 The core of the engine and its tests build on Linux with Clang. The interface
 (WebFront, WebView2) is Windows-only for now, so `HALO_UI` stays `OFF`. This
 build is meant for working on the engine and running the tests that need
