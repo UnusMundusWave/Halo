@@ -5,7 +5,7 @@ import glob, os, re, struct
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
-KIND = {0: (1, 4), 1: (1, 2), 7: (32, 24), 8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 18: (256, 98), 20: (32, 18), 21: (256, 110), 22: (256, 82), 23: (256, 136), 30: (1, 2), 42: (64, 18)}  # values and bytes of a block
+KIND = {0: (1, 4), 1: (1, 2), 3: (32, 20), 7: (32, 24), 8: (32, 34), 12: (256, 144), 13: (256, 176), 14: (256, 210), 18: (256, 98), 20: (32, 18), 21: (256, 110), 22: (256, 82), 23: (256, 136), 30: (1, 2), 42: (64, 18)}  # values and bytes of a block
 PIECE, pool = 1 << 21, ThreadPoolExecutor(16)
 CURVE = np.array([-127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113], np.float32)
 GRID = {n: np.array([int(x) for x in v.split(",") if x.strip()], np.uint32) for n, v in re.findall(r"u16 (GRID\w+)\[\d+\] = \{(.*?)\};", open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../src/core/Blocks.cppm"), encoding="utf8").read(), re.S)}  # the codes of ggml
@@ -49,6 +49,7 @@ def decode(raw, kind):
     if kind == 14:
         lo = b[:, :128].reshape(-1, 2, 2, 32); hi = b[:, 128:192].reshape(-1, 2, 1, 32); v = np.concatenate([lo & 15, lo >> 4], 2) | (hi >> np.arange(0, 8, 2, dtype=np.uint8)[:, None] & 3) << 4
         return ((half(b[:, 208:210]) * b[:, 192:208].view(np.int8)).repeat(16, 1) * (v.reshape(-1, 256).astype(np.float32) - 32)).ravel()
+    if kind == 3: q = b[:, 4:]; s = half(b[:, :4]); return (s[:, :1] * np.concatenate([q & 15, q >> 4], 1) + s[:, 1:]).ravel()
     if kind == 7:
         q = b[:, 8:]; high = np.unpackbits(b[:, 4:8], axis=1, bitorder="little"); s = half(b[:, :4])
         return (s[:, :1] * (np.concatenate([q & 15, q >> 4], 1) | high << 4) + s[:, 1:]).ravel()

@@ -1,0 +1,8 @@
+#version 460
+// Author: UnusMundusWave
+#include "c.glsl"
+#include "half.glsl"
+layout(constant_id = 0) const uint D = 6656;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 st; W2O o; uint taps; } p;
+void main() { const uint t = gl_WorkGroupID.x; for (uint i = LANE; i < D / 4; i += 64) { const vec4 v = p.st.v[t * (D / 4) + i]; p.o.v[t * p.taps * (D / 4) + i] = half4(v); } }

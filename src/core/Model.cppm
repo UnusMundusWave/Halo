@@ -72,6 +72,11 @@ public:
     virtual void seat(usize) {}
     /// Copies here the snapshot `k` of another conversation, taken after `n` tokens, with all that goes with it.
     virtual void adopt(usize, usize, usize) { fail("this model keeps one conversation"); }
+    virtual usize batchSeats() const { return 0; }
+    virtual void stepSeats(std::span<const usize>, std::span<const u32>, Profile* = nullptr) { fail("this model decodes one conversation at a time"); }
+    virtual bool sharedDrafts() const { return false; }
+    virtual std::vector<std::vector<u32>> specSeats(std::span<const usize>, std::span<const u32>, std::span<const usize>, Profile* = nullptr) { fail("this model writes no draft for several conversations"); }
+    virtual void acceptSeats(std::span<const usize>) { fail("this model writes no draft for several conversations"); }
 
     // --- drafts and filter: a model without them keeps these answers
     virtual usize drafts() const { return 0; }

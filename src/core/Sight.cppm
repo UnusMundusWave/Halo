@@ -38,12 +38,19 @@ inline std::pair<usize, usize> qwenSize(usize wide, usize high, usize most) {
     return {static_cast<usize>(a), static_cast<usize>(b)};
 }
 
-/// An image at another size, by cubic interpolation, over a wider area when it shrinks.
-inline Image qwenResized(const Image& a, usize wide, usize high) {
+inline std::string sightOf(const Gguf& g) { auto k = g.text("clip.projector_type"); return k.empty() ? g.text("clip.vision.projector_type") : k; }
+
+inline std::pair<usize, usize> museSize(usize wide, usize high, usize most) {
+    constexpr double SIDE = 28; const double w = static_cast<double>(wide), h = static_cast<double>(high), top = static_cast<double>(most), shape = h / w; double b = h / SIDE, a = w / SIDE; if (a * b > top) { const double r = a / b; b = std::sqrt(top / r); a = b * r; }
+    std::pair<usize, usize> best{0, 0}; double far = 0; for (const double y : {std::floor(b), std::ceil(b)}) for (const double x : {std::floor(a), std::ceil(a)}) { if (y < 1 || x < 1 || y * x > top) continue; const double d = std::abs(y / x - shape); if (best.first == 0 || d < far || (d == far && x * y > static_cast<double>(best.first * best.second))) { best = {static_cast<usize>(x), static_cast<usize>(y)}; far = d; } }
+    if (best.first == 0) best = {static_cast<usize>(std::max(1., std::nearbyint(a))), static_cast<usize>(std::max(1., std::nearbyint(b)))}; if (best.first * best.second > most) { if (best.first > best.second) best.first = most / best.second; else best.second = most / best.first; } return {best.first * 28, best.second * 28};
+}
+
+inline Image resized(const Image& a, usize wide, usize high, bool lanczos) {
     struct Reach { usize from; std::vector<float> w; };
-    const auto reaches = [](usize in, usize out) {
-        const auto cubic = [](double x) { x = std::abs(x); return x < 1 ? (1.5 * x - 2.5) * x * x + 1 : x < 2 ? ((-0.5 * x + 2.5) * x - 4) * x + 2 : 0; }; const double scale = static_cast<double>(in) / static_cast<double>(out), wider = std::max(scale, 1.); std::vector<Reach> v(out);
-        for (usize i = 0; i < out; ++i) { const double c = (static_cast<double>(i) + 0.5) * scale; const auto from = static_cast<usize>(std::max(0., c - 2 * wider + 0.5)), to = static_cast<usize>(std::min(static_cast<double>(in), c + 2 * wider + 0.5)); std::vector<double> k; double sum = 0; for (usize x = from; x < to; ++x) { k.push_back(cubic((static_cast<double>(x) - c + 0.5) / wider)); sum += k.back(); } v[i].from = from; for (const double x : k) v[i].w.push_back(static_cast<float>(x / sum)); }
+    const auto reaches = [lanczos](usize in, usize out) {
+        const auto cubic = [](double x) { x = std::abs(x); return x < 1 ? (1.5 * x - 2.5) * x * x + 1 : x < 2 ? ((-0.5 * x + 2.5) * x - 4) * x + 2 : 0; }; const auto wave = [](double x) { const double y = x * 3.14159265358979323846; return x == 0 ? 1. : std::sin(y) / y; }; const double scale = static_cast<double>(in) / static_cast<double>(out), wider = std::max(scale, 1.), reach = (lanczos ? 3 : 2) * wider; std::vector<Reach> v(out);
+        for (usize i = 0; i < out; ++i) { const double c = (static_cast<double>(i) + 0.5) * scale; const auto from = static_cast<usize>(std::max(0., c - reach + 0.5)), to = static_cast<usize>(std::min(static_cast<double>(in), c + reach + 0.5)); std::vector<double> k; double sum = 0; for (usize x = from; x < to; ++x) { const double d = (static_cast<double>(x) - c + 0.5) / wider; k.push_back(!lanczos ? cubic(d) : std::abs(d) < 3 ? wave(d) * wave(d / 3) : 0); sum += k.back(); } v[i].from = from; for (const double x : k) v[i].w.push_back(static_cast<float>(x / sum)); }
         return v;
     };
     const auto byte = [](float x) { return static_cast<u8>(std::clamp(x + 0.5f, 0.f, 255.f)); }; Image m = a;
@@ -67,7 +74,7 @@ public:
 protected:
     struct Matrix { Buf w; usize rows = 0, cols = 0; u32 fmt = 0; };
     Sight(Gpu& gpu, const std::string& path) : gpu_(gpu), g_(Gguf::open(path)) {}
-    Gpu& gpu_; Gguf g_; std::map<std::pair<std::string, std::vector<u32>>, VkPipeline> pipes_;
+    Gpu& gpu_; Gguf g_; std::map<std::pair<std::string, std::vector<u32>>, VkPipeline> pipes_; bool near_ = false;
 
     static u32 u(usize x) { return static_cast<u32>(x); }
     static Pc P(u64 a) { return Pc().p(a); }
@@ -79,10 +86,10 @@ protected:
     VkPipeline pipe(const std::string& n, std::initializer_list<u32> spec, u32 lanes) { auto& p = pipes_[{n, spec}]; if (!p) p = gpu_.pipe(haloSpirv(n), spec, lanes); return p; }
     /// `x` in half precision, `y` in single: one vector of xs and of ys values per patch.
     Cmd product(const Matrix& m, u64 x, usize xs, u64 y, usize ys, usize n) { return {pipe("qwen_gemm", {m.fmt, u(m.cols), 0, 1, 0}, 32), P(m.w.addr).p(x).p(y).u(u(m.rows)).u(u(n)).u(u(xs)).u(u(ys)), u(ceilDiv(n, 128)), u(ceilDiv(m.rows, 128))}; }
-    Cmd norm(usize width, const Buf& x, const Buf& gain, const Buf* off, const Buf& to, usize n, float eps) { return {pipe("sight_norm", {u(width), off != nullptr}, 64), P(x.addr).p(gain.addr).p(off ? off->addr : 0).p(to.addr).f(std::span(&eps, 1)), u(n), 1}; }
+    Cmd norm(usize width, const Buf& x, const Buf& gain, const Buf* off, const Buf& to, usize n, float eps) { return {pipe(near_ ? "sight_norm_near" : "sight_norm", {u(width), off != nullptr}, 64), P(x.addr).p(gain.addr).p(off ? off->addr : 0).p(to.addr).f(std::span(&eps, 1)), u(n), 1}; }
     Cmd sum(usize width, u64 y, const Buf* off, u64 x, usize n) { return {pipe("sight_sum", {u(width), off != nullptr}, 64), P(y).p(off ? off->addr : 0).p(x), u(n), 1}; }
     enum class Bend : u32 { Tanh, Exact, Plain, Gated };
-    Cmd bend(Bend how, usize wide, usize there, u64 y, u64 off, u64 to, usize n) { return {pipe("sight_gelu", {u(wide), u(there), static_cast<u32>(how)}, 64), P(y).p(off).p(to), u(n), 1}; }
+    Cmd bend(Bend how, usize wide, usize there, u64 y, u64 off, u64 to, usize n) { return {pipe(near_ ? "sight_gelu_near" : "sight_gelu", {u(wide), u(there), static_cast<u32>(how)}, 64), P(y).p(off).p(to), u(n), 1}; }
 };
 
 /// The one of Qwen3.8: 27 blocks, patches of 16 pixels, a learned place on a grid of 48 by 48.
@@ -119,7 +126,7 @@ private:
     struct Block { Buf gain, off, gain2, off2; Matrix in, out, up, down; Buf inOff, outOff, upOff, downOff; };
     usize most_; std::vector<float> patch_, patchOff_, places_, lastOff_; std::vector<Block> blocks_; Buf gain_, off_, joinOff_, x_, low_, y_, heads_, units_, turn_, out_; Matrix join_, last_;
 
-    Image ready(std::span<const u8> file) const { const auto a = decodeImage(file); const auto [w, h] = qwenSize(a.wide, a.high, most_); return qwenResized(a, w, h); }
+    Image ready(std::span<const u8> file) const { const auto a = decodeImage(file); const auto [w, h] = qwenSize(a.wide, a.high, most_); return resized(a, w, h, false); }
     /// What the processor prepares: each patch as a vector, with its place in the image, and the angles of its row and column. The four patches of a square follow one another.
     void enter(const Image& image, usize cols, usize n) {
         const usize C = cols * 2, R = n / C, stride = image.wide * 3; const auto part = [](usize i, usize size) { const float x = size > 1 ? static_cast<float>(i) * static_cast<float>(GRID - 1) / static_cast<float>(size - 1) : 0; const auto a = std::min(static_cast<usize>(x), GRID - 1); return std::tuple{a, std::min(a + 1, GRID - 1), x - static_cast<float>(a)}; };
@@ -188,9 +195,60 @@ private:
     }
 };
 
+class MuseSight final : public Sight {
+public:
+    MuseSight(Gpu& gpu, const std::string& path, usize width, usize most) : Sight(gpu, path), most_(std::clamp<usize>(most ? most : SQUARES, 256, SQUARES)) {
+        near_ = true; const auto n = [&](const char* k) { return g_.num(std::format("clip.vision.{}", k)); };
+        ensure(sightOf(g_) == "muse-glimmer-1.5" && n("projection_dim") == width && width == OUT && n("embedding_length") == W && n("feed_forward_length") == UNITS && n("attention.head_count") == HEADS && n("patch_size") == SIDE && n("spatial_merge_size") == 2, "{}: the images of Muse Glimmer 1.5 expected (muse-glimmer-1.5, {} values)", path, OUT);
+        const auto a = g_.all("v.patch_embd.weight"), b = g_.all("v.patch_embd.weight.1"); ensure(a.size() == PIXELS * W && b.size() == a.size(), "v.patch_embd"); patch_.resize(a.size()); for (usize r = 0; r < W; ++r) for (usize c = 0; c < PIXELS; ++c) patch_[c * W + r] = a[r * PIXELS + c] + b[r * PIXELS + c];
+        places_ = g_.all("v.position_embd.weight"); first_ = g_.all("v.pre_ln.weight"); firstOff_ = g_.all("v.pre_ln.bias"); ensure(places_.size() == GRID * GRID * W && first_.size() == W && firstOff_.size() == W, "v.position_embd");
+        for (usize i = 0; i < n("block_count"); ++i) {
+            const auto k = [i](const char* s) { return std::format("v.blk.{}.{}", i, s); }; std::vector<float> off; for (const auto* s : {"attn_q.bias", "attn_k.bias", "attn_v.bias"}) { const auto v = g_.all(k(s)); ensure(v.size() == W, "{}", k(s)); off.insert(off.end(), v.begin(), v.end()); } const auto in = gpu.alloc(off.size() * 4, Kind::Vram); in.write(0, bytesOf(off));
+            blocks_.push_back({vec(k("ln1.weight"), W), vec(k("ln1.bias"), W), vec(k("ln2.weight"), W), vec(k("ln2.bias"), W), matrix(k("attn_q.weight")), matrix(k("attn_k.weight")), matrix(k("attn_v.weight")), matrix(k("attn_out.weight")), matrix(k("ffn_up.weight")), matrix(k("ffn_down.weight")), in, vec(k("attn_out.bias"), W), vec(k("ffn_up.bias"), UNITS), vec(k("ffn_down.bias"), W)});
+        }
+        gain_ = vec("v.post_ln.weight", W); off_ = vec("v.post_ln.bias", W); one_ = matrix("mm.1.weight"); two_ = matrix("mm.2.weight"); const auto m = g_.all("mm.0.weight"); ensure(m.size() == MID * 4 * W, "mm.0");
+        join_ = packed(Ty::F32, MID, 4 * W, [&](usize from, usize many) { std::vector<float> v(many * 4 * W); for (usize r = 0; r < many; ++r) for (usize q = 0; q < 4; ++q) for (usize c = 0; c < W; ++c) v[(r * 4 + q) * W + c] = m[(from + r) * 4 * W + c * 4 + q]; const auto y = bytesOf(v); return std::vector<u8>(y.begin(), y.end()); });
+        const usize N = roundUp(most_ * 4, 16), few = std::min(N, PART); const auto v = [&](usize many, usize bytes) { return gpu.alloc(many * bytes, Kind::Vram); }; x_ = v(N, W * 4); low_ = v(N, W * 2); y_ = v(few, UNITS * 4); heads_ = v(N, 3 * W * 2); units_ = v(few, UNITS * 2); turn_ = v(N, W / HEADS * 4); out_ = gpu.alloc(roundUp(most_, 16) * OUT * 4, Kind::Host);
+    }
+
+    Reading reading(u32 mark) const override { return {mark, [most = most_](usize wide, usize high) { const auto [w, h] = museSize(wide, high, most); return std::pair{h / SQUARE, w / SQUARE}; }}; }
+    std::vector<u8> pixels(std::span<const u8> file) const override { return ready(file).rgb; }
+    void look(Picture& p) override {
+        const usize R = p.rows * 2, C = p.cols * 2, n = R * C, N = roundUp(n, 16); const auto image = ready(p.file); ensure(n > 0 && p.rows * p.cols <= most_ && image.wide == C * SIDE && image.high == R * SIDE, "an image of {} by {} squares", p.rows, p.cols);
+        std::vector<usize> order; std::vector<std::pair<usize, usize>> windows; constexpr usize G = GRID / 2; for (usize wy = 0; wy < p.rows; wy += G) for (usize wx = 0; wx < p.cols; wx += G) { const usize from = order.size(); for (usize r = wy; r < std::min(wy + G, p.rows); ++r) for (usize c = wx; c < std::min(wx + G, p.cols); ++c) order.push_back(r * p.cols + c); windows.emplace_back(from * 4, (order.size() - from) * 4); }
+        enter(image, p.cols, order); const float E = 1e-5f; const auto parts = [&](auto&& f) { for (usize i = 0; i < n; i += PART) f(i, std::min(PART, n - i)); };
+        for (usize l = 0; l < blocks_.size(); ++l) {
+            const auto& b = blocks_[l]; Phases ph; const auto add = [&](Phase&& x) { ph.push_back(std::move(x)); };
+            add({norm(W, x_, b.gain, &b.off, low_, n, E)}); parts([&](usize i, usize t) { const u64 x = low_.addr + i * W * 2; add({product(b.q, x, W, y_.addr, 3 * W, t), product(b.k, x, W, y_.addr + W * 4, 3 * W, t), product(b.v, x, W, y_.addr + 2 * W * 4, 3 * W, t)}); add({{pipe("sight_turn_muse", {1}, 64), P(y_.addr).p(b.inOff.addr).p(turn_.addr).p(heads_.addr).u(u(n)).u(u(N)).u(u(i)), u(i + t == n ? N - i : t), 3 * HEADS}}); });
+            Phase look; for (const auto& [from, many] : l % 4 == 3 || l + 1 == blocks_.size() ? std::vector{std::pair{usize{0}, n}} : windows) look.push_back({pipe("sight_attention_muse", {}, 32), P(heads_.addr).p(low_.addr).u(u(many)).u(u(N)).u(u(from)), u(ceilDiv(many, 16)), HEADS}); add(std::move(look));
+            parts([&](usize i, usize t) { add({product(b.out, low_.addr + i * W * 2, W, y_.addr, W, t)}); add({sum(W, y_.addr, &b.outOff, x_.addr + i * W * 4, t)}); }); add({norm(W, x_, b.gain2, &b.off2, low_, n, E)});
+            parts([&](usize i, usize t) { add({product(b.up, low_.addr + i * W * 2, W, y_.addr, UNITS, t)}); add({bend(Bend::Exact, UNITS, UNITS, y_.addr, b.upOff.addr, units_.addr, t)}); add({product(b.down, units_.addr, UNITS, y_.addr, W, t)}); add({sum(W, y_.addr, &b.downOff, x_.addr + i * W * 4, t)}); }); gpu_.run(ph, false);
+        }
+        const usize t = n / 4; const Phases ph{{norm(W, x_, gain_, &off_, low_, n, E)}, {product(join_, low_.addr, 4 * W, y_.addr, MID, t)}, {bend(Bend::Plain, MID, MID, y_.addr, 0, units_.addr, t)}, {product(one_, units_.addr, MID, y_.addr, MID, t)}, {bend(Bend::Plain, MID, MID, y_.addr, 0, units_.addr, t)}, {product(two_, units_.addr, MID, out_.addr, OUT, t)}}; gpu_.run(ph, false);
+        const auto o = out_.floats(t * OUT); p.seen.resize(t * OUT); for (usize i = 0; i < t; ++i) std::ranges::copy(o.subspan(i * OUT, OUT), p.seen.begin() + static_cast<std::ptrdiff_t>(order[i] * OUT));
+    }
+
+private:
+    static constexpr usize W = 1536, UNITS = 8960, HEADS = 16, MID = 4096, OUT = 6656, SIDE = 14, SQUARE = 2 * SIDE, PIXELS = 3 * SIDE * SIDE, GRID = 32, PART = 4096;
+    struct Block { Buf gain, off, gain2, off2; Matrix q, k, v, out, up, down; Buf inOff, outOff, upOff, downOff; };
+    usize most_; std::vector<float> patch_, places_, first_, firstOff_; std::vector<Block> blocks_; Buf gain_, off_, x_, low_, y_, heads_, units_, turn_, out_; Matrix join_, one_, two_;
+
+    Image ready(std::span<const u8> file) const { const auto a = decodeImage(file); const auto [w, h] = museSize(a.wide, a.high, most_); return resized(a, w, h, true); }
+    void enter(const Image& image, usize cols, const std::vector<usize>& order) {
+        constexpr usize T = W / HEADS / 2; const usize C = cols * 2, n = order.size() * 4, R = n / C, stride = image.wide * 3;
+        const auto part = [](usize i, usize size) { const float x = (static_cast<float>(i) + 0.5f) * static_cast<float>(GRID) / static_cast<float>(size) - 0.5f, f = std::floor(x); const auto a = static_cast<i64>(f); return std::array{std::pair{a, 1 - (x - f)}, std::pair{a + 1, x - f}}; };
+        parallelFor(n, [&](usize i) {
+            const usize s = order[i / 4], r = s / cols * 2 + (i >> 1 & 1), c = s % cols * 2 + (i & 1); std::vector<float> v(W); for (usize k = 0; k < 3; ++k) for (usize y = 0; y < SIDE; ++y) for (usize x = 0; x < SIDE; ++x) { const float a = static_cast<float>(image.rgb[(r * SIDE + y) * stride + (c * SIDE + x) * 3 + k]) / 127.5f - 1; const float* w = &patch_[((k * SIDE + y) * SIDE + x) * W]; for (usize j = 0; j < W; ++j) v[j] += a * w[j]; }
+            for (const auto& [y, a] : part(r, R)) for (const auto& [x, b] : part(c, C)) if (y >= 0 && x >= 0 && y < static_cast<i64>(GRID) && x < static_cast<i64>(GRID)) { const float* w = &places_[static_cast<usize>(y * static_cast<i64>(GRID) + x) * W]; for (usize j = 0; j < W; ++j) v[j] += a * b * w[j]; }
+            double m = 0, e = 0; for (const float x : v) m += x; m /= W; for (const float x : v) e += (x - m) * (x - m); const double g = 1 / std::sqrt(e / W + 1e-5); for (usize j = 0; j < W; ++j) v[j] = static_cast<float>((v[j] - m) * g) * first_[j] + firstOff_[j]; x_.write(i * W * 4, bytesOf(v));
+            std::vector<float> t(2 * T); for (usize k = 0; k < T; ++k) { const float a = static_cast<float>((k < T / 2 ? c : r) + 1) / std::pow(10000.f, static_cast<float>(k % (T / 2)) / (T / 2)); t[k] = std::cos(a); t[T + k] = std::sin(a); } turn_.write(i * T * 8, bytesOf(t));
+        });
+    }
+};
+
 /// The image part of a file, for a text model of `width` values. `most`: squares per image, 0 for what the model is made for.
 inline std::unique_ptr<Sight> openSight(Gpu& gpu, const std::string& path, usize width, usize most) {
-    const auto kind = Gguf::open(path).text("clip.projector_type"); ensure(kind == "qwen3vl_merger" || kind == "pixtral", "{}: a file that sees images for Qwen3.8 Flash Next or NemoChonk Nano expected", path); if (kind == "pixtral") return std::make_unique<NanoSight>(gpu, path, width, most); return std::make_unique<QwenSight>(gpu, path, width, most);
+    const auto kind = sightOf(Gguf::open(path)); ensure(kind == "qwen3vl_merger" || kind == "pixtral" || kind == "muse-glimmer-1.5", "{}: a file that sees images for Qwen3.8 Flash Next, NemoChonk Nano or Muse Glimmer 1.5 expected", path); if (kind == "muse-glimmer-1.5") return std::make_unique<MuseSight>(gpu, path, width, most); if (kind == "pixtral") return std::make_unique<NanoSight>(gpu, path, width, most); return std::make_unique<QwenSight>(gpu, path, width, most);
 }
 
 /// What a text model needs to read images: their part of the model, and the album of those it was shown.

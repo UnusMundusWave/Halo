@@ -23,6 +23,7 @@ import halo.parity;
 import halo.json;
 import halo.picture;
 import halo.model;
+import halo.muse;
 import halo.session;
 import halo.tokenizer;
 
@@ -43,6 +44,19 @@ inline void choicesCommand(Model& m, const std::string& texts, const std::string
         JsonArray w; for (auto& l : blocks) w.push_back(std::move(l)); o.push_back(std::move(w));
     }
     m.look({}); const auto s = dump(Json(std::move(o))); std::ofstream(out, std::ios::binary) << s; std::println("{}: the experts of {} texts", out, all.array()->size());
+}
+
+inline void draftsCommand(Muse& m, const std::string& texts, const std::string& seen, const std::string& out, usize every) {
+    const auto b = readFile(texts); const auto all = parseJson(std::string(b.begin(), b.end())); ensure(all.array() != nullptr, "{}: a list expected", texts); const usize D = m.plan().width; std::vector<std::vector<u32>> ids; usize total = 0, at = 0; for (const auto& x : *all.array()) { auto& v = ids.emplace_back(); for (const auto& i : *x["ids"].array()) v.push_back(static_cast<u32>(*i.natural())); total += v.size(); }
+    std::ifstream f(seen, std::ios::binary); std::vector<float> one(D); f.seekg(0, std::ios::end); const usize blocks = static_cast<usize>(f.tellg()) / 4 / D / total; ensure(blocks > 0, "{}: nothing to read", seen); JsonArray o;
+    for (const auto& v : ids) {
+        m.reset(); JsonArray rows; usize read = 0; for (usize p = every; p + 1 < v.size(); p += every) {
+            std::vector<float> y((p - read) * blocks * D); for (usize k = 0; k < blocks; ++k) for (usize i = read; i < p; ++i) { f.seekg(static_cast<std::streamoff>(((k * total + at + i) * D) * 4)); f.read(reinterpret_cast<char*>(&y[((i - read) * blocks + k) * D]), static_cast<std::streamsize>(D * 4)); } ensure(f.good(), "{}: too short", seen); m.follow(y); read = p;
+            JsonArray r; for (const u32 k : m.guess(v[p], m.drafts())) r.push_back(static_cast<u64>(k)); rows.push_back(std::move(r));
+        }
+        at += v.size(); o.push_back(std::move(rows));
+    }
+    std::ofstream(out, std::ios::binary) << dump(Json(std::move(o))); std::println("{}: the drafts after every {} words of {} texts", out, every, ids.size());
 }
 
 /// Throws when one of the figures leaves its bound. `loose`: largest gap allowed on a log-probability; on a state, relative to its size.

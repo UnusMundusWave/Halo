@@ -18,10 +18,10 @@ import halo.quant;
 
 export namespace halo {
 
-enum class Ty { F32, F16, Q8_0, Bf16, Mxfp4, Q5_1, Q4_K, Q5_K, Iq4, Q6_K, Iq4Xs, Iq3Xxs, Iq3S, Iq2S, Q2_0 };
+enum class Ty { F32, F16, Q8_0, Bf16, Mxfp4, Q5_1, Q4_K, Q5_K, Iq4, Q6_K, Iq4Xs, Iq3Xxs, Iq3S, Iq2S, Q2_0, Q4_1 };
 /// Name, number in the file, weights and bytes of a block.
 struct TyInfo { const char* name; u32 number; usize per, bytes; };
-constexpr std::array<TyInfo, 15> TYPES{{{"F32", 0, 1, 4}, {"F16", 1, 1, 2}, {"Q8_0", 8, 32, 34}, {"Bf16", 30, 1, 2}, {"Mxfp4", 39, 32, 17}, {"Q5_1", 7, 32, 24}, {"Q4_K", 12, 256, 144}, {"Q5_K", 13, 256, 176}, {"IQ4_NL", 20, 32, 18}, {"Q6_K", 14, 256, 210}, {"IQ4_XS", 23, 256, 136}, {"IQ3_XXS", 18, 256, 98}, {"IQ3_S", 21, 256, 110}, {"IQ2_S", 22, 256, 82}, {"Q2_0", 42, 64, 18}}};
+constexpr std::array<TyInfo, 16> TYPES{{{"F32", 0, 1, 4}, {"F16", 1, 1, 2}, {"Q8_0", 8, 32, 34}, {"Bf16", 30, 1, 2}, {"Mxfp4", 39, 32, 17}, {"Q5_1", 7, 32, 24}, {"Q4_K", 12, 256, 144}, {"Q5_K", 13, 256, 176}, {"IQ4_NL", 20, 32, 18}, {"Q6_K", 14, 256, 210}, {"IQ4_XS", 23, 256, 136}, {"IQ3_XXS", 18, 256, 98}, {"IQ3_S", 21, 256, 110}, {"IQ2_S", 22, 256, 82}, {"Q2_0", 42, 64, 18}, {"Q4_1", 3, 32, 20}}};
 constexpr const TyInfo& info(Ty t) { return TYPES[static_cast<usize>(t)]; }
 constexpr const char* name(Ty t) { return info(t).name; }
 /// Held as codes of 4 bits at most.
@@ -136,10 +136,17 @@ inline float scaleOf(Ty t, std::span<const u32> scales, usize c) {
 }
 /// One row as numbers, for the formats in blocks.
 inline void decode(Ty t, const u8* p, usize cols, float* q) {
-    if (coded(t)) { std::vector<u32> s(ceilDiv(cols, 64)); std::vector<u8> c(cols); codes(t, p, cols, s, c); const auto v = levels(t); for (usize i = 0; i < cols; i += 16) { const float k = scaleOf(t, s, i); for (usize j = i; j < i + 16; ++j) q[j] = k * v[c[j]]; } return; }
+    if (coded(t)) {
+        const usize ns = ceilDiv(cols, 64);
+        const auto fill = [&](std::span<u32> s, std::span<u8> c) { codes(t, p, cols, s, c); const auto v = levels(t); for (usize i = 0; i < cols; i += 16) { const float k = scaleOf(t, s, i); for (usize j = i; j < i + 16; ++j) q[j] = k * v[c[j]]; } };
+        if (cols <= 8192) { u32 sb[128]; u8 cb[8192]; fill(std::span(sb).first(ns), std::span(cb).first(cols)); }
+        else { std::vector<u32> s(ns); std::vector<u8> c(cols); fill(s, c); }
+        return;
+    }
     const auto [n, number, per, bytes] = info(t);
     for (usize b = 0; b < cols; b += per, p += bytes, q += per) {
         if (t == Ty::Q8_0) { const float d = half(at16(p)); for (usize i = 0; i < 32; ++i) q[i] = static_cast<float>(static_cast<i8>(p[2 + i])) * d; }
+        else if (t == Ty::Q4_1) { const float d = half(at16(p)), m = half(at16(p + 2)); for (usize i = 0; i < 32; ++i) q[i] = d * static_cast<float>(p[4 + i % 16] >> i / 16 * 4 & 15) + m; }
         else if (t == Ty::Q5_1) { const float d = half(at16(p)), m = half(at16(p + 2)); u32 h; std::memcpy(&h, p + 4, 4); for (usize i = 0; i < 32; ++i) q[i] = d * static_cast<float>((p[8 + i % 16] >> i / 16 * 4 & 15) | (h >> i & 1) << 4) + m; }
         else if (t == Ty::Q6_K) { const float d = half(at16(p + 208)); for (usize i = 0; i < 256; ++i) { const usize h = i / 128, k = i % 128 / 32, l = i % 32; const int v = (p[h * 64 + k % 2 * 32 + l] >> k / 2 * 4 & 15) | (p[128 + h * 32 + l] >> k * 2 & 3) << 4; q[i] = d * static_cast<float>(static_cast<i8>(p[192 + i / 16])) * static_cast<float>(v - 32); } }
         else if (t == Ty::Q4_K || t == Ty::Q5_K) {

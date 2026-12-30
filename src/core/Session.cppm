@@ -110,15 +110,13 @@ public:
     struct Turn {
         Turn(std::span<const u32> p, usize m, const Sampling& s, u32 e, Profile* f, std::function<bool(u32)> c, const Thought& t) : prompt(p.begin(), p.end()), max(m), sampling(s), eos(e), prof(f), cb(std::move(c)), thought(t), rng(s.seed), said(s, t) {}
         std::vector<u32> prompt; usize max; Sampling sampling; u32 eos; Profile* prof; std::function<bool(u32)> cb; Thought thought; Rng rng; Said said; Stats stats; std::optional<float> margin;
-        usize seat = 0, start = 0, tail = 0, at = 0; u32 next = 0; bool begun = false, writing = false, over = false; std::vector<u32> hist; ///< hist: tokens read by the engine, once it writes
-        /// It reads what others may share: better not to stop now, they are waiting for it.
-        bool opening() const { return begun && at < start; }
+        usize seat = 0, start = 0, tail = 0, at = 0; u32 next = 0, fresh = 0; bool begun = false, writing = false, over = false, plain = false; std::vector<u32> hist;
     };
 
     /// `nd`: drafts asked for; a model never gets more than it can write.
     Session(Model& model, usize nd) : e(model), drafts(nd), talks_(model.seats()) {}
     /// Forgets the conversations and the saved prefixes.
-    void forget() { for (auto& k : talks_) { const bool busy = k.busy; k = {}; k.busy = busy; } }
+    void forget() { ++moves_; for (auto& k : talks_) { const bool busy = k.busy; k = {}; k.busy = busy; } }
 
     /// Reads `prompt`, reusing what it can, then generates. `cb` receives each token and returns false to stop.
     Stats run(std::span<const u32> prompt, usize max, const Sampling& s, u32 eos, Profile* prof, const std::function<bool(u32)>& cb, const Thought& th = {}) {
@@ -134,40 +132,58 @@ public:
     /// Reads a part of the prompt, or writes a few words. False once the answer is over.
     bool go(Turn& t) {
         if (t.over) return false; const auto t0 = Clock::now(); if (!t.begun) { take(t); t.begun = true; t.stats.reused = t.at; e.expect(std::span(t.prompt).subspan(t.at)); } e.seat(t.seat); e.margin = t.margin; auto& spent = t.writing ? t.stats.genS : t.stats.promptS; if (t.writing) write(t); else read(t); spent += since(t0);
-        if (t.over) { --begun_; e.margin.reset(); auto& k = talks_[t.seat]; k.hist = std::move(t.hist); k.busy = false; if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } } return !t.over;
+        if (t.over) finish(t); return !t.over;
+    }
+    std::vector<bool> goBatch(std::span<Turn* const> turns) {
+        ensure(!turns.empty() && (turns.size() == 1 || turns.size() <= e.batchSeats()), "batch of {} turns", turns.size()); std::vector<Turn*> on; std::vector<usize> seats, most, kept; std::vector<u32> next;
+        for (Turn* t : turns) {
+            if (t->over) continue; ensure(t->begun && t->writing, "turn is not writing"); ensure(std::ranges::find(seats, t->seat) == seats.end(), "duplicate conversation {}", t->seat); say(*t); if (!t->over && t->hist.size() + 2 > e.context()) stop(*t, "length"); if (t->over) { finish(*t); continue; }
+            on.push_back(t); seats.push_back(t->seat); next.push_back(t->next); most.push_back(t->plain || !e.sharedDrafts() ? 0 : std::min({drafts, e.drafts(), t->max - t->stats.gen, e.context() - t->hist.size() - 2}));
+        }
+        const auto t0 = Clock::now(); if (on.size() == 1) { Turn& t = *on[0]; e.seat(t.seat); e.margin = t.margin; if (t.plain) { const usize n = std::exchange(drafts, 0); advance(t); drafts = n; } else advance(t); t.stats.genS += since(t0); if (t.over) finish(t); e.margin.reset(); }
+        else if (!on.empty()) {
+            e.margin.reset(); std::vector<std::vector<u32>> d(on.size()); if (e.sharedDrafts()) d = e.specSeats(seats, next, most, on[0]->prof); else e.stepSeats(seats, next, on[0]->prof); usize row = 0;
+            for (usize k = 0; k < on.size(); ++k) { kept.push_back(match(*on[k], d[k], row)); row += d[k].size() + 1; } if (e.sharedDrafts()) e.acceptSeats(kept); const double dt = since(t0); for (usize k = 0; k < on.size(); ++k) { auto& t = *on[k]; t.stats.genS += dt; tell(t, d[k], kept[k]); if (t.over) finish(t); }
+        }
+        std::vector<bool> alive; for (const Turn* t : turns) alive.push_back(!t->over); return alive;
     }
     /// An answer that will not go on: nothing is kept of its conversation.
-    void drop(Turn& t) { if (t.over) return; if (t.begun) talks_[t.seat] = {}; t.over = true; --begun_; e.margin.reset(); }
+    void drop(Turn& t) { if (t.over) return; if (t.begun) talks_[t.seat] = {}; t.over = true; --begun_; ++moves_; e.margin.reset(); }
+    usize owes(const Turn& t) const { return t.over || t.writing ? 0 : t.prompt.size() - (t.begun ? t.at : way(t.prompt).at); }
+    u64 moves() const { return moves_; }
 
 private:
     using Clock = std::chrono::steady_clock; static double since(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+    void finish(Turn& t) { --begun_; ++moves_; e.margin.reset(); auto& k = talks_[t.seat]; k.hist = std::move(t.hist); k.busy = false; if (steered_ != e.steering()) { forget(); steered_ = e.steering(); } }
     using Snap = std::optional<std::pair<std::vector<u32>, u64>>;
     /// A conversation. `asked`: the length of its last prompt; `used`: when it was last asked for something.
     struct Talk { std::vector<u32> hist; std::array<Snap, Model::SNAPS> snaps{}; usize asked = 0; u64 used = 0; bool busy = false; };
-    Pace pace_; std::vector<Talk> talks_; usize begun_ = 0; u64 clock_ = 0, steered_ = 0;
+    Pace pace_; std::vector<Talk> talks_; usize begun_ = 0; u64 clock_ = 0, steered_ = 0, moves_ = 0;
 
-    /// Finds the conversation that this prompt goes on with, or room for a new one, and brings the model back to the last place they share.
-    void take(Turn& t) {
-        const std::span<const u32> p(t.prompt); const auto shared = [&](const std::vector<u32>& v) { return static_cast<usize>(std::ranges::mismatch(v, p).in1 - v.begin()); }; const auto whole = [&](const Snap& s) { return s && s->first.size() <= p.size() && shared(s->first) == s->first.size(); };
+    struct Way { usize seat = 0, common = 0, at = 0; bool on = false; std::optional<std::pair<usize, usize>> from; };
+    Way way(std::span<const u32> p) const {
+        const auto shared = [&](const std::vector<u32>& v) { return static_cast<usize>(std::ranges::mismatch(v, p).in1 - v.begin()); }; const auto whole = [&](const Snap& s) { return s && s->first.size() <= p.size() && shared(s->first) == s->first.size(); };
         std::optional<usize> seat; usize common = 0; for (usize i = 0; i < talks_.size(); ++i) if (const auto& k = talks_[i]; !k.busy && !k.hist.empty()) if (const usize n = shared(k.hist); n >= k.asked && (!seat || n > common)) { seat = i; common = n; }
         if (!seat) { // a new one: takes the place of the one that would cost the least to read again, the older the cheaper
             double least = 0; for (usize i = 0; i < talks_.size(); ++i) if (const auto& k = talks_[i]; !k.busy) { const double cost = static_cast<double>(k.hist.size()) / static_cast<double>(clock_ + 1 - k.used); if (!seat || cost < least) { seat = i; least = cost; } }
             common = shared(talks_[*seat].hist);
         }
-        auto& k = talks_[*seat]; t.seat = *seat; e.seat(*seat);
-        if (common == k.hist.size() && common < p.size() && common > 0) t.at = common;
-        else {
-            // the attention caches beyond the divergence are about to be written again: longer snapshots are worth nothing any more
-            for (auto& x : k.snaps) if (x && x->first.size() > common) x.reset();
-            std::optional<std::pair<usize, usize>> best; for (usize i = 0; i < talks_.size(); ++i) for (usize j = 0; j < Model::SNAPS; ++j) if (const auto& x = talks_[i].snaps[j]; whole(x)) if (const usize n = x->first.size(); !best || n > t.at || (n == t.at && i == *seat)) { best = {i, j}; t.at = n; }
-            if (!best) e.reset(); else { const auto [from, j] = *best; if (from != *seat) { e.adopt(from, j, t.at); k.snaps = {}; k.snaps[j] = talks_[from].snaps[j]; } e.snapshot(j, t.at); }
+        Way w; w.seat = *seat; w.common = common; if (common == talks_[*seat].hist.size() && common < p.size() && common > 0) { w.on = true; w.at = common; return w; }
+        for (usize i = 0; i < talks_.size(); ++i) for (usize j = 0; j < Model::SNAPS; ++j) if (const auto& x = talks_[i].snaps[j]; whole(x) && (i != *seat || x->first.size() <= common)) if (const usize n = x->first.size(); !w.from || n > w.at || (n == w.at && i == *seat)) { w.from = {i, j}; w.at = n; }
+        return w;
+    }
+    void take(Turn& t) {
+        const auto w = way(t.prompt); auto& k = talks_[w.seat]; t.seat = w.seat; t.at = w.at; e.seat(w.seat);
+        if (!w.on) {
+            for (auto& x : k.snaps) if (x && x->first.size() > w.common) x.reset();
+            if (!w.from) e.reset(); else { const auto [from, j] = *w.from; if (from != w.seat) { e.adopt(from, j, w.at); k.snaps = {}; k.snaps[j] = talks_[from].snaps[j]; } e.snapshot(j, w.at); }
         }
-        k.hist.clear(); k.asked = p.size() - t.tail; k.used = ++clock_; k.busy = true;
+        k.hist.clear(); k.asked = t.prompt.size() - t.tail; k.used = ++clock_; k.busy = true; ++moves_;
     }
     /// Saves the state after the first `n` tokens: in the first place for a start that others may share, else in the oldest one.
     void keep(Turn& t, usize n) {
         auto& s = talks_[t.seat].snaps; const usize first = t.start > 0 ? 1 : 0; usize k = n == t.start ? 0 : first; if (n != t.start) for (usize i = first + 1; i < Model::SNAPS; ++i) if ((s[i] ? s[i]->second : 0) < (s[k] ? s[k]->second : 0)) k = i;
-        ++clock_; s[k].reset(); e.snapshot(k, {}); s[k] = {std::vector(t.prompt.begin(), t.prompt.begin() + static_cast<std::ptrdiff_t>(n)), clock_};
+        ++clock_; ++moves_; s[k].reset(); e.snapshot(k, {}); s[k] = {std::vector(t.prompt.begin(), t.prompt.begin() + static_cast<std::ptrdiff_t>(n)), clock_};
     }
     void read(Turn& t) {
         const std::span<const u32> p(t.prompt); const usize end = p.size(), last = end - t.tail;
@@ -180,14 +196,18 @@ private:
         if (between) between(); if (!t.thought.lead.empty()) e.step(t.thought.lead, 1); else if (t.stats.reused == end) e.again(); /* the same prompt again */
         t.next = choose(0, t); t.hist = t.prompt; t.hist.insert(t.hist.end(), t.thought.lead.begin(), t.thought.lead.end()); t.writing = true;
     }
-    void write(Turn& t) {
-        auto& st = t.stats; const auto stop = [&](std::string_view why) { t.over = true; st.stop = why; };
-        if (t.next == t.eos) return stop("stop"); ++st.gen; if (!t.cb(t.next) || (between && !between())) return stop("abort"); if (st.gen >= t.max) return stop("length");
-        const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 && !e.paced() ? pace_.best(3) : most, t.max - st.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) return stop("length");
+    static void stop(Turn& t, std::string_view why) { t.over = true; t.stats.stop = why; }
+    void write(Turn& t) { say(t); if (!t.over) advance(t); }
+    void say(Turn& t) { auto& st = t.stats; if (t.next == t.eos) return stop(t, "stop"); ++st.gen; if (!t.cb(t.next) || (between && !between())) return stop(t, "abort"); if (st.gen >= t.max) stop(t, "length"); }
+    void advance(Turn& t) {
+        const usize most = std::min(drafts, e.drafts()), nd = std::min(most == 3 && !e.paced() ? pace_.best(3) : most, t.max - t.stats.gen); const auto c0 = Clock::now(); if (e.pos + nd + 2 > e.context()) return stop(t, "length");
         if (nd == 0) { e.step({&t.next, 1}, 1, t.prof); t.hist.push_back(t.next); t.next = choose(0, t); if (!e.paced()) pace_.add(0, 0, since(c0)); return; }
-        const auto d = e.spec(t.next, nd, t.prof); const usize n = d.size(); usize a = 0; u32 fresh = choose(0, t); while (a < n && fresh == d[a] && fresh != t.eos) { ++a; fresh = choose(a, t); }
-        if (!e.paced()) pace_.add(n, a, since(c0)); e.accept(d, a); t.hist.push_back(t.next); t.hist.insert(t.hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += n; st.accepted += a;
-        for (usize i = 0; i < a && !t.over; ++i) { ++st.gen; if (!t.cb(d[i])) stop("abort"); else if (st.gen >= t.max) stop("length"); } t.next = fresh;
+        const auto d = e.spec(t.next, nd, t.prof); const usize a = match(t, d, 0); if (!e.paced()) pace_.add(d.size(), a, since(c0)); e.accept(d, a); tell(t, d, a);
+    }
+    usize match(Turn& t, std::span<const u32> d, usize row) { const auto t0 = Clock::now(); usize a = 0; t.fresh = choose(row, t); while (a < d.size() && t.fresh == d[a] && t.fresh != t.eos) { ++a; t.fresh = choose(row + a, t); } if (t.prof) (*t.prof)["choice"] += since(t0) * 1e6; return a; }
+    void tell(Turn& t, std::span<const u32> d, usize a) {
+        auto& st = t.stats; t.hist.push_back(t.next); t.hist.insert(t.hist.end(), d.begin(), d.begin() + static_cast<std::ptrdiff_t>(a)); st.drafted += d.size(); st.accepted += a;
+        for (usize i = 0; i < a && !t.over; ++i) { ++st.gen; if (!t.cb(d[i])) stop(t, "abort"); else if (st.gen >= t.max) stop(t, "length"); } t.next = t.fresh;
     }
 
     /// The next token of the text: imposed, or drawn from what the engine gives at position `i`.

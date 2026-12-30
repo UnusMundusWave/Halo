@@ -32,7 +32,7 @@ struct Ask {
     std::vector<std::shared_ptr<Picture>> pictures; ///< the images, in the order in which `chat` names them
     /// `tail`: what the template already said of the reasoning at the end of the prompt.
     Thought thought(const Signs& s, Tail tail) const {
-        Thought t{{}, s.think, s.thinkEnd}; if (s.think == Signs::NONE) return t; t.begun = tail == Tail::Open;
+        Thought t{{}, s.think, s.thinkEnd}; if (tail == Tail::Head && !think) { const auto* tools = chat["tools"].array(); if (!tools || tools->empty()) for (const u32 i : s.straight) if (i != Signs::NONE) t.lead.push_back(i); return t; } /* straight to the user; with tools, it must be able to call one */ if (s.think == Signs::NONE) return t; t.begun = tail == Tail::Open;
         if (!think) { if (tail == Tail::None) t.lead = {s.think, s.thinkEnd}; t.budget = 0; } /* should it start again, it is closed at once */ else if (budget) t.budget = *budget; return t;
     }
 };
@@ -126,14 +126,14 @@ inline Ask askOpenAi(const Json& b, const Defaults& d, Album* album = nullptr) {
     Ask a = askCommon(b, d, "stop"); const auto m = b["max_completion_tokens"].natural(); a.max = m ? m : b["max_tokens"].natural();
     std::optional<std::string> level; const auto* e = b["reasoning_effort"].str(); if (e) { level = effortOf(*e); a.think = level.has_value(); }
     if (const auto n = b["reasoning_budget"].number()) { if (*n == 0) a.think = false; else { if (!e) a.think = true; if (*n > 0) a.budget = static_cast<usize>(std::min(*n, 1e9)); } } // below zero: no limit
-    a.chat = JsonObject{{"messages", takePictures(b["messages"], album, a.pictures)}, {"tools", b["tools"]}, {"reasoning_effort", !a.think ? Json("low") : level ? Json(*level) : Json()}, {"enable_thinking", a.think}}; return a;
+    a.chat = JsonObject{{"messages", takePictures(b["messages"], album, a.pictures)}, {"tools", b["tools"]}, {"reasoning_effort", !a.think ? Json("low") : level ? Json(*level) : Json()}, {"effort", e && a.think ? Json(*e) : Json()}, {"enable_thinking", a.think}}; return a;
 }
 inline Ask askAnthropic(const Json& b, const Defaults& d, Album* album = nullptr) {
     Ask a = askCommon(b, d, "stop_sequences"); a.max = b["max_tokens"].natural();
-    std::optional<std::string> level; bool none = false; if (const auto* e = b["output_config"]["effort"].str()) { level = effortOf(*e); none = !level; }
+    std::optional<std::string> level; bool none = false; const auto* e = b["output_config"]["effort"].str(); if (e) { level = effortOf(*e); none = !level; }
     a.shown = false; if (const auto* t = b["thinking"]["type"].str()) { ensure(*t == "enabled" || *t == "disabled" || *t == "adaptive", "“thinking”: enabled, adaptive or disabled expected"); a.think = a.shown = *t != "disabled"; } if (none) a.think = false;
     if (const auto n = b["thinking"]["budget_tokens"].natural(); n && a.think) { if (*n == 0) a.think = false; else a.budget = *n; }
-    auto j = fromAnthropic(b, album, a.pictures); j.emplace_back("reasoning_effort", !a.think ? Json("low") : level ? Json(*level) : Json()); j.emplace_back("enable_thinking", a.think); a.chat = std::move(j); return a;
+    auto j = fromAnthropic(b, album, a.pictures); j.emplace_back("reasoning_effort", !a.think ? Json("low") : level ? Json(*level) : Json()); j.emplace_back("effort", e && a.think ? Json(*e) : Json()); j.emplace_back("enable_thinking", a.think); a.chat = std::move(j); return a;
 }
 
 /// The same request, where a text no longer holds `mark` by itself: only an image may.

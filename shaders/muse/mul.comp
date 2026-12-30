@@ -1,0 +1,61 @@
+#version 460
+// Author: UnusMundusWave
+#define LX 128
+#ifndef CB
+#define CB 8
+#endif
+#include "c.glsl"
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+layout(constant_id = 0) const uint C = 6656;
+layout(constant_id = 1) const uint TURN = 0;
+layout(constant_id = 2) const uint OWN = 0;
+layout(push_constant, scalar) uniform P { W4 w; W4 x; F y; uint R, T, xs, ys; vec2 unit; } p;
+const uint TN = CB * 16, NK = C / 32, HEAD = OWN == 1 ? (C + 511) / 512 : (C + 1023) / 1024, ROW = HEAD + NK;
+shared uvec4 xt[8 * TN];
+shared float sums[TN];
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+ACC acc[2 * CB];
+#define me gl_LocalInvocationIndex
+#define CODES(u, s) (unpackFloat2x16(((u) >> (s) & 0x000F000Fu) | 0x64006400u) - f16vec2(1032))
+void compute(uvec4 mine, uint b, uint nb, uint hi, bool use1) {
+    const uvec4 peer = subgroupShuffleXor(mine, 16), c0 = hi == 0 ? mine : peer, c1 = hi == 0 ? peer : mine;
+    [[unroll]] for (uint q = 0; q < 2; q++) {
+        MB w0, w1;
+        [[unroll]] for (uint i = 0; i < 8; i++) { const f16vec2 a = CODES(c0[q * 2 + i / 4], i % 4 * 4), z = CODES(c1[q * 2 + i / 4], i % 4 * 4); w0[2 * i] = a.x; w0[2 * i + 1] = a.y; w1[2 * i] = z.x; w1[2 * i + 1] = z.y; }
+        [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
+            MA x; coopMatLoad(x, xt, ((b * 2 + q) * TN + n * 16) * 2, 2, gl_CooperativeMatrixLayoutRowMajor);
+            acc[n] = coopMatMulAdd(x, w0, acc[n]); if (use1) acc[CB + n] = coopMatMulAdd(x, w1, acc[CB + n]);
+        }
+    }
+}
+void main() {
+    const uvec2 id = TURN == 1 ? gl_WorkGroupID.yx : gl_WorkGroupID.xy; const uint t0 = id.x * TN, r0 = id.y * 128 + gl_SubgroupID * 32, hi = gl_SubgroupInvocationID >> 4, ri = r0 + gl_SubgroupInvocationID, row = ri / 64 * 64 * ROW + ri % 64, nt = min(TN, p.T - t0), nb = (nt + 15) / 16, xo = (t0 + me) * (p.xs / 8);
+    const bool on = me < nt, use = r0 < p.R, use1 = r0 + 16 < p.R;
+    [[unroll]] for (uint i = 0; i < 2 * CB; i++) acc[i] = ACC(0.0);
+    uvec4 v[4], w[2], h = uvec4(0); float s = 0, was = 1; vec2 far = vec2(0);
+#define TAKE(k) { [[unroll]] for (uint i = 0; i < 4; i++) { v[i] = on ? p.x.v[xo + (k) * 4 + i] : uvec4(0); s += dot(vec4(unpackHalf2x16(v[i].x), unpackHalf2x16(v[i].y)) + vec4(unpackHalf2x16(v[i].z), unpackHalf2x16(v[i].w)), vec4(1)); } }
+#define KEEP(k) { if (me < TN) { [[unroll]] for (uint i = 0; i < 4; i++) xt[((((k) & 1) * 2 + i / 2) * TN + me) * 2 + i % 2] = v[i]; if (((k) & 7) == 7) { sums[me] = s; s = 0; } } barrier(); }
+#define STEP(k) { \
+        if (((k) & 7) == 0) { if (((k) & (OWN == 1 ? 15 : 31)) == 0) h = p.w.v[row + (k) / (OWN == 1 ? 16 : 32) * 64]; const vec2 dm = OWN == 1 ? uintBitsToFloat(((k) & 8) == 0 ? h.xy : h.zw) : unpackHalf2x16(h[(k) / 8 & 3]) * p.unit, own = vec2(was / dm.x, 8 - dm.y / dm.x), other = subgroupShuffleXor(own, 16), a = hi == 0 ? own : other, z = hi == 0 ? other : own; was = dm.x; far = vec2(a.y, z.y); \
+            [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) [[unroll]] for (uint e = 0; e < 8; e++) { acc[n][e] *= a.x; acc[CB + n][e] *= z.x; } } \
+        compute(w[(k) & 1], (k) & 1, nb, hi, use1); \
+        if (((k) & 7) == 7) [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) [[unroll]] for (uint e = 0; e < 8; e++) { const float x = sums[n * 16 + 2 * e + hi]; acc[n][e] += far.x * x; acc[CB + n][e] += far.y * x; } }
+    if (use) w[0] = p.w.v[row + HEAD * 64]; TAKE(0) KEEP(0)
+    for (uint k = 0; k < NK; k += 2) {
+        if (use) w[1] = p.w.v[row + (HEAD + k + 1) * 64]; TAKE(k + 1) if (use) STEP(k) KEEP(k + 1)
+        if (k + 2 < NK) { if (use) w[0] = p.w.v[row + (HEAD + k + 2) * 64]; TAKE(k + 2) }
+        if (use) STEP(k + 1)
+        if (k + 2 < NK) KEEP(k + 2)
+    }
+    if (!use) return; const float peer = subgroupShuffleXor(was, 16), d0 = hi == 0 ? was : peer, d1 = hi == 0 ? peer : was;
+    [[unroll]] for (uint n = 0; n < CB; n++) if (n < nb) {
+        [[unroll]] for (uint e = 0; e < 8; e++) { acc[n][e] *= d0; acc[CB + n][e] *= d1; }
+        const uint o = (t0 + n * 16) * p.ys + r0; coopMatStore(acc[n], p.y.v, o, p.ys, gl_CooperativeMatrixLayoutRowMajor); if (use1) coopMatStore(acc[CB + n], p.y.v, o + 16, p.ys, gl_CooperativeMatrixLayoutRowMajor);
+    }
+}

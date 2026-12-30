@@ -1,0 +1,5 @@
+#version 460
+// Author: UnusMundusWave
+#include "c.glsl"
+layout(push_constant, scalar) uniform P { V4 x; VW y; uint n; float scale, cap; } p;
+void main() { for (uint i = 0; i < 1024; i += 64) { const uint k = gl_WorkGroupID.x * 1024 + i + LANE; if (k < p.n / 4) { const vec4 v = p.x.v[k]; p.y.v[k] = mix(p.cap * tanh(v * (p.scale / p.cap)), v, lessThan(v, vec4(-1e29))); } } }

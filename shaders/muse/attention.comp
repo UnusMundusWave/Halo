@@ -1,0 +1,43 @@
+#version 460
+// Author: UnusMundusWave
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#define LX 32
+#include "c.glsl"
+layout(buffer_reference, scalar, buffer_reference_align = 2) readonly buffer H { float16_t v[]; };
+layout(push_constant, scalar) uniform P { H q; H kc; H vc; F o; uint pos, rows, window, parts, least, most; } p;
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+void main() {
+    const uint l = LANE & 15, h = LANE >> 4, part = gl_WorkGroupID.y % p.parts;
+#ifdef DRAFT
+    const uint side = gl_WorkGroupID.x / 4, qo = gl_WorkGroupID.x * 128, qs = 32 * 128, n = p.pos + 16, first = p.pos + 1 > p.window ? p.pos + 1 - p.window : 0, out_ = l * 32 + gl_WorkGroupID.x, low = p.pos + l + 1 > p.window ? p.pos + l + 1 - p.window : 0;
+#else
+    const uint t = gl_WorkGroupID.y / p.parts, side = gl_WorkGroupID.x, qo = (t * 32 + side * 16) * 128, qs = 128, n = p.pos + t + 1, first = n > p.window ? n - p.window : 0, out_ = t * 32 + side * 16 + l, low = 0;
+#endif
+    const uint many = max(p.least, ((n - first + p.most - 1) / p.most + 63) & ~63u), lo = first + part * many, hi = min(n, lo + many); float ref = -1e30, total = 0;
+    ACC acc[8]; [[unroll]] for (uint c = 0; c < 8; c++) acc[c] = ACC(0.0);
+    if (lo < n) {
+        MB q[8]; [[unroll]] for (uint c = 0; c < 8; c++) coopMatLoad(q[c], p.q.v, qo + c * 16, qs, gl_CooperativeMatrixLayoutColumnMajor);
+        for (uint b = lo; b < hi; b += 64) {
+            const uint at = side * p.rows + b; float x[32], top = -1e30;
+            [[unroll]] for (uint i = 0; i < 4; i++) {
+                ACC s = ACC(0.0); [[unroll]] for (uint c = 0; c < 8; c++) { MA k; coopMatLoad(k, p.kc.v, (at + i * 16) * 128 + c * 16, 128, gl_CooperativeMatrixLayoutRowMajor); s = coopMatMulAdd(k, q[c], s); }
+                [[unroll]] for (uint e = 0; e < 8; e++) { const uint j = b + i * 16 + 2 * e + h; const float v = j < hi && j >= low ? s[e] * 0.08838834764831845 : -1e30; x[i * 8 + e] = v; top = max(top, v); }
+            }
+            top = max(top, subgroupShuffleXor(top, 16)); const bool over = top > ref + 8; const float f = over ? exp(max(ref - top, -200)) : 1; total *= f; if (over) ref = top;
+            [[unroll]] for (uint c = 0; c < 8; c++) [[unroll]] for (uint e = 0; e < 8; e++) acc[c][e] *= f;
+            [[unroll]] for (uint i = 0; i < 4; i++) {
+                MB w; [[unroll]] for (uint e = 0; e < 4; e++) {
+                    const float y0 = exp(max(x[i * 8 + 2 * e] - ref, -200)), y1 = exp(max(x[i * 8 + 2 * e + 1] - ref, -200)); const f16vec2 a = f16vec2(y0, y1), z = unpackFloat2x16(subgroupShuffleXor(packFloat2x16(a), 16)), u = h == 0 ? a : z, v = h == 0 ? z : a; total += float(a.x) + float(a.y); w[4 * e] = u.x; w[4 * e + 1] = v.x; w[4 * e + 2] = u.y; w[4 * e + 3] = v.y;
+                }
+                [[unroll]] for (uint c = 0; c < 8; c++) { MA v; coopMatLoad(v, p.vc.v, (at + i * 16) * 128 + c * 16, 128, gl_CooperativeMatrixLayoutColumnMajor); acc[c] = coopMatMulAdd(v, w, acc[c]); }
+            }
+        }
+    }
+    total += subgroupShuffleXor(total, 16); const uint o = (out_ * p.parts + part) * 132; [[unroll]] for (uint c = 0; c < 8; c++) [[unroll]] for (uint e = 0; e < 8; e++) p.o.v[o + c * 16 + 2 * e + h] = acc[c][e]; if (h == 0) { p.o.v[o + 128] = ref; p.o.v[o + 129] = total; }
+}

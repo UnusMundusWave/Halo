@@ -2,6 +2,12 @@
 // Author: UnusMundusWave
 // Hidden units, in half precision, zero past those that exist: y and its offset through a gelu; or, gated, y times a silu of the gate.
 #include "c.glsl"
+#ifdef NEAR
+#include "../muse/half.glsl"
+#define HALF(v) half4(v)
+#else
+#define HALF(v) uvec2(packHalf2x16((v).xy), packHalf2x16((v).zw))
+#endif
 layout(constant_id = 0) const uint W = 4352;
 layout(constant_id = 1) const uint THERE = 4304;
 layout(constant_id = 2) const uint HOW = 0; // 0: gelu written with a hyperbolic tangent, 1: exact gelu, 2: exact gelu without an offset, 3: gated
@@ -13,6 +19,6 @@ void main() {
     for (uint i = LANE; i < W / 4; i += 64) {
         vec4 v = vec4(0), x = p.y.v[t + i]; if (HOW < 2) x += p.off.v[i];
         if (HOW == 3) { const vec4 g = p.off.v[t + i]; v = x * g / (1 + exp(-g)); } else if (i < THERE / 4) v = 0.5 * x * (1 + (HOW == 0 ? tanh(clamp(0.79788456 * (x + 0.044715 * x * x * x), -12, 12)) : erf_(x * 0.70710678)));
-        p.o.v[t + i] = uvec2(packHalf2x16(v.xy), packHalf2x16(v.zw));
+        p.o.v[t + i] = HALF(v);
     }
 }

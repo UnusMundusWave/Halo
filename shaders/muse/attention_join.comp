@@ -1,0 +1,14 @@
+#version 460
+// Author: UnusMundusWave
+#define LX 32
+#include "c.glsl"
+#include "half.glsl"
+layout(constant_id = 0) const uint GATE = 0;
+layout(constant_id = 1) const uint SUM = 1;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 from; V4 y; W2O o; uint ys, parts; } p;
+void main() {
+    const uint h = gl_WorkGroupID.x, t = gl_WorkGroupID.y, at = (t * 32 + h) * p.parts * 33; float top = -1e38, sum = 0; for (uint i = 0; i < p.parts; i++) top = max(top, p.from.v[at + i * 33 + 32].x);
+    vec4 v = vec4(0); for (uint i = 0; i < p.parts; i++) { const vec2 z = p.from.v[at + i * 33 + 32].xy; const float k = exp(max(z.x - top, -200)); sum += k * z.y; v += k * p.from.v[at + i * 33 + LANE]; }
+    v /= sum; if (GATE > 0) { vec4 g = vec4(0); [[unroll]] for (uint j = 0; j < SUM; j++) g += p.y.v[((t * SUM + j) * p.ys + GATE) / 4 + h * 32 + LANE]; v /= 1 + exp(-g); } p.o.v[(t * 32 + h) * 32 + LANE] = half4(v);
+}

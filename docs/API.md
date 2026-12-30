@@ -1,6 +1,6 @@
 # The API
 
-`halo-mistral serve` and the window answer on `http://127.0.0.1:8090`, to programs of this machine only. One generation runs at a time; the others wait their turn.
+`halo-mistral serve` and the window answer on `http://127.0.0.1:8090`, to programs of this machine only. One generation runs at a time and the others wait their turn, unless `serve` is started with `--seats n`: up to 8 conversations then keep a place each, and NemoChonk Nano and Qwen3.8 compute up to 4 of them together. Muse Glimmer takes them in turn. More places take more memory on the card.
 
 | Path | What it does |
 |---|---|
@@ -30,13 +30,13 @@ Any model name is accepted. Fields that are not listed here are ignored.
 | Penalties | `repeat_penalty` (1: none), `presence_penalty`, `frequency_penalty` (0: none) | the same names | none |
 
 - **Length.** A prompt that does not fit is refused with the code 400: `prompt is too long: N tokens > M maximum`.
-- **Levels.** NemoChonk Nano knows three: `low`, `high` and `max`. `minimal` becomes `low`, `medium` becomes `high` and `xhigh` becomes `max`. Another word is refused. Qwen3.8 gets `xhigh` in place of `max`; GPT-2 has no reasoning.
+- **Levels.** NemoChonk Nano knows three: `low`, `high` and `max`. `minimal` becomes `low`, `medium` becomes `high` and `xhigh` becomes `max`. Another word is refused. Qwen3.8 gets `xhigh` in place of `max`. Muse Glimmer knows `low`, `medium`, `high` and `xhigh`, and gets `xhigh` in place of `max`. GPT-2 has no reasoning.
 - **Budget.** When it is spent, the end of the reasoning is imposed and the model answers with what it has. The budget is part of the length of the answer.
 - **Stop texts.** They are looked for in the answer, not in the reasoning nor in the arguments of a tool. The text found is not sent. The Anthropic format gives it back in `stop_sequence`, with `stop_reason` at `stop_sequence`.
 - **Penalties.** They look at what the answer has said, reasoning included, and not at the prompt: `repeat_penalty` at the last 64 tokens, the two others at all of them.
 - **Reasoning.** The OpenAI format gives it in `reasoning_content`. The Anthropic format gives it in `thinking` blocks, with an empty `signature`, when the request has `thinking.type` at `enabled` or `adaptive`. Otherwise it is not sent, but it still counts in `max_tokens`.
 - **Tools.** The arguments of a call come in one piece, at the end of the stream. `tool_choice` is only read in the Anthropic format, and only `none` has an effect.
-- **Images.** Qwen3.8 and Nano read PNG and JPEG images when the server is started with `--mmproj images.gguf`, the file of its image part. They come in the request itself, in base64: `image_url` with a `data:` address in the OpenAI format, `image` blocks in the Anthropic one, results of tools included. An address on the network is refused. With Qwen3.8 an image takes a token per square of 32 by 32 pixels, 2,048 at most; with Nano, one per square of 28 by 28 and one per row, for 1,540 pixels at most along its longest side. A larger image is made smaller, and `--image-tokens` sets another limit. What cannot be read, or an image sent to a server that does not read them, is refused with the code 400 in the OpenAI format; in the Anthropic format a note takes its place, so that the conversation can go on.
+- **Images.** Qwen3.8, Nano and Muse Glimmer read PNG and JPEG images when the server is started with `--mmproj images.gguf`, the file of its image part. They come in the request itself, in base64: `image_url` with a `data:` address in the OpenAI format, `image` blocks in the Anthropic one, results of tools included. An address on the network is refused. With Qwen3.8 an image takes a token per square of 32 by 32 pixels, 2,048 at most; with Nano, one per square of 28 by 28 and one per row, for 1,540 pixels at most along its longest side; with Muse Glimmer, one per square of 28 by 28. A larger image is made smaller, and `--image-tokens` sets another limit. What cannot be read, or an image sent to a server that does not read them, is refused with the code 400 in the OpenAI format; in the Anthropic format a note takes its place, so that the conversation can go on.
 - **While the model loads**, the API of the window answers with the code 503; `serve` opens its port once the model is loaded.
 - **A client that leaves** stops its answer, streamed or not.
 

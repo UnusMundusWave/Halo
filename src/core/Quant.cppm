@@ -35,6 +35,10 @@ inline float half(u16 h) {
     return bits(s | (e == 31 ? 0x7F800000u | m << 13 : (e + 112) << 23 | m << 13));
 }
 /// Rounds to the nearest, ties to even, towards BF16.
+inline u16 toHalf(float x) {
+    const u32 b = bits(x), sign = b >> 16 & 0x8000, m = b & 0x7FFFFF; const int e = static_cast<int>(b >> 23 & 255) - 112; if (e >= 31) return static_cast<u16>(sign | 0x7C00); if (e < -10) return static_cast<u16>(sign);
+    const u32 whole = e > 0 ? static_cast<u32>(e) << 23 | m : m | 0x800000, down = e > 0 ? 13 : static_cast<u32>(14 - e), r = whole >> down, rest = whole & ((1u << down) - 1), mid = 1u << (down - 1); return static_cast<u16>(sign | (r + (rest > mid || (rest == mid && (r & 1)))));
+}
 inline u16 bf16(float x) { const u32 b = bits(x), h = b >> 16, l = b & 0xFFFF; return static_cast<u16>(h + (l > 0x8000 || (l == 0x8000 && (h & 1)))); }
 inline float bf16v(float x) { return bits(static_cast<u32>(bf16(x)) << 16); }
 inline float fp8Dec(u8 b) {

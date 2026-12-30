@@ -1,0 +1,23 @@
+#version 460
+// Author: UnusMundusWave
+#define LX 256
+#include "c.glsl"
+#include "half.glsl"
+layout(constant_id = 0) const uint D = 6656;
+layout(constant_id = 1) const uint WRITES = 1;
+layout(constant_id = 2) const uint SUM = 1;
+layout(buffer_reference, scalar, buffer_reference_align = 8) writeonly buffer W2O { uvec2 v[]; };
+layout(push_constant, scalar) uniform P { V4 y; V4 gain; VW st; V4 next; W2O low; float eps; } p;
+const uint Q = D / 4, N = (Q + 255) / 256;
+shared float part[2][4];
+float total(uint k, float x) { const float s = subgroupAdd(x); if (LANE == 0) part[k][gl_SubgroupID] = s; barrier(); return part[k][0] + part[k][1] + part[k][2] + part[k][3]; }
+void main() {
+    const uint me = gl_SubgroupID * 64 + LANE, t = gl_WorkGroupID.x; vec4 v[N]; float n = 0;
+    [[unroll]] for (uint i = 0; i < N; i++) { const uint k = me + i * 256; v[i] = k < Q ? p.st.v[t * Q + k] : vec4(0); }
+    if (WRITES == 1) {
+        vec4 y[N]; [[unroll]] for (uint i = 0; i < N; i++) { const uint k = me + i * 256; y[i] = vec4(0); if (k < Q) [[unroll]] for (uint j = 0; j < SUM; j++) y[i] += p.y.v[(t * SUM + j) * Q + k]; n += dot(y[i], y[i]); } n = inversesqrt(total(0, n) / D + 1e-8);
+        [[unroll]] for (uint i = 0; i < N; i++) { const uint k = me + i * 256; if (k < Q) { v[i] += y[i] * n * p.gain.v[k]; p.st.v[t * Q + k] = v[i]; } } n = 0;
+    }
+    [[unroll]] for (uint i = 0; i < N; i++) n += dot(v[i], v[i]); n = inversesqrt(total(1, n) / D + p.eps);
+    [[unroll]] for (uint i = 0; i < N; i++) { const uint k = me + i * 256; if (k < Q) p.low.v[t * Q + k] = half4(v[i] * n * p.next.v[k]); }
+}

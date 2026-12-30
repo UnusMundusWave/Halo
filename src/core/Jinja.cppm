@@ -78,6 +78,7 @@ Value index(const Value& x, const Value& i) {
 std::string trim(std::string_view s, int side = 3) { constexpr auto ws = " \t\r\n\f\v"; if (side & 1) { const auto a = s.find_first_not_of(ws); s = a == s.npos ? "" : s.substr(a); } if (side & 2) { const auto b = s.find_last_not_of(ws); s = b == s.npos ? "" : s.substr(0, b + 1); } return std::string(s); }
 const std::string& text(const Value& x, const char* what) { ensure(x.str() != nullptr, "template: {} needs a text", what); return *x.str(); }
 
+Value method(const Value& x, const std::string& n, Args& a);
 Value filter(const std::string& n, const Value& x, Args& a) {
     const auto arg = [&](usize i, std::string_view k) -> Value { if (i < a.first.size()) return a.first[i]; if (auto* v = find(a.second, k)) return *v; return {}; };
     if (n == "tojson") return {dump(toJson(x), true)};
@@ -90,6 +91,8 @@ Value filter(const std::string& n, const Value& x, Args& a) {
     if (n == "join") { std::string o; const auto sep = print(arg(0, "d")); bool f = true; if (auto* l = x.list()) for (const auto& y : *l) { if (!f) o += sep; f = false; o += print(y); } return {o}; }
     if (n == "map") { List l; const auto at = arg(1, "attribute"); ensure(at.str() != nullptr, "template: map without an attribute"); if (auto* s = x.list()) for (const auto& y : *s) l.push_back(attribute(y, *at.str())); return list(std::move(l)); }
     if (n == "upper" || n == "lower") { auto s = print(x); for (auto& c : s) if (c >= (n == "upper" ? 'a' : 'A') && c <= (n == "upper" ? 'z' : 'Z')) c ^= 32; return {s}; }
+    if (n == "replace") { const auto f = arg(0, "old"), t = arg(1, "new"); return method({print(x)}, n, a.first.size() == 2 ? a : *std::make_unique<Args>(List{f, t}, Dict{})); }
+    if (n == "unique" || n == "sort") { const auto c = arg(n == "sort" ? 1 : 0, "case_sensitive"); ensure(x.list() && truthy(c), "template: {} only knows a list, and case_sensitive=true", n); List l = *x.list(); for (const auto& y : l) text(y, n.c_str()); if (n == "sort") { std::ranges::stable_sort(l, {}, [](const Value& y) { return *y.str(); }); return list(std::move(l)); } List o; for (const auto& y : l) if (std::ranges::none_of(o, [&](const auto& z) { return equal(y, z); })) o.push_back(y); return list(std::move(o)); }
     fail("template: unknown filter “{}”", n);
 }
 /// Methods of Python strings and dictionaries that templates call.
@@ -146,7 +149,8 @@ struct Parser {
     Expr cmp() {
         auto a = sum();
         for (;;) {
-            if (eat("is")) { const bool no = eat("not"); const auto n = ident(); a = [=](Scope& s) { const auto x = a(s); bool r;
+            if (eat("is")) { const bool no = eat("not"); const auto n = ident(); Expr as; if (n == "sameas") as = atom(); a = [=](Scope& s) { const auto x = a(s); bool r;
+                    if (as) { const auto y = as(s); r = x.v.index() == y.v.index() && equal(x, y); } else
                     if (n == "defined") r = !x.undefined(); else if (n == "undefined") r = x.undefined(); else if (n == "none") r = x.get<None>() != nullptr; else if (n == "string") r = x.str() != nullptr; else if (n == "mapping") r = x.dict() != nullptr; else if (n == "iterable" || n == "sequence") r = x.list() || (n == "iterable" && (x.str() || x.dict()));
                     else if (n == "number") r = x.get<i64>() || x.get<double>(); else if (n == "boolean") r = x.get<bool>() != nullptr; else if (n == "true") r = x.get<bool>() && *x.get<bool>(); else if (n == "false") r = x.get<bool>() && !*x.get<bool>(); else fail("template: unknown test “{}”", n);
                     return Value{r != no}; }; continue; }
@@ -170,7 +174,7 @@ struct Parser {
                 Expr lo, hi; bool cut = false; if (!at(":")) lo = expr(); bool back = false; if (eat(":")) { cut = true; if (!at("]") && !at(":")) hi = expr(); if (eat(":")) { back = eat("-"); if (t[p].k != Tok::Int || t[p].s != "1" || (back && (lo || hi))) bad("step of a slice"); ++p; } } need("]");
                 if (back) { a = [=](Scope& s) { const auto x = a(s); ensure(x.list() != nullptr, "template: slice"); return list(List(x.list()->rbegin(), x.list()->rend())); }; continue; }
                 if (!cut) a = [=](Scope& s) { const auto x = a(s); return index(x, lo(s)); };
-                else a = [=](Scope& s) { const auto x = a(s); ensure(x.list() != nullptr, "gabarit : tranche"); const auto z = static_cast<i64>(x.list()->size()); const auto lim = [&](const Expr& e, i64 d) { if (!e) return d; const auto v = e(s); const auto* k = v.get<i64>(); ensure(k != nullptr, "gabarit : tranche"); return std::clamp<i64>(*k < 0 ? *k + z : *k, 0, z); }; const i64 b = lim(lo, 0), e = lim(hi, z); return list(b < e ? List(x.list()->begin() + b, x.list()->begin() + e) : List{}); };
+                else a = [=](Scope& s) { const auto x = a(s); const auto* w = x.str(); std::vector<usize> at; if (w) { for (usize k = 0; k < w->size(); ++k) if (((*w)[k] & 0xC0) != 0x80) at.push_back(k); at.push_back(w->size()); } else ensure(x.list() != nullptr, "gabarit : tranche"); const auto z = static_cast<i64>(w ? at.size() - 1 : x.list()->size()); const auto lim = [&](const Expr& e, i64 d) { if (!e) return d; const auto v = e(s); const auto* k = v.get<i64>(); ensure(k != nullptr, "gabarit : tranche"); return std::clamp<i64>(*k < 0 ? *k + z : *k, 0, z); }; const i64 b = lim(lo, 0), e = lim(hi, z); if (w) return b < e ? Value{w->substr(at[b], at[e] - at[b])} : Value{std::string{}}; return list(b < e ? List(x.list()->begin() + b, x.list()->begin() + e) : List{}); };
                 continue;
             }
             if (eat("(")) { auto g = args(); a = [=](Scope& s) { const auto f = a(s); auto r = eval(g, s); auto* n = f.get<std::shared_ptr<const Native>>(); ensure(n != nullptr, "template: call of a value that is not a function"); return (**n)(r); }; continue; }
@@ -211,7 +215,8 @@ struct Parser {
                 const auto n = ident(); std::string field; if (eat(".")) field = ident(); need("="); auto e = expr(); end();
                 if (field.empty()) b.push_back([=](Scope& s, std::string&) { s.vars[n] = e(s); });
                 else b.push_back([=](Scope& s, std::string&) { auto v = e(s); const auto* x = s.find(n); const auto* ns = x ? x->get<std::shared_ptr<Space>>() : nullptr; ensure(ns != nullptr, "template: “{}” is not a namespace", n); put((*ns)->fields, field, std::move(v)); });
-            } else bad(std::format("unknown tag “{}”", w));
+            } else if (w == "generation" || w == "endgeneration") end();
+            else bad(std::format("unknown tag “{}”", w));
         }
     }
     void end() const { if (t[p].k != Tok::End) bad("end of tag expected"); }

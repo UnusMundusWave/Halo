@@ -1,6 +1,6 @@
 # Results
 
-Speeds measured on 28 December 2026, each model on a branch of its own: the two branches are now one. The views were measured on the 24th to 26th with the general version. One machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Unless said otherwise: full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, default mode. The speeds of the general version are on [its branch](https://github.com/UnusMundusWave/Halo/blob/vulkan-generic/docs/RESULTS.md).
+Speeds of one conversation measured on 28 December 2026, each model on a branch of its own: the two branches are now one. Those of several agents were measured on the 30th. The views were measured on the 24th to 26th with the general version. One machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Unless said otherwise: full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, default mode. The speeds of the general version are on [its branch](https://github.com/UnusMundusWave/Halo/blob/vulkan-generic/docs/RESULTS.md).
 
 ## Correctness
 
@@ -49,7 +49,7 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 - Same prompts for the lines with drafts. For reading, each engine reads its own random tokens. Given exactly the 4,096 tokens that Halo reads, `llama-server` reaches about 520 on Vulkan and 870 on ROCm, less than `llama-bench`: the table keeps the higher figure.
 - With no draft, llama.cpp is measured on 100 tokens that follow nothing, Halo on 100 tokens that follow the short prompt.
 - Three drafts were not tried on this build of llama.cpp. llama.cpp moves fast, and these ratios will age.
-- llama.cpp runs hundreds of models on many machines. Halo runs three, and this version was written for one chip.
+- llama.cpp runs hundreds of models on many machines. Halo runs four, and this version was written for one chip.
 
 ## Against Gufo
 
@@ -93,6 +93,45 @@ Of the 20 answers written with the same question by both versions, 19 are the sa
 - Same questions for both, sent to their server by the same program: temperature 0, no thinking, 200 tokens at most. That program times both: reading, from the request to the first token; writing, from the first token to the last.
 - Halo: context of 16,384 tokens, up to 4 drafts, default mode. Strata: the settings of its launcher, with a context of 262,144 tokens, room for 4 requests at a time, and up to 4 drafts.
 - In its default mode, Halo rounds more when it reads a prompt: [what it changes](MODELS.md#what-is-proved).
+
+## Several agents at once
+
+30 December 2026, same machine, nothing else on the GPU. Each agent sends three requests in a row: a file of about 12,000 tokens with a question, then two more questions. The requests are the same for both engines, character for character, and go through their servers with 4 seats. The engines take turns (A, B, B, A) and are loaded again each time: two passes, mean, with the gap between the two passes. Tokens written per second, all agents together, the time spent reading included. Temperature 0.7, 500 tokens per answer with thinking, 350 without.
+
+NemoChonk Nano, the build of the comparison with Gufo above, Gufo 0.44.0:
+
+| Agents | Thinking | Halo | Gufo | Halo against Gufo |
+|---|---|---|---|---|
+| 1 | low | 42.7 (3 %) | 40.4 (3 %) | +6 % |
+| 2 | low | 59.6 (0 %) | 47.6 (1 %) | +25 % |
+| 4 | low | 78.8 (2 %) | 58.8 (0 %) | +34 % |
+| 4, nothing kept between requests | low | 50.3 (1 %) | 40.0 (0 %) | +26 % |
+| 1 | high | 44.3 (4 %) | 41.6 (4 %) | +6 % |
+| 4 | high | 80.0 (1 %) | 59.0 (1 %) | +36 % |
+
+Qwen3.8 Flash Next, the smaller file, Strata 0.1.94:
+
+| Agents | Thinking | Halo | Strata | Halo against Strata |
+|---|---|---|---|---|
+| 1 | none | 26.1 (3 %) | 23.8 (16 %) | no clear gap |
+| 2 | none | 30.1 (6 %) | 27.0 (18 %) | no clear gap |
+| 4 | none | 28.9 (1 %) | 27.3 (12 %) | no clear gap |
+| 4, nothing kept between requests | none | 18.9 (23 %) | 18.4 (9 %) | no clear gap |
+| 1 | yes | 29.9 (16 %) | 33.6 (10 %) | no clear gap |
+| 4 | yes | 48.0 (1 %) | 48.1 (3 %) | level |
+
+- On Qwen3.8 without thinking, the two engines often stop early and do not write the same number of tokens, which moves these figures. With thinking, every answer has 500 tokens, but not the same content: Strata ends the thinking at about 250 tokens to leave room for the answer, Halo does not.
+- On the first request of 4 agents with thinking, the first word comes after 24 s with Halo and 18 s with Strata, which reads long texts faster. On the next ones, after 0.7 s and 1.0 s.
+- These speeds do not say whether an answer is good.
+
+Computed together, are the words the same as alone? Four conversations written together with drafts, each compared with itself alone:
+
+| Model | Words alike |
+|---|---|
+| NemoChonk Nano | 316 of 316 |
+| Qwen3.8 Flash Next | 312 of 313 |
+
+The other word is a near tie: its two candidates have 47.5 % and 45.7 %.
 
 ## Cost of the probes
 

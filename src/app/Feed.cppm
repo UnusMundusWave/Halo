@@ -46,15 +46,15 @@ export namespace halo {
 /// Cuts tokens into pieces of answer or reasoning that never split a character; the page shows them as they come.
 class Pieces {
 public:
-    explicit Pieces(const Signs& s = {}, bool thinking = false) : thinking_(thinking), signs_(s) {}
+    explicit Pieces(const Signs& s = {}, Tail tail = Tail::None) : thinking_(tail == Tail::Open), signs_(s), heads_(tail) {}
     struct Piece { u8 kind; std::string text; };
     /// `bytes`: what the token is worth; `control`: it is not text.
     std::optional<Piece> push(u32 id, std::string_view bytes, bool control) {
-        if (id == signs_.think || id == signs_.thinkEnd) { thinking_ = id == signs_.think; return {}; } if (control) return {}; buf_ += bytes; usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok && cut) break; n += k; }
+        if (heads_.push(id, bytes, control, signs_)) { if (id == signs_.header) thinking_ = heads_.inner(); return {}; } if (id == signs_.think || id == signs_.thinkEnd) { thinking_ = id == signs_.think; return {}; } if (control) return {}; buf_ += bytes; usize n = 0; bool ok, cut; while (n < buf_.size()) { const usize k = utf8Step(buf_, n, ok, cut); if (!ok && cut) break; n += k; }
         if (n == 0) return {}; Piece p{static_cast<u8>(thinking_), utf8Lossy(std::string_view(buf_).substr(0, n))}; buf_.erase(0, n); return p;
     }
 private:
-    bool thinking_; Signs signs_; std::string buf_;
+    bool thinking_; Signs signs_; std::string buf_; Heads heads_;
 };
 
 class Feed {
@@ -98,7 +98,7 @@ private:
     struct Notice { std::string json; bool last; }; // something to announce to the page; `last`: only once the whole text is sent
     Source& source_; Control bytes_; std::string folder_; const Description shape_; const usize D; app::Pages pages_; std::mutex m_, d_, w_; std::shared_ptr<std::atomic<bool>> current_; std::deque<Start> starts_; u32 runs_ = 0, asked_ = 0; usize memory_ = 0; std::deque<Notice> events_; app::Text text_; Pieces pieces_; Pca pca_; std::deque<Point> points_; int block_ = -1; bool moved_ = false, stale_ = false; std::unique_ptr<RouteRecording> file_; Clock::time_point recording_;
     /// Tokens of the last answers asked by the page, so that a branch can start from any of them. Memory only.
-    struct Told { u32 run = 0; usize prompt = 0; Sampling sampling; std::vector<u32> ids; Pieces pieces(usize upTo, const Control& c, const Signs& s) const { Pieces p(s, tailOf(std::span(ids).first(prompt), s) == Tail::Open); for (usize i = prompt; i < upTo && i < ids.size(); ++i) { const auto [b, k] = c(ids[i]); p.push(ids[i], b, k); } return p; } };
+    struct Told { u32 run = 0; usize prompt = 0; Sampling sampling; std::vector<u32> ids; Pieces pieces(usize upTo, const Control& c, const Signs& s) const { Pieces p(s, tailOf(std::span(ids).first(prompt), s)); for (usize i = prompt; i < upTo && i < ids.size(); ++i) { const auto [b, k] = c(ids[i]); p.push(ids[i], b, k); } return p; } };
     std::deque<Told> told_; u32 branches_ = 0; std::shared_ptr<const Districts> districts_; bool sorting_ = false;
     struct Thought { u32 run, pos; std::vector<float> state; std::vector<std::pair<float, usize>> nearest; };
     static constexpr usize TRAIL = 40; std::shared_ptr<const Galaxy> galaxy_; std::unique_ptr<Galaxy::View> view_; std::deque<Thought> thoughts_; std::vector<float> usual_; usize heard_ = 0; u32 heardRun_ = 0, watched_ = 0; bool thinking_ = false;
@@ -119,7 +119,7 @@ private:
     std::string send(const std::string& request) {
         const auto b = parseJson(request); const auto d = source_.describe(); ensure(d.ready, "{}", d.error.empty() ? "the model is loading" : d.error); Job j; j.fromPage = true; j.prompt = source_.encode(b); ensure(j.prompt.size() + 5 < d.ctx, "conversation of {} tokens, context of {}", j.prompt.size(), d.ctx);
         const auto f = [&](const char* k, double x) { return static_cast<float>(b[k].number().value_or(x)); }; j.sampling = {f("temperature", 0), f("top_p", 1), f("min_p", 0), b["seed"].natural().value_or(1)}; j.max = b["max_tokens"].natural().value_or(1 << 20); j.eos = source_.eos();
-        const std::scoped_lock l(m_); ensure(!current_, "an answer is already in progress"); current_ = j.cancelled; const u32 n = ++asked_; const usize prompt = j.prompt.size(); told_.push_back({0, prompt, j.sampling, j.prompt}); if (told_.size() > 6) told_.pop_front(); pieces_ = Pieces(shape_.signs, tailOf(j.prompt, shape_.signs) == Tail::Open); text_ = {}; text_.run = n; auto count = std::make_shared<usize>(prompt);
+        const std::scoped_lock l(m_); ensure(!current_, "an answer is already in progress"); current_ = j.cancelled; const u32 n = ++asked_; const usize prompt = j.prompt.size(); told_.push_back({0, prompt, j.sampling, j.prompt}); if (told_.size() > 6) told_.pop_front(); pieces_ = Pieces(shape_.signs, tailOf(j.prompt, shape_.signs)); text_ = {}; text_.run = n; auto count = std::make_shared<usize>(prompt);
         j.started = [this, n, prompt] { { const std::scoped_lock g(m_); told_.back().run = runs_; } event(JsonObject{{"kind", "start"}, {"ask", static_cast<u64>(n)}, {"run", static_cast<u64>(lastRun())}, {"prompt", static_cast<u64>(prompt)}}); };
         j.token = [this, count](u32 t) { const auto [bytes, control] = bytes_(t); const std::scoped_lock g(m_); told_.back().ids.push_back(t); const usize p = (*count)++; if (auto x = pieces_.push(t, bytes, control)) { text_.positions.push_back(u(p)); text_.kinds.push_back(x->kind); text_.pieces.push_back(std::move(x->text)); } return true; };
         j.done = [this, n](const Stats& s, const std::string& e) {
