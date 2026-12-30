@@ -34,6 +34,11 @@ struct Json {
     Json(std::string s) : v(std::move(s)) {}
     Json(JsonArray a) : v(std::move(a)) {}
     Json(JsonObject o) : v(std::move(o)) {}
+    Json(const Json&);
+    Json(Json&&) noexcept;
+    Json& operator=(const Json&);
+    Json& operator=(Json&&) noexcept;
+    ~Json();
 
     bool isNull() const { return v.index() == 0; }
     const bool* boolean() const { return std::get_if<bool>(&v); }
@@ -46,6 +51,12 @@ struct Json {
     const Json& operator[](std::string_view k) const { static const Json none; if (auto* o = object()) for (const auto& [n, x] : *o) if (n == k) return x; return none; }
     void set(std::string k, Json x) { auto& o = std::get<JsonObject>(v); for (auto& [n, y] : o) if (n == k) { y = std::move(x); return; } o.emplace_back(std::move(k), std::move(x)); }
 };
+// compiled here once: clang 18 stops when another module has to generate them
+Json::Json(const Json& o) : v(o.v) {}
+Json::Json(Json&& o) noexcept : v(std::move(o.v)) {}
+Json& Json::operator=(const Json& o) { v = o.v; return *this; }
+Json& Json::operator=(Json&& o) noexcept { v = std::move(o.v); return *this; }
+Json::~Json() {}
 
 inline void quoteTo(std::string& o, std::string_view s) {
     static constexpr char hex[] = "0123456789abcdef"; o += '"';
