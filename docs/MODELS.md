@@ -44,7 +44,7 @@ These are the files Halo was tested with; each link points to that exact version
 
 - GPT-2 also needs `config.json`, `vocab.json` and `merges.txt` from the same page, then `python tools/gpt2_gguf.py <folder> gpt2.gguf`.
 - Qwen3.8: keep the parts of one version in one folder, and give the first one to `--model`. Both versions were edited so that they do not refuse. The smaller one takes about 57 GB of the memory of the GPU.
-- Qwen3.8 can write with drafts: its draft layer is a file of its own, given with `--draft layer.gguf`. `--mtp n` sets how many drafts it may write per step (0 to 4); the text is the same with and without them.
+- Qwen3.8 can write with drafts: its draft layer is a file of its own, given with `--draft layer.gguf`. `--mtp n` sets how many drafts it may write per step (0 to 4). The first answer of a conversation is the same with and without them; [the next ones can differ](RESULTS.md#do-drafts-change-the-words).
 - Qwen3.8 and NemoChonk Nano read images with their image part, a file of its own given with `--mmproj`: see [the API](API.md). It takes about 1.2 GB more for Qwen3.8 and 3.7 GB for Nano. `halo-mistral image --mmproj file.gguf --file photo.jpg` tries it alone.
 - NemoChonk Nano: the page now offers a later version, in two files. It was not tested.
 - Muse Glimmer: this version was edited so that it does not refuse. Its weights were trained for this format, four bits, and are read as they are. Its draft model is given with `--draft`, and `--mtp n` sets how many drafts it may write per step (0 to 15); the text is the same with and without them. Its image part is given with `--mmproj`.

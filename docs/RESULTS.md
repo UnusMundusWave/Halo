@@ -1,6 +1,6 @@
 # Results
 
-Speeds of one conversation measured on 28 December 2026, each model on a branch of its own: the two branches are now one. Those of several agents were measured on the 30th. The views were measured on the 24th to 26th with the general version. One machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Unless said otherwise: full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, default mode. The speeds of the general version are on [its branch](https://github.com/UnusMundusWave/Halo/blob/vulkan-generic/docs/RESULTS.md).
+Speeds of one conversation measured on 31 December 2026, with the version of the 30th (`464849a`). The comparisons with other engines date from 25 to 28 December, when each model had a branch of its own: the two branches are now one. The speeds of several agents were measured on the 30th. The views were measured on the 24th to 26th with the general version. One machine: Radeon 8060S (Strix Halo), 128 GB, 96 GB of it given to the GPU, Windows 11. Unless said otherwise: full model, NemoChonk-Nano-95B-A7B-Preview, MXFP4 file, default mode. The speeds of the general version are on [its branch](https://github.com/UnusMundusWave/Halo/blob/vulkan-generic/docs/RESULTS.md).
 
 ## Correctness
 
@@ -14,9 +14,122 @@ Speeds of one conversation measured on 28 December 2026, each model on a branch 
 
 The first three lines were checked on 28 December 2026; the two others were checked with the general version. The default mode rounds a little more than `--mode exact`; the speeds are those of the default mode. `halo-mistral truth` checks the probes against the engine on a short prompt.
 
+## Method
+
+| Term | Definition |
+|---|---|
+| Context | tokens really in the prompt, counted by the server |
+| Prefill (reading) | tokens of the prompt that were not reused / TTFT |
+| TTFT | from the request to the first token, timed by the client |
+| Decode (writing) | (tokens - 1) / (time of the last token - time of the first) |
+| Total | from the request to the last token |
+| Cold | no token reused: each prompt starts with a line of its own, and the server confirms it |
+| Warm | next question of the same conversation; the tokens reused are given |
+| MTP n | up to n drafts per step |
+| MTP accepted | drafts kept / drafts proposed, over the 5 passes |
+
+- Every comparison gives the same file to both engines.
+- Qwen3.8 is timed with the smaller file, IQ3_S, only. How far its rounding goes: [the guide of the models](MODELS.md#what-is-proved). Its loss of quality against the larger file was not measured on tasks.
+
 ## Speed
 
-NemoChonk Nano. Tokens per second, median (minimum to maximum) of 5 passes, 100 tokens written, 28 December 2026. The [general version](https://github.com/UnusMundusWave/Halo/tree/vulkan-generic) was measured the same day, 3 passes. Nothing else ran on the GPU. The prompt is read with `--ub 4096`.
+31 December 2026.
+
+| | |
+|---|---|
+| Machine | Ryzen AI Max+ 395, Radeon 8060S, 128 GB at 8,000 MT/s, 96 GB of it for the GPU |
+| System | Windows 11 (10.0.26300), AMD driver 32.0.32031.5009, Vulkan |
+| Engine | Halo `464849a`, `serve --seats 1 --ctx 81920`, default mode |
+| Nano | NemoChonk-Nano-95B-A7B-Preview, MXFP4, 59.9 GB; `--mtp 3` or `0` |
+| Qwen3.8 | Qwen3.8-Flash-Next-GSQ-RCO-abliterated, IQ3_S, 83.9 GB, draft layer mtp-q2_0; `--mtp 4` or `0` |
+| Request | one at a time, temperature 0, no thinking, 200 tokens at most |
+| Prompt | real source code, cache empty |
+| Passes | 5, median |
+| Load | nothing else computed on the GPU; the desktop was in use |
+| Tool | first version of `tools/measure.py`: same questions, same timing |
+
+Prefill and decode in tokens per second. Median (minimum to maximum).
+
+### By context, cold
+
+About 150 words asked on the code; 101 to 200 tokens written.
+
+NemoChonk Nano:
+
+| Context | TTFT, s | Prefill | Decode, no MTP | Decode, MTP 3 | MTP accepted | Total, s |
+|---|---|---|---|---|---|---|
+| 474 | 0.35 (0.35 to 0.36) | 1,337 (1,302 to 1,338) | 40.2 (36.9 to 40.6) | 62.1 (62.0 to 63.5) | 50 % | 3.3 (2.1 to 3.6) |
+| 3,922 | 1.97 (1.96 to 2.24) | 1,986 (1,755 to 2,005) | 39.6 (37.4 to 40.1) | 62.1 (52.2 to 64.8) | 49 % | 5.1 (4.3 to 5.7) |
+| 15,980 | 8.39 (8.29 to 9.49) | 1,905 (1,683 to 1,928) | 39.6 (37.0 to 39.9) | 52.2 (46.7 to 54.9) | 42 % | 11.8 (11.6 to 13.6) |
+| 63,973 | 41.24 (39.29 to 43.13) | 1,551 (1,483 to 1,628) | 38.4 (35.6 to 39.0) | 47.3 (43.9 to 53.4) | 42 % | 43.9 (41.4 to 45.6) |
+
+Qwen3.8 Flash Next:
+
+| Context | TTFT, s | Prefill | Decode, no MTP | Decode, MTP 4 | MTP accepted | Total, s |
+|---|---|---|---|---|---|---|
+| 411 | 0.43 (0.42 to 0.45) | 960 (904 to 976) | 28.4 (28.2 to 28.7) | 43.0 (41.9 to 50.6) | 62 % | 4.8 (4.4 to 5.0) |
+| 3,852 | 3.04 (3.02 to 3.06) | 1,267 (1,260 to 1,277) | 28.0 (27.2 to 28.1) | 42.7 (35.0 to 43.2) | 63 % | 7.1 (7.0 to 8.4) |
+| 15,940 | 13.03 (12.99 to 13.14) | 1,223 (1,213 to 1,227) | 27.7 (25.7 to 27.9) | 45.5 (42.6 to 46.5) | 68 % | 17.3 (17.1 to 17.5) |
+| 63,871 | 56.03 (55.84 to 59.29) | 1,140 (1,077 to 1,144) | 25.8 (25.5 to 26.0) | 41.5 (40.7 to 42.5) | 65 % | 60.8 (60.5 to 64.2) |
+
+### Next question, warm
+
+100 tokens at most.
+
+NemoChonk Nano:
+
+| Context | Reused | TTFT, s | Decode, MTP 3 | MTP accepted |
+|---|---|---|---|---|
+| 673 | 474 | 0.23 (0.19 to 0.24) | 59.6 (58.4 to 62.6) | 46 % |
+| 4,138 | 3,922 | 0.25 (0.21 to 0.25) | 55.0 (52.9 to 56.8) | 44 % |
+| 16,173 | 15,980 | 0.24 (0.23 to 0.29) | 58.4 (52.7 to 62.2) | 56 % |
+| 64,108 | 63,973 | 0.24 (0.21 to 0.30) | 52.9 (48.9 to 62.0) | 53 % |
+
+Qwen3.8 Flash Next:
+
+| Context | Reused | TTFT, s | Decode, MTP 4 | MTP accepted |
+|---|---|---|---|---|
+| 633 | 606 | 0.11 (0.11 to 0.11) | 36.9 (33.4 to 38.7) | 47 % |
+| 4,052 | 4,025 | 0.11 (0.11 to 0.11) | 35.5 (34.9 to 37.6) | 47 % |
+| 16,155 | 16,128 | 0.11 (0.11 to 0.14) | 36.7 (34.2 to 40.6) | 54 % |
+| 64,098 | 64,071 | 0.12 (0.12 to 0.13) | 38.3 (32.4 to 40.5) | 58 % |
+
+### By kind of answer, cold
+
+Prompts of 33 to 50 tokens.
+
+NemoChonk Nano:
+
+| Answer | Decode, no MTP | Decode, MTP 3 | MTP accepted |
+|---|---|---|---|
+| a C++ header | 41.3 (40.4 to 41.3) | 97.7 (96.9 to 98.8) | 88 % |
+| a list of numbers | 41.0 (40.3 to 41.5) | 86.7 (82.8 to 92.3) | 77 % |
+| why the sky is blue | 41.2 (40.6 to 41.5) | 61.2 (57.8 to 62.5) | 49 % |
+| a short story | 40.2 (38.2 to 41.3) | 50.3 (47.9 to 54.3) | 34 % |
+
+Qwen3.8 Flash Next:
+
+| Answer | Decode, no MTP | Decode, MTP 4 | MTP accepted |
+|---|---|---|---|
+| a C++ header | 28.6 (28.5 to 29.0) | 76.3 (73.4 to 78.7) | 95 % |
+| a list of numbers | 28.7 (28.5 to 28.9) | 78.1 (74.8 to 78.7) | 100 % |
+| why the sky is blue | 28.6 (28.0 to 29.0) | 50.4 (48.4 to 51.1) | 64 % |
+| a short story | 28.5 (26.8 to 28.9) | 43.6 (33.7 to 44.6) | 57 % |
+
+### Do drafts change the words?
+
+The same questions, asked with and without drafts:
+
+| Answers alike, word for word | NemoChonk Nano | Qwen3.8 Flash Next |
+|---|---|---|
+| The first of a conversation | 40 of 40 | 40 of 40 |
+| The next one, when the conversation was kept in memory | 20 of 20 | 12 of 20 |
+
+On Qwen3.8, the 8 others part on one word ("failure mode", "failure point"), then go on in their own way. Drafts are not the only cause: with none, a conversation kept in memory and the same one read again from the start gave the same next answer 8 times out of 10 in the default mode, and 19 times out of 20 with `--mode exact`, drafts or not. Rounding is the likely reason; it is not proved.
+
+### The engine alone, against the general version
+
+NemoChonk Nano. Tokens per second, median (minimum to maximum) of 5 passes, 100 tokens written, 28 December 2026. The [general version](https://github.com/UnusMundusWave/Halo/tree/vulkan-generic) was measured the same day, 3 passes. Nothing else ran on the GPU. Timed inside the engine (`halo-mistral parity`), on random tokens, with nothing in the cache: these figures are higher than those of a real text asked through the server. The prompt is read with `--ub 4096`.
 
 | Measure | Halo | General version |
 |---|---|---|
@@ -46,6 +159,8 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 
 - Reading, and writing with no draft: `llama-bench`, `-ngl 99 -fa on`, mean of 3 passes, batches of 4,096 tokens (and 2,048 for ROCm). Drafts: `llama-server`, `--spec-type draft-mtp`, 1 and 2 drafts, median of 3 passes, 100 tokens.
 - Halo: `halo-mistral parity`, median of 5 passes, 100 tokens, batches of 4,096 tokens.
+- Nothing came from a cache, on either side. The short prompt has 39 tokens.
+- Drafts accepted on the short prompt: with 1 draft, 71 % for llama.cpp on Vulkan, 70 % on ROCm, 68 % for Halo; with 2 drafts, 50 %, 59 % and 50 %; with up to 3 drafts, 56 % for Halo. Those of Halo were counted on 30 December, on the same prompt.
 - Same prompts for the lines with drafts. For reading, each engine reads its own random tokens. Given exactly the 4,096 tokens that Halo reads, `llama-server` reaches about 520 on Vulkan and 870 on ROCm, less than `llama-bench`: the table keeps the higher figure.
 - With no draft, llama.cpp is measured on 100 tokens that follow nothing, Halo on 100 tokens that follow the short prompt.
 - Three drafts were not tried on this build of llama.cpp. llama.cpp moves fast, and these ratios will age.
@@ -70,7 +185,7 @@ What drafts bring depends on the text: the more predictable it is, the more gues
 
 - Same prompts for the lines about writing, 100 tokens, 3 passes. Each engine is timed by its own clock. The plain sentence and the C++ header have one token less for Gufo, which does not add the mark that starts a text.
 - Reading: each engine reads its own random tokens. Gufo: `gufo bench`, two runs, each one a mean of 3 passes.
-- Drafts: 2 for Halo; Gufo with `--speculative mtp` and its own settings.
+- Drafts: 2 for Halo; Gufo with `--speculative mtp` and its own settings. The share of drafts accepted was not recorded.
 - On other questions, both were measured on 28 December through their servers, with answers of up to 300 tokens and thinking set to low. With drafts, Gufo 0.44.0 writes 3 to 5 % faster over the four texts together (68.6 against 65.3 and 66.3); without drafts, Halo writes 6 % faster (41.3 against 38.9).
 - Gufo 0.45.0 was not compared. On this machine it runs into two bugs, already fixed in its main branch ([2510](https://github.com/gufo-org/gufo/issues/2510), [2528](https://github.com/gufo-org/gufo/issues/2528)): the version that follows may well be faster than the one of this table.
 - `gufo bench` shows 170 to 177 tokens per second with drafts, on a text of its own that was not compared.
@@ -91,6 +206,7 @@ Qwen3.8 Flash Next, against [Strata](https://github.com/Niko1221/Strata) 0.1.94,
 Of the 20 answers written with the same question by both versions, 19 are the same word for word; one story takes another word halfway.
 
 - Same questions for both, sent to their server by the same program: temperature 0, no thinking, 200 tokens at most. That program times both: reading, from the request to the first token; writing, from the first token to the last.
+- Nothing came from a cache: each prompt starts with a line of its own. The four texts are written after about 40 tokens. The share of drafts accepted was not recorded that day; for Halo, it is given above for the same four questions.
 - Halo: context of 16,384 tokens, up to 4 drafts, default mode. Strata: the settings of its launcher, with a context of 262,144 tokens, room for 4 requests at a time, and up to 4 drafts.
 - In its default mode, Halo rounds more when it reads a prompt: [what it changes](MODELS.md#what-is-proved).
 
@@ -104,6 +220,7 @@ Of the 20 answers written with the same question by both versions, 19 are the sa
 | 2 | 59.6 (0 %) | 47.6 (1 %) | not measured | not measured |
 | 4 | 78.8 (2 %) | 58.8 (0 %) | 48.0 (1 %) | 48.1 (3 %) |
 
+- The first request of an agent finds an empty cache; the two others reuse what the conversation already holds. The share of drafts accepted was not recorded.
 - On NemoChonk Nano, Halo is 6 % ahead of Gufo with one agent, 25 % with two and 34 % with four. On Qwen3.8 Flash Next, there is no clear gap with Strata.
 - NemoChonk Nano is the build of the comparison with Gufo above, Qwen3.8 the smaller file. Every answer has 500 tokens, reasoning included; temperature 0.7.
 - On the first request of 4 agents, Qwen3.8 gives its first word after 24 s with Halo and 18 s with Strata, which reads long texts faster. On the next ones, after 0.7 s and 1.0 s.

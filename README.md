@@ -119,46 +119,55 @@ What each view measures, and what it does not say: [docs/PROBES.md](docs/PROBES.
 
 ## Speed
 
-### NemoChonk Nano
+31 December 2026.
 
-Radeon 8060S, 28 December 2026, full model, median of 5 passes. Details, minimums and maximums: [docs/RESULTS.md](docs/RESULTS.md#speed).
+| | |
+|---|---|
+| Machine | Ryzen AI Max+ 395, Radeon 8060S, 128 GB at 8,000 MT/s, 96 GB of it for the GPU |
+| System | Windows 11 (10.0.26300), AMD driver 32.0.32031.5009, Vulkan |
+| Engine | Halo `464849a`, `serve --seats 1 --ctx 81920`, default mode |
+| Nano | NemoChonk-Nano-95B-A7B-Preview, MXFP4, 59.9 GB; `--mtp 3` or `0` |
+| Qwen3.8 | Qwen3.8-Flash-Next-GSQ-RCO-abliterated, IQ3_S, 83.9 GB, draft layer mtp-q2_0; `--mtp 4` or `0` |
+| Request | one at a time, temperature 0, no thinking, 200 tokens at most |
+| Prompt | real source code, cache empty |
+| Passes | 5, median |
 
-| Tokens per second | Halo | llama.cpp, the better of Vulkan and ROCm |
-|---|---|---|
-| Reading a prompt of 4,096 tokens | 2,155 | 934 |
-| Writing, no draft | 41.2 | 21.2 |
-| Writing, 1 draft | 58.3 | 26.6 |
-| Writing, 2 drafts | 60.2 | 25.4 |
-| Writing, up to 3 drafts | 62.1 | not tried |
+| Model | Context | TTFT | Decode, no MTP | Decode, MTP | MTP accepted |
+|---|---|---|---|---|---|
+| Nano | 474 | 0.4 s | 40.2 | 62.1 | 50 % |
+| Nano | 3,922 | 2.0 s | 39.6 | 62.1 | 49 % |
+| Nano | 15,980 | 8.4 s | 39.6 | 52.2 | 42 % |
+| Nano | 63,973 | 41.2 s | 38.4 | 47.3 | 42 % |
+| Qwen3.8 | 411 | 0.4 s | 28.4 | 43.0 | 62 % |
+| Qwen3.8 | 3,852 | 3.0 s | 28.0 | 42.7 | 63 % |
+| Qwen3.8 | 15,940 | 13.0 s | 27.7 | 45.5 | 68 % |
+| Qwen3.8 | 63,871 | 56.0 s | 25.8 | 41.5 | 65 % |
 
-Same model file, same machine; llama.cpp is the build of 25 December 2026 (b13710). llama.cpp runs hundreds of models, Halo runs four: [how it was measured](docs/RESULTS.md#against-llamacpp). [Gufo](https://github.com/gufo-org/gufo), another engine for this chip, does not open this file. On another build of the model, which both read, Halo writes 3 to 4 % faster than Gufo 0.44.0 without drafts, Gufo reads 2 to 13 % faster, and with drafts each wins on two texts out of four: [details](docs/RESULTS.md#against-gufo).
+Context: tokens really in the prompt. Decode: tokens per second, prefill excluded. Next question of the same conversation, cache warm: TTFT 0.2 to 0.3 s for Nano, 0.1 s for Qwen3.8, at every length. IQ3_S rounds a lot: its loss of quality against the larger file was not measured. [Prefill, totals, minimums, maximums and method](docs/RESULTS.md#method).
 
-### Qwen3.8 Flash Next
+### Against other engines
 
-Radeon 8060S, 28 December 2026, the abliterated IQ3_S build and its draft layer, up to 4 drafts. Median of 5 passes for Halo, 3 for the two others.
+Same machine, same file for both engines. Tokens per second. Prefill: cache empty. Agents: each reads about 12,000 tokens, then asks two more questions that reuse them.
 
-| Tokens per second | Halo | General version | Strata, the day before |
+| Model file | Test | Halo | Other engine |
 |---|---|---|---|
-| Reading 622 to 695 tokens | 1,057 | 981 | 691 |
-| Reading 5,910 to 6,003 tokens | 1,239 | 1,087 | 1,456 |
-| Writing: why the sky is blue | 49.1 | 46.8 | 48.3 |
-| Writing: a list of numbers | 76.3 | 72.0 | 62.1 |
-| Writing: a C++ header | 75.4 | 70.5 | 77.7 |
-| Writing: a short story | 40.9 | 36.4 | 39.9 |
+| Nano Preview MXFP4 | | | **llama.cpp b13710**, the better of Vulkan and ROCm |
+| | Prefill, 4,096 tokens | 2,155 | 934 |
+| | Decode, no MTP | 41.2 | 21.2 |
+| | Decode, MTP 1 / 2 | 58.3 / 60.2 | 26.6 / 25.4 |
+| Nano Uncensored Q8_0-MXFP4 | | | **[Gufo](https://github.com/gufo-org/gufo) 0.44.0** |
+| | Prefill, 512 / 4,096 tokens | 1,564 / 2,156 | 1,792 / 2,208 |
+| | Decode, no MTP: sky / list / sentence / code | 40.7 / 40.5 / 41.1 / 40.4 | 39.3 / 39.3 / 39.8 / 39.4 |
+| | Decode, MTP (Halo 2, Gufo its own setting): sky / list / sentence / code | 59.2 / 65.4 / 61.9 / 82.0 | 52.8 / 77.1 / 55.0 / 85.1 |
+| | 1 / 2 / 4 agents, prefill included | 42.7 / 59.6 / 78.8 | 40.4 / 47.6 / 58.8 |
+| Qwen3.8 IQ3_S | | | **[Strata](https://github.com/Niko1221/Strata) 0.1.94** |
+| | Prefill, about 650 / 6,000 tokens | 1,057 / 1,239 | 691 / 1,456 |
+| | Decode, MTP 4: sky / list / code / story | 49.1 / 76.3 / 75.4 / 40.9 | 48.3 / 62.1 / 77.7 / 39.9 |
+| | 1 / 4 agents, prefill included | 29.9 / 48.0 | 33.6 / 48.1 |
 
-Same files, same machine, same questions. Against [Strata](https://github.com/Niko1221/Strata), Halo reads short prompts faster and long ones 15 % slower. It writes the list faster; on the three other texts the gap is 3 % at most, too small to mean anything. Minimums, maximums and method: [docs/RESULTS.md](docs/RESULTS.md#against-strata).
+Measured from 25 to 30 December 2026; for the agents, both engines on the same day. A gap of a few percent means nothing. MTP accepted: recorded for llama.cpp, not for Gufo nor Strata. [Settings, dates and gaps between passes](docs/RESULTS.md#against-llamacpp).
 
-### Several agents at once
-
-`halo-mistral serve --seats 4` computes up to 4 conversations together, on NemoChonk Nano and Qwen3.8. Agents that each read about 12,000 tokens of code, then ask two more questions, 30 December 2026. Tokens written per second, all agents together, the time spent reading included.
-
-| Agents | NemoChonk Nano: Halo | Gufo 0.44.0 | Qwen3.8 Flash Next: Halo | Strata 0.1.94 |
-|---|---|---|---|---|
-| 1 | 42.7 | 40.4 | 29.9 | 33.6 |
-| 2 | 59.6 | 47.6 | not measured | not measured |
-| 4 | 78.8 | 58.8 | 48.0 | 48.1 |
-
-On Nano, Halo is ahead of [Gufo](https://github.com/gufo-org/gufo) in every case. On Qwen3.8, Halo and [Strata](https://github.com/Niko1221/Strata) are level: the gap is smaller than the one between two passes. Details: [docs/RESULTS.md](docs/RESULTS.md#several-agents-at-once).
+### Cost of the probes
 
 On NemoChonk Nano, the probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. On Qwen3.8 Flash Next, these two cost 51 % and 7 %, and each of the others 3 % at most. They only run when a view that needs them is open.
 
