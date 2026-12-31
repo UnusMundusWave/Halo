@@ -167,6 +167,17 @@ Same machine, same file for both engines. Tokens per second. Prefill: cache empt
 
 Measured from 25 to 30 December 2026; for the agents, both engines on the same day. A gap of a few percent means nothing. MTP accepted: recorded for llama.cpp, not for Gufo nor Strata. [Settings, dates and gaps between passes](docs/RESULTS.md#against-llamacpp).
 
+### Tasks solved
+
+71 exercises: Python functions, small projects changed with tools, facts to find with quotes, questions, summaries. Judged by a program. 4 requests at a time, effort low, 8,000 tokens of thinking at most, temperature 0.3.
+
+| Model file | Solved | Seconds per solved task |
+|---|---|---|
+| Nano Uncensored Q8_0-MXFP4 | 65 of 71 | 111 |
+| Qwen3.8 IQ3_S | 65 of 71 | 218 |
+
+One attempt each, settings chosen on these same exercises. [By task, and limits](docs/RESULTS.md#tasks-solved).
+
 ### Cost of the probes
 
 On NemoChonk Nano, the probes cost less than 1 % each, except two: reading the likeliest words after all the 40 blocks costs 19 %, and the likeliest next words of every token 11 %. On Qwen3.8 Flash Next, these two cost 51 % and 7 %, and each of the others 3 % at most. They only run when a view that needs them is open.

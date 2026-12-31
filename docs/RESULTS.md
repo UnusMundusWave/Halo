@@ -235,6 +235,32 @@ Computed together, are the words the same as alone? Four conversations written t
 
 The other word is a near tie: its two candidates have 47.5 % and 45.7 %.
 
+## Tasks solved
+
+Speed does not say whether an answer is right. 71 exercises, 30 and 31 December 2026, one attempt each.
+
+| | |
+|---|---|
+| Engine | Halo `464849a`, `serve --seats 4 --ctx 32768`, 4 requests at a time |
+| Nano | NemoChonk-Nano-95B-A7B-Uncensored-Gufo, Q8_0-MXFP4; `--mtp 3` |
+| Qwen3.8 | Qwen3.8-Flash-Next-GSQ-RCO-abliterated, IQ3_S, draft layer mtp-q2_0; `--mtp 4` |
+| Request | effort low, 8,000 tokens of thinking at most, temperature 0.3, min_p 0.05, top_p 1 |
+| Judge | a program: the code is run, the facts and quotes are compared with the text; no model judges |
+
+| Task | Nano: solved | Seconds per solved task | Qwen3.8: solved | Seconds per solved task |
+|---|---|---|---|---|
+| Write a Python function | 24 of 27 | 178 | 22 of 27 | 314 |
+| Change a small project with tools | 11 of 12 | 139 | 12 of 12 | 360 |
+| Find facts in a text, with quotes | 11 of 12 | 54 | 12 of 12 | 137 |
+| Answer a question on a text | 15 of 16 | 12 | 16 of 16 | 28 |
+| Write a summary with sources | 4 of 4 | 169 | 3 of 4 | 277 |
+| All | 65 of 71 | 111 | 65 of 71 | 218 |
+
+- Seconds per solved task: time of all the attempts, failed ones included, divided by the tasks solved. Each request shares the GPU with three others.
+- The exercises were written for this test, 27 of them to be hard. They are short, and are not in the repository.
+- These settings were chosen among five, on these same exercises: on others, expect a little less. With one attempt each, a gap of a few tasks means nothing.
+- No other engine was tried on them.
+
 ## Cost of the probes
 
 NemoChonk Nano, 2 drafts, 48 tokens, each level in turn with no probe, median of 5 passes (`halo-mistral probes --n 48 --passes 5`). The tokens are the same at every level.
